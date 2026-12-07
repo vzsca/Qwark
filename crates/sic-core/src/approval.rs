@@ -4,7 +4,7 @@ use std::{
         Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::Value;
@@ -15,7 +15,8 @@ use crate::{
 };
 
 const MAX_APPROVAL_TTL_MS: u64 = 15 * 60 * 1000;
-static NEXT_APPROVAL_ID: AtomicU64 = AtomicU64::new(0);
+const MAX_PENDING_GLOBAL: usize = 1_024;
+const MAX_PENDING_PER_COMPONENT: usize = 32;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApprovalError {
@@ -51,6 +52,7 @@ struct ApprovalRecord {
     approval: PendingApproval,
     payload: Value,
     approved_by: Option<String>,
+    expires_at: Instant,
 }
 
 pub struct ApprovalQueue {
@@ -78,7 +80,7 @@ impl ApprovalQueue {
     ) -> Result<PendingApproval, ApprovalError> {
         if !valid_id(component_id)
             || summary.trim().is_empty()
-            || summary.len() > 500
+            || summary.len() > 16 * 1024
             || ttl_ms == 0
             || ttl_ms > MAX_APPROVAL_TTL_MS
         {
@@ -87,8 +89,8 @@ impl ApprovalQueue {
             ));
         }
         let now = now_ms();
-        let sequence = NEXT_APPROVAL_ID.fetch_add(1, Ordering::Relaxed);
-        let id = format!("ap-{now:x}-{sequence:x}");
+        let expiry = Instant::now() + Duration::from_millis(ttl_ms);
+        let id = format!("ap-{}", uuid::Uuid::new_v4().simple());
         let approval = PendingApproval {
             id: id.clone(),
             component_id: component_id.to_owned(),
@@ -98,6 +100,12 @@ impl ApprovalQueue {
             expires_at_unix_ms: now + u128::from(ttl_ms),
         };
 
+        let mut pending = self.pending.lock().map_err(|_| ApprovalError::LockPoisoned)?;
+        pending.retain(|_, record| Instant::now() < record.expires_at);
+        let component_pending = pending.values().filter(|record| record.approval.component_id == component_id).count();
+        if pending.len() >= MAX_PENDING_GLOBAL || component_pending >= MAX_PENDING_PER_COMPONENT {
+            return Err(ApprovalError::InvalidRequest("approval queue capacity reached; wait for pending requests to expire or be resolved".into()));
+        }
         self.audit.append(&AuditEvent::new(
             "action_approval_requested",
             Some(component_id.to_owned()),
@@ -108,15 +116,13 @@ impl ApprovalQueue {
             "A sensitive action is awaiting explicit operator approval",
         )?)?;
 
-        self.pending
-            .lock()
-            .map_err(|_| ApprovalError::LockPoisoned)?
-            .insert(
+        pending.insert(
                 id,
                 ApprovalRecord {
                     approval: approval.clone(),
                     payload,
                     approved_by: None,
+                    expires_at: expiry,
                 },
             );
         Ok(approval)
@@ -138,7 +144,7 @@ impl ApprovalQueue {
         if record.approved_by.is_some() {
             return Ok(false);
         }
-        if now_ms() >= record.approval.expires_at_unix_ms {
+        if Instant::now() >= record.expires_at {
             let component_id = record.approval.component_id.clone();
             self.audit.append(&AuditEvent::new(
                 "action_approval_expired",
@@ -203,7 +209,7 @@ impl ApprovalQueue {
         let Some(record) = pending.get(id) else {
             return Ok(None);
         };
-        if now_ms() >= record.approval.expires_at_unix_ms {
+        if Instant::now() >= record.expires_at {
             let component_id = record.approval.component_id.clone();
             pending.remove(id);
             self.audit.append(&AuditEvent::new(
@@ -246,11 +252,11 @@ impl ApprovalQueue {
             .pending
             .lock()
             .map_err(|_| ApprovalError::LockPoisoned)?;
-        let now = now_ms();
+        let now = Instant::now();
         Ok(pending
             .values()
             .filter(|record| {
-                record.approved_by.is_none() && now < record.approval.expires_at_unix_ms
+                record.approved_by.is_none() && now < record.expires_at
             })
             .map(|record| record.approval.clone())
             .collect())
