@@ -568,10 +568,15 @@ mod tests {
             crate::runtime::RuntimeKind::Docker
         }
 
+        fn capabilities(&self) -> crate::runtime::RuntimeCapabilities {
+            crate::runtime::RuntimeCapabilities::default()
+        }
+
         async fn health(&self) -> Result<RuntimeInfo, RuntimeError> {
             Ok(RuntimeInfo {
                 kind: self.kind(),
                 health: RuntimeHealth::Available,
+                capabilities: self.capabilities(),
                 detail: None,
             })
         }
