@@ -69,12 +69,19 @@ impl AuditEvent {
     }
 
     fn validate(&self) -> Result<(), AuditError> {
-        if self.event_type.is_empty() || self.event_type.len() > 64
-            || self.action.is_empty() || self.action.len() > 128
-            || self.decision.is_empty() || self.decision.len() > 32
-            || self.actor.is_empty() || self.actor.len() > 128
+        if self.event_type.is_empty()
+            || self.event_type.len() > 64
+            || self.action.is_empty()
+            || self.action.len() > 128
+            || self.decision.is_empty()
+            || self.decision.len() > 32
+            || self.actor.is_empty()
+            || self.actor.len() > 128
             || self.summary.len() > 2_000
-            || self.correlation_id.as_ref().is_some_and(|value| value.len() > 128)
+            || self
+                .correlation_id
+                .as_ref()
+                .is_some_and(|value| value.len() > 128)
             || self.component_id.as_ref().is_some_and(|id| !valid_id(id))
         {
             return Err(AuditError::InvalidEvent(
@@ -105,7 +112,9 @@ impl AuditLog {
                     ));
                 }
                 if metadata.len() > MAX_LOG_BYTES {
-                    return Err(AuditError::InvalidLog("log exceeds the 64 MiB limit".into()));
+                    return Err(AuditError::InvalidLog(
+                        "log exceeds the 64 MiB limit".into(),
+                    ));
                 }
                 #[cfg(unix)]
                 {
@@ -144,13 +153,17 @@ impl AuditLog {
         let _guard = self.lock.lock().map_err(|_| AuditError::LockPoisoned)?;
         let mut bytes = serde_json::to_vec(event)?;
         if bytes.len() > MAX_EVENT_BYTES {
-            return Err(AuditError::InvalidEvent("serialized event exceeds 16 KiB".into()));
+            return Err(AuditError::InvalidEvent(
+                "serialized event exceeds 16 KiB".into(),
+            ));
         }
         bytes.push(b'\n');
 
         let metadata = fs::symlink_metadata(&self.path)?;
         if metadata.file_type().is_symlink() || !metadata.is_file() {
-            return Err(AuditError::InvalidLog("log path changed to a non-regular file".into()));
+            return Err(AuditError::InvalidLog(
+                "log path changed to a non-regular file".into(),
+            ));
         }
         if metadata.len().saturating_add(bytes.len() as u64) > MAX_LOG_BYTES {
             return Err(AuditError::InvalidLog(
@@ -222,7 +235,10 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&target, &path).unwrap();
-            assert!(matches!(AuditLog::open(&path), Err(AuditError::InvalidLog(_))));
+            assert!(matches!(
+                AuditLog::open(&path),
+                Err(AuditError::InvalidLog(_))
+            ));
             let _ = fs::remove_file(path);
             let _ = fs::remove_file(target);
         }
@@ -234,15 +250,17 @@ mod tests {
 
     #[test]
     fn rejects_invalid_component_ids() {
-        assert!(AuditEvent::new(
-            "permission",
-            Some("../bad".into()),
-            "network",
-            "denied",
-            "local_user",
-            None,
-            "Rejected",
-        )
-        .is_err());
+        assert!(
+            AuditEvent::new(
+                "permission",
+                Some("../bad".into()),
+                "network",
+                "denied",
+                "local_user",
+                None,
+                "Rejected",
+            )
+            .is_err()
+        );
     }
 }
