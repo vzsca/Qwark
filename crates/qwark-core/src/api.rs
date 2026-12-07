@@ -595,7 +595,9 @@ async fn protect_local_api(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let path = request.uri().path();
-    let request_timeout = if path.contains("/messages") || path.ends_with("/start/execute") {
+    let request_timeout = if path.starts_with("/v1/backups") {
+        Duration::from_secs(30 * 60)
+    } else if path.contains("/messages") || path.ends_with("/start/execute") {
         Duration::from_secs(5 * 60 + 30)
     } else if path.ends_with("/execute") {
         Duration::from_secs(75)
