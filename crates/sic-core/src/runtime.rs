@@ -99,6 +99,31 @@ pub trait RuntimeAdapter: Send + Sync {
     async fn health(&self) -> Result<RuntimeInfo, RuntimeError>;
 }
 
+#[async_trait]
+pub trait ContainerRuntimeAdapter: RuntimeAdapter {
+    async fn list_containers(&self) -> Result<Vec<ContainerSummary>, RuntimeError>;
+    async fn create_container(
+        &self,
+        spec: &ContainerCreateSpec,
+        permissions: &PermissionSet,
+    ) -> Result<String, RuntimeError>;
+    async fn start_container(
+        &self,
+        id: &str,
+        permissions: &PermissionSet,
+    ) -> Result<(), RuntimeError>;
+    async fn stop_container(
+        &self,
+        id: &str,
+        permissions: &PermissionSet,
+    ) -> Result<(), RuntimeError>;
+    async fn remove_container(
+        &self,
+        id: &str,
+        permissions: &PermissionSet,
+    ) -> Result<(), RuntimeError>;
+}
+
 /// Docker CLI adapter. It never invokes a shell and accepts only validated
 /// container IDs for lifecycle operations. New containers receive a fixed,
 /// restrictive security profile; callers cannot override it.
@@ -229,6 +254,9 @@ impl DockerRuntime {
             "--user=65532:65532".into(),
             "--init".into(),
             "--restart=no".into(),
+            "--log-driver=json-file".into(),
+            "--log-opt=max-size=10m".into(),
+            "--log-opt=max-file=3".into(),
             "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m".into(),
             spec.image.clone(),
         ];
@@ -313,6 +341,19 @@ impl DockerRuntime {
         Ok(())
     }
 
+    pub async fn remove_container(
+        &self,
+        id: &str,
+        permissions: &PermissionSet,
+    ) -> Result<(), RuntimeError> {
+        Self::require_container_permission(permissions)?;
+        Self::validate_container_id(id)?;
+        // Deliberately omit --force and --volumes: removal must not silently
+        // terminate a running workload or delete data stored in anonymous volumes.
+        self.run(&["rm".into(), id.into()]).await?;
+        Ok(())
+    }
+
     fn require_container_permission(permissions: &PermissionSet) -> Result<(), RuntimeError> {
         if permissions.allows(&Permission::ContainerManagement) {
             Ok(())
@@ -329,6 +370,45 @@ impl DockerRuntime {
         } else {
             Err(RuntimeError::InvalidContainerId)
         }
+    }
+}
+
+#[async_trait]
+impl ContainerRuntimeAdapter for DockerRuntime {
+    async fn list_containers(&self) -> Result<Vec<ContainerSummary>, RuntimeError> {
+        DockerRuntime::list_containers(self).await
+    }
+
+    async fn create_container(
+        &self,
+        spec: &ContainerCreateSpec,
+        permissions: &PermissionSet,
+    ) -> Result<String, RuntimeError> {
+        DockerRuntime::create_container(self, spec, permissions).await
+    }
+
+    async fn start_container(
+        &self,
+        id: &str,
+        permissions: &PermissionSet,
+    ) -> Result<(), RuntimeError> {
+        DockerRuntime::start_container(self, id, permissions).await
+    }
+
+    async fn stop_container(
+        &self,
+        id: &str,
+        permissions: &PermissionSet,
+    ) -> Result<(), RuntimeError> {
+        DockerRuntime::stop_container(self, id, permissions).await
+    }
+
+    async fn remove_container(
+        &self,
+        id: &str,
+        permissions: &PermissionSet,
+    ) -> Result<(), RuntimeError> {
+        DockerRuntime::remove_container(self, id, permissions).await
     }
 }
 
@@ -406,6 +486,9 @@ mod tests {
             "--memory-swap=512m",
             "--cpus=1.0",
             "--user=65532:65532",
+            "--log-driver=json-file",
+            "--log-opt=max-size=10m",
+            "--log-opt=max-file=3",
         ] {
             assert!(args.iter().any(|argument| argument == required));
         }
