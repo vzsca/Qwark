@@ -417,12 +417,13 @@ mod tests {
             Arc::clone(&permissions),
         );
         state.start_registry_monitor();
-        for _ in 0..30 {
-            if permissions
+        for _ in 0..50 {
+            let component_loaded = state.components().await.len() == 1;
+            let permission_request_recorded = permissions
                 .pending_requests()
                 .unwrap()
-                .contains_key("sample-skill")
-            {
+                .contains_key("sample-skill");
+            if component_loaded && permission_request_recorded {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
