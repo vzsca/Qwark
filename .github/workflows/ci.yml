@@ -14,33 +14,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  lockfile:
-    name: Commit dependency lockfile
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    permissions:
-      contents: write
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: true
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: stable
-      - name: Commit Cargo.lock when missing
-        run: |
-          if [ -f Cargo.lock ]; then
-            echo "Cargo.lock is already committed."
-            exit 0
-          fi
-          cargo generate-lockfile
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.lock
-          git commit -m "build: add Cargo.lock"
-          git push
-
   check:
     name: Rust checks (${{ matrix.os }})
     permissions:
@@ -60,17 +33,6 @@ jobs:
           toolchain: stable
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - name: Generate dependency lockfile when missing
-        if: hashFiles('Cargo.lock') == ''
-        run: cargo generate-lockfile
-      - name: Export generated lockfile
-        if: runner.os == 'Linux'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: cargo-lockfile
-          path: Cargo.lock
-          if-no-files-found: error
-          retention-days: 1
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy
