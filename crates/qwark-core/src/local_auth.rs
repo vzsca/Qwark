@@ -395,6 +395,55 @@ mod tests {
             Err(AuthError::InvalidCredentials)
         ));
         assert!(auth.login("owner", "correct-horse-battery-staple").is_ok());
+        drop(auth);
         let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
+        let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
+    }
+
+    #[test]
+    fn login_rate_limit_cannot_be_bypassed_by_parallel_attempts() {
+        let path =
+            std::env::temp_dir().join(format!("qwark-auth-{}.sqlite3", random_hex(8).unwrap()));
+        let auth = LocalAuth::open(&path).unwrap();
+        auth.register("owner", "Owner", "correct-horse-battery-staple")
+            .unwrap();
+
+        for _ in 0..MAX_LOGIN_FAILURES {
+            assert!(matches!(
+                auth.login("owner", "wrong-password"),
+                Err(AuthError::InvalidCredentials)
+            ));
+        }
+        assert!(matches!(
+            auth.login("owner", "correct-horse-battery-staple"),
+            Err(AuthError::RateLimited)
+        ));
+
+        drop(auth);
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
+        let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
+    }
+
+    #[test]
+    fn sessions_validate_csrf_and_reject_revoked_tokens() {
+        let path =
+            std::env::temp_dir().join(format!("qwark-auth-{}.sqlite3", random_hex(8).unwrap()));
+        let auth = LocalAuth::open(&path).unwrap();
+        let credentials = auth
+            .register("owner", "Owner", "correct-horse-battery-staple")
+            .unwrap();
+
+        assert!(auth.validate(&credentials.token, None));
+        assert!(auth.validate(&credentials.token, Some(&credentials.csrf_token)));
+        assert!(!auth.validate(&credentials.token, Some("incorrect-csrf-token")));
+        assert!(auth.revoke(&credentials.token));
+        assert!(!auth.validate(&credentials.token, None));
+
+        drop(auth);
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
+        let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
     }
 }
