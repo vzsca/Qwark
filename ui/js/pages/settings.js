@@ -99,6 +99,7 @@ export async function mount() {
       });
       const setup = await response.json();
       $("two-factor-secret").textContent = setup.secret;
+      $("two-factor-uri").textContent = setup.provisioning_uri;
       $("two-factor-reauth").hidden = true;
       $("two-factor-secret-panel").hidden = false;
       $("two-factor-message").textContent = "Add the secret to your authenticator app, then confirm with its current code.";
