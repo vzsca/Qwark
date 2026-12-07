@@ -9,7 +9,10 @@ use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{file_security::{configure_no_follow, validate_regular_file}, manifest::valid_id};
+use crate::{
+    file_security::{configure_no_follow, validate_regular_file},
+    manifest::valid_id,
+};
 
 const MAX_LOG_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_EVENT_BYTES: usize = 16 * 1024;
