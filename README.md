@@ -205,7 +205,7 @@ The repository contains an initial technical foundation. Technologies and integr
 | Model adapters | To be designed |
 | Tool and skill execution | To be specified |
 | Permissions and isolation | Persistent permission store, expiring approval queue, append-only audit log and permission/approval-gated runtime controller; no UI/API/AI-dispatch integration |
-| Resource management | In-memory, thread-safe resource reservation accounting for CPU, RAM, storage, PIDs and optional GPU memory; no host telemetry or runtime enforcement yet |
+| Resource management | Thread-safe reservations integrated with container create/remove; Docker applies CPU, RAM and PID limits; no host telemetry, persistent leases, storage quota or GPU-memory enforcement |
 | Tests, documentation and examples | Initial unit tests, CI, architecture documentation and a skill example |
 
 ## Building and running
@@ -265,7 +265,7 @@ The controller is currently an internal library boundary only: it is not wired t
 
 Container creation currently requires a locally available image pinned by SHA-256 digest. It disables networking, uses a read-only root filesystem, drops all Linux capabilities, enables `no-new-privileges`, runs as a non-root numeric user, and applies fixed CPU, memory, PID and file-descriptor limits. Only a restricted temporary filesystem is writable. Host mounts, published ports and privileged mode are not exposed by this initial API. Docker CLI calls have a 30-second timeout and bounded output. Container JSON logs are rotated at 10 MiB per file with at most three files. This is a hardened starting profile, not a complete sandbox; daemon access and the host kernel remain trusted parts of the security boundary.
 
-The core now includes a configurable `ResourceManager` for atomic resource reservations. Capacity is supplied by the caller; host hardware discovery, live usage monitoring, persistent leases and enforcement through Docker or model runtimes are not implemented yet.
+The core includes a configurable `ResourceManager` for atomic resource reservations. The `RuntimeController` reserves requested resources before container creation, releases them if creation fails, retains the lease for the container's lifetime, and releases it after successful removal. Docker applies per-container CPU, memory and PID limits. Storage is accounted for but no Docker storage quota is configured; GPU-memory limits are rejected by this adapter. Capacity is caller-supplied, leases are in-memory and are not reconciled after a core restart.
 
 ## Roadmap
 
