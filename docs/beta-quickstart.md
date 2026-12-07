@@ -44,7 +44,7 @@ Run `qwark` from the extracted directory. The Core listens on `http://127.0.0.1:
 4. On later launches, sign in with the same username and password.
 5. Use the workspace to inspect the available local features.
 
-The account is local to this installation; no email or cloud identity is involved. Sessions are stored in SQLite, expire after 30 days and survive a Core restart. The browser session cookie is HttpOnly and SameSite=Strict. Use the in-app sign-out control to revoke the current session.
+The account is local to this installation; no email or cloud identity is involved. Sessions are stored in SQLite, expire after 30 days and survive a Core restart. The browser session cookie is HttpOnly and SameSite=Strict. Use the in-app sign-out control to revoke the current session. There is currently no password-reset flow; keep the owner credentials safe.
 
 The API is bound to loopback. Do not expose it through a LAN address, reverse proxy, public tunnel or port-forward.
 
