@@ -18,7 +18,7 @@ also present in `sic_core::workload`:
 - logical data-source identifiers rather than caller-controlled host paths;
 - strict image-digest and resource-limit validation;
 - mandatory read-only root filesystem and no-new-privileges policy;
-- rejection of privileged mode, host networking and published ports;
+- rejection of privileged mode, host networking and caller-selected published ports; the Core may add only its fixed ephemeral loopback binding for the inference transport;
 - role-specific data boundaries: Inference can only mount model artifacts
   read-only; Memory can only mount its vault read-write.
 
@@ -129,7 +129,7 @@ Imported originals, extracted text, chunks, embeddings and indexes live in the m
 1. The user asks the Core to import a local GGUF file.
 2. The Core validates the source, copies it into managed model storage, calculates a digest and records metadata.
 3. On model start, the Core acquires the model lifecycle lock and reserves CPU, memory, disk and (when available) GPU memory.
-4. The Core creates a typed inference container with a read-only mount of the selected model, restrictive security settings and no published port.
+4. The Core creates a typed inference container with a read-only mount of the selected model, restrictive security settings and one fixed service port published to an ephemeral host port bound only to `127.0.0.1`.
 5. The Core waits for a bounded health/readiness check before marking the model available.
 6. Chat requests go from UI to Core to the selected inference service. The Core owns conversation persistence, permission checks, streaming and cancellation.
 7. On stop, the Core prevents new generations, handles or cancels active work, stops the container, releases leases and records the result.
@@ -194,7 +194,7 @@ Baseline controls, subject to engine compatibility:
 - no privileged mode, host PID/network/IPC, Docker socket mount or host device access by default;
 - explicit CPU, memory, PID and storage limits; GPU device access is opt-in and narrowly scoped;
 - only required read-only model mount or dedicated memory data volume;
-- private Docker network, no published service ports, and explicit egress policy;
+- private internal Docker network and explicit egress policy; the inference transport uses only a Core-controlled ephemeral `127.0.0.1` binding, never a wildcard or LAN-facing host bind;
 - bounded logs, health checks, startup/shutdown deadlines and container labels for ownership;
 - image digest pinning, provenance and vulnerability review;
 - container ownership verification before every lifecycle mutation.
