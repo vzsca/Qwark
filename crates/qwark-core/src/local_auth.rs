@@ -260,10 +260,7 @@ impl LocalAuth {
             .map_err(AuthError::from)
     }
 
-    pub fn begin_two_factor_setup(
-        &self,
-        password: &str,
-    ) -> Result<(String, String), AuthError> {
+    pub fn begin_two_factor_setup(&self, password: &str) -> Result<(String, String), AuthError> {
         let secret = totp::generate_secret().map_err(|_| AuthError::Random)?;
         let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -275,11 +272,14 @@ impl LocalAuth {
         if enabled {
             return Err(AuthError::TwoFactorAlreadyEnabled);
         }
-        let (username, salt, expected): (String, Vec<u8>, Vec<u8>) = transaction.query_row(
-            "SELECT username,salt,password_hash FROM local_account WHERE singleton=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).optional()?.ok_or(AuthError::NotConfigured)?;
+        let (username, salt, expected): (String, Vec<u8>, Vec<u8>) = transaction
+            .query_row(
+                "SELECT username,salt,password_hash FROM local_account WHERE singleton=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?
+            .ok_or(AuthError::NotConfigured)?;
         if password.is_empty()
             || password.len() > 1024
             || !constant_time_eq(&hash_password(password, &salt), &expected)
@@ -312,19 +312,25 @@ impl LocalAuth {
     ) -> Result<Vec<String>, AuthError> {
         let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (encrypted_secret, totp_salt, enabled): (Vec<u8>, Vec<u8>, bool) = transaction.query_row(
-            "SELECT secret,salt,enabled FROM local_totp WHERE singleton=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).optional()?.ok_or(AuthError::InvalidTwoFactor)?;
+        let (encrypted_secret, totp_salt, enabled): (Vec<u8>, Vec<u8>, bool) = transaction
+            .query_row(
+                "SELECT secret,salt,enabled FROM local_totp WHERE singleton=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?
+            .ok_or(AuthError::InvalidTwoFactor)?;
         if enabled {
             return Err(AuthError::TwoFactorAlreadyEnabled);
         }
-        let (account_salt, expected): (Vec<u8>, Vec<u8>) = transaction.query_row(
-            "SELECT salt,password_hash FROM local_account WHERE singleton=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional()?.ok_or(AuthError::NotConfigured)?;
+        let (account_salt, expected): (Vec<u8>, Vec<u8>) = transaction
+            .query_row(
+                "SELECT salt,password_hash FROM local_account WHERE singleton=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or(AuthError::NotConfigured)?;
         if password.is_empty()
             || password.len() > 1024
             || !constant_time_eq(&hash_password(password, &account_salt), &expected)
@@ -346,37 +352,36 @@ impl LocalAuth {
                 params![digest(normalized.as_bytes()).as_slice(), now_unix()],
             )?;
         }
-        transaction.execute(
-            "UPDATE local_totp SET enabled=1 WHERE singleton=1",
-            [],
-        )?;
+        transaction.execute("UPDATE local_totp SET enabled=1 WHERE singleton=1", [])?;
         transaction.commit()?;
         Ok(recovery_codes)
     }
 
-    pub fn disable_two_factor(
-        &self,
-        password: &str,
-        code: &str,
-    ) -> Result<(), AuthError> {
+    pub fn disable_two_factor(&self, password: &str, code: &str) -> Result<(), AuthError> {
         let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (salt, expected): (Vec<u8>, Vec<u8>) = transaction.query_row(
-            "SELECT salt,password_hash FROM local_account WHERE singleton=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional()?.ok_or(AuthError::NotConfigured)?;
+        let (salt, expected): (Vec<u8>, Vec<u8>) = transaction
+            .query_row(
+                "SELECT salt,password_hash FROM local_account WHERE singleton=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or(AuthError::NotConfigured)?;
         if password.is_empty()
             || password.len() > 1024
             || !constant_time_eq(&hash_password(password, &salt), &expected)
         {
             return Err(AuthError::InvalidCredentials);
         }
-        let (encrypted_secret, totp_salt): (Vec<u8>, Vec<u8>) = transaction.query_row(
-            "SELECT secret,salt FROM local_totp WHERE singleton=1 AND enabled=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional()?.ok_or(AuthError::InvalidTwoFactor)?;
+        let (encrypted_secret, totp_salt): (Vec<u8>, Vec<u8>) = transaction
+            .query_row(
+                "SELECT secret,salt FROM local_totp WHERE singleton=1 AND enabled=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or(AuthError::InvalidTwoFactor)?;
         let secret = decrypt_totp_secret(&encrypted_secret, password, &totp_salt)?;
         if !verify_two_factor_code(&transaction, &secret, code)? {
             return Err(AuthError::InvalidTwoFactor);
@@ -491,14 +496,10 @@ impl LocalAuth {
     }
 }
 
-fn encrypt_totp_secret(
-    secret: &[u8],
-    password: &str,
-    salt: &[u8],
-) -> Result<Vec<u8>, AuthError> {
+fn encrypt_totp_secret(secret: &[u8], password: &str, salt: &[u8]) -> Result<Vec<u8>, AuthError> {
     let key_material = hash_password(password, salt);
-    let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, &key_material)
-        .map_err(|_| AuthError::Crypto)?;
+    let unbound =
+        aead::UnboundKey::new(&aead::AES_256_GCM, &key_material).map_err(|_| AuthError::Crypto)?;
     let key = aead::LessSafeKey::new(unbound);
     let mut nonce_bytes = [0_u8; 12];
     SystemRandom::new()
@@ -651,7 +652,10 @@ mod tests {
             auth.login("owner", "incorrect-password", None),
             Err(AuthError::InvalidCredentials)
         ));
-        assert!(auth.login("owner", "correct-horse-battery-staple", None).is_ok());
+        assert!(
+            auth.login("owner", "correct-horse-battery-staple", None)
+                .is_ok()
+        );
         drop(auth);
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
@@ -710,7 +714,9 @@ mod tests {
             .unwrap();
         assert!(!auth.two_factor_enabled().unwrap());
 
-        let (secret, uri) = auth.begin_two_factor_setup("correct-horse-battery-staple").unwrap();
+        let (secret, uri) = auth
+            .begin_two_factor_setup("correct-horse-battery-staple")
+            .unwrap();
         assert!(uri.starts_with("otpauth://totp/Qwark:owner?"));
         let secret_bytes = decode_base32_for_test(&secret);
         let code = totp::code_at(&secret_bytes, now_unix() as u64 / 30);
@@ -728,13 +734,14 @@ mod tests {
             auth.login("owner", "correct-horse-battery-staple", Some("000000")),
             Err(AuthError::InvalidTwoFactor)
         ));
-        assert!(auth
-            .login(
+        assert!(
+            auth.login(
                 "owner",
                 "correct-horse-battery-staple",
                 Some(&recovery_codes[0])
             )
-            .is_ok());
+            .is_ok()
+        );
         assert!(matches!(
             auth.login(
                 "owner",
