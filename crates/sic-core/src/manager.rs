@@ -9,7 +9,10 @@ use thiserror::Error;
 use crate::manifest::{ComponentManifest, valid_id};
 
 const MAX_PACKAGE_FILES: usize = 2_048;
+const MAX_PACKAGE_ENTRIES: usize = 8_192;
 const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+const MAX_PACKAGE_DEPTH: usize = 32;
 
 #[derive(Debug, Error)]
 pub enum ComponentManagerError {
@@ -33,8 +36,12 @@ pub enum ComponentManagerError {
     },
     #[error("component package contains a symbolic link or unsupported file type: {0}")]
     UnsupportedEntry(PathBuf),
-    #[error("component package exceeds the installation size or file-count limit")]
+    #[error("component package exceeds the installation size, entry-count or file-count limit")]
     PackageTooLarge,
+    #[error("component manifest exceeds the 1 MiB size limit")]
+    ManifestTooLarge,
+    #[error("component package exceeds the maximum directory nesting depth")]
+    PackageTooDeep,
     #[error("component package source and installation destination must be separate")]
     InvalidSource,
     #[error("component '{0}' is not installed")]
@@ -81,6 +88,9 @@ impl ComponentManager {
         if !manifest_type.is_file() || manifest_type.is_symlink() {
             return Err(ComponentManagerError::UnsupportedEntry(manifest_path));
         }
+        if fs::metadata(&manifest_path)?.len() > MAX_MANIFEST_BYTES {
+            return Err(ComponentManagerError::ManifestTooLarge);
+        }
         let manifest_text = fs::read_to_string(&manifest_path)?;
         let manifest: ComponentManifest = serde_yaml::from_str(&manifest_text)
             .map_err(|error| ComponentManagerError::InvalidManifest(error.to_string()))?;
@@ -110,7 +120,7 @@ impl ComponentManager {
 
         fs::create_dir(&staging)?;
         let mut budget = CopyBudget::default();
-        if let Err(error) = copy_package(&source, &staging, &mut budget) {
+        if let Err(error) = copy_package(&source, &staging, &mut budget, 0) {
             let _ = fs::remove_dir_all(&staging);
             return Err(error);
         }
@@ -142,8 +152,16 @@ impl ComponentManager {
                 continue;
             }
             let path = entry.path().join("component.yaml");
-            if !path.is_file() {
-                continue;
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            if !metadata.file_type().is_file() {
+                return Err(ComponentManagerError::UnsupportedEntry(path));
+            }
+            if metadata.len() > MAX_MANIFEST_BYTES {
+                return Err(ComponentManagerError::ManifestTooLarge);
             }
             let contents = fs::read_to_string(&path)?;
             let manifest: ComponentManifest = serde_yaml::from_str(&contents)
@@ -243,6 +261,7 @@ impl ComponentManager {
 #[derive(Default)]
 struct CopyBudget {
     files: usize,
+    entries: usize,
     bytes: u64,
 }
 
@@ -250,9 +269,17 @@ fn copy_package(
     source: &Path,
     destination: &Path,
     budget: &mut CopyBudget,
+    depth: usize,
 ) -> Result<(), ComponentManagerError> {
+    if depth > MAX_PACKAGE_DEPTH {
+        return Err(ComponentManagerError::PackageTooDeep);
+    }
     for entry in fs::read_dir(source)? {
         let entry = entry?;
+        budget.entries += 1;
+        if budget.entries > MAX_PACKAGE_ENTRIES {
+            return Err(ComponentManagerError::PackageTooLarge);
+        }
         let file_type = entry.file_type()?;
         let target = destination.join(entry.file_name());
 
@@ -260,7 +287,7 @@ fn copy_package(
             return Err(ComponentManagerError::UnsupportedEntry(entry.path()));
         } else if file_type.is_dir() {
             fs::create_dir(&target)?;
-            copy_package(&entry.path(), &target, budget)?;
+            copy_package(&entry.path(), &target, budget, depth + 1)?;
         } else if file_type.is_file() {
             budget.files += 1;
             budget.bytes = budget.bytes.saturating_add(entry.metadata()?.len());
