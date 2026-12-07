@@ -58,6 +58,7 @@ pub struct ApiState {
     chat: Option<Arc<ChatService>>,
     active_chat_requests: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
     chat_generation_slots: Arc<Semaphore>,
+    api_port: u16,
 }
 
 impl ApiState {
@@ -131,8 +132,11 @@ impl ApiState {
             chat: None,
             active_chat_requests: Arc::new(Mutex::new(HashMap::new())),
             chat_generation_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_CHAT_GENERATIONS)),
+            api_port: 4317,
         }
     }
+
+    pub fn with_api_port(mut self, port: u16) -> Self { self.api_port = port; self }
 
     pub fn with_storage(mut self, storage: AppStorage) -> Self {
         self.storage = Some(storage);
@@ -342,7 +346,7 @@ pub fn router_with_storage(
     state.controller = Some(controller);
     state.model_manager = Some(model_manager);
     state.chat = Some(chat);
-    Ok(router_with_state(state))
+    let port = std::env::var("QWARK_API_PORT").ok().and_then(|v| v.parse::<u16>().ok()).filter(|v| *v > 0).unwrap_or(4317);\n    Ok(router_with_state(state.with_api_port(port)))
 }
 
 pub fn router(registry: Registry) -> Router {
@@ -454,7 +458,7 @@ fn router_with_state(state: ApiState) -> Router {
         .with_state(state)
 }
 
-async fn protect_local_api(
+fn is_local_authority(authority: &str, port: u16) -> bool {\n    let authority = authority.to_ascii_lowercase();\n    for host in ["localhost", "127.0.0.1", "[::1]"] {\n        if authority == host { return true; }\n        if let Some(value) = authority.strip_prefix(&format!("{host}:"))\n            && value.parse::<u16>().ok() == Some(port) { return true; }\n    }\n    false\n}\n\nasync fn protect_local_api(
     State(state): State<ApiState>,
     request: Request<Body>,
     next: Next,
