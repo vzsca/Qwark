@@ -10,7 +10,7 @@ use std::{
 use axum::{
     Json, Router,
     body::Body,
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, Path, State},
     http::{Request, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -19,15 +19,23 @@ use axum::{
 use tokio::sync::{RwLock, Semaphore};
 
 use crate::{
+    approval::ApprovalQueue,
+    audit::AuditLog,
+    chat::{ChatError, ChatService},
+    controller::{ControllerError, RuntimeController},
     host_monitor::{HostResourceProvider, HostResourceSnapshot, SystemHostResourceProvider},
+    manifest::{ComponentKind, ComponentManifest, INFERENCE_COMPONENT_ID, Permission, RuntimeKind},
     manifest::ComponentManifest,
     operator_session::{OperatorSessions, SessionError},
     permission_store::PermissionStore,
     registry::Registry,
-    runtime::RuntimeInfo,
+    model_manager::ModelManager,
+    permission::PermissionSet,
+    resource_manager::{ResourceManager, ResourceVector},
+    runtime::{ContainerRuntimeAdapter, DockerRuntime, RuntimeInfo},
     runtime_config::RuntimeConfig,
     runtime_manager::RuntimeManager,
-    storage::{AppStorage, ModelRecord},
+    storage::{AppPaths, AppStorage, Conversation, Message, ModelRecord},
 };
 
 #[derive(Clone)]
@@ -42,6 +50,9 @@ pub struct ApiState {
     runtime: Arc<RuntimeManager>,
     storage: Option<AppStorage>,
     operator_sessions: Option<Arc<OperatorSessions>>,
+    controller: Option<Arc<RuntimeController>>,
+    model_manager: Option<Arc<ModelManager>>,
+    chat: Option<Arc<ChatService>>,
 }
 
 impl ApiState {
@@ -110,6 +121,9 @@ impl ApiState {
             runtime: Arc::new(runtime),
             storage: None,
             operator_sessions: None,
+            controller: None,
+            model_manager: None,
+            chat: None,
         }
     }
 
@@ -224,14 +238,79 @@ impl ApiState {
 static API_CONCURRENCY: Semaphore = Semaphore::const_new(32);
 
 pub fn router_with_storage(
-    registry: Registry,
+    mut registry: Registry,
     config: RuntimeConfig,
     component_root: PathBuf,
     permissions: Arc<PermissionStore>,
     storage: AppStorage,
+    app_paths: AppPaths,
     operator_sessions: Arc<OperatorSessions>,
-) -> Router {
-    let state = ApiState::with_runtime_config_and_component_root_and_permissions(
+) -> Result<Router, String> {
+    registry
+        .register(crate::manifest::inference_component_manifest())
+        .or_else(|error| {
+            if registry.get(INFERENCE_COMPONENT_ID).is_some() {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        })
+        .map_err(|error| error.to_string())?;
+    permissions
+        .reconcile_components(&registry.list())
+        .map_err(|error| error.to_string())?;
+    if !permissions
+        .permission_set_for(INFERENCE_COMPONENT_ID)
+        .map_err(|error| error.to_string())?
+        .allows(&Permission::ContainerManagement)
+    {
+        permissions
+            .approve(INFERENCE_COMPONENT_ID, Permission::ContainerManagement)
+            .map_err(|error| error.to_string())?;
+    }
+
+    let audit = AuditLog::open(app_paths.logs.join("audit.jsonl"))
+        .map_err(|error| format!("could not initialize runtime audit log: {error}"))?;
+    let approvals = Arc::new(ApprovalQueue::new(audit.clone()));
+    let host = SystemHostResourceProvider.snapshot();
+    let capacity = ResourceVector {
+        cpu_millis: (host.cpu_logical_threads.max(1) as u64)
+            .saturating_mul(1_000)
+            .min(1_000_000),
+        memory_bytes: host.memory_total_bytes.clamp(1, 1_u64 << 50),
+        storage_bytes: host
+            .disks
+            .iter()
+            .map(|disk| disk.available_bytes)
+            .max()
+            .unwrap_or(1)
+            .clamp(1, 1_u64 << 60),
+        pids: 4_096,
+        gpu_memory_bytes: 0,
+    };
+    let resources = Arc::new(
+        ResourceManager::new(capacity)
+            .map_err(|error| format!("could not initialize resource accounting: {error}"))?,
+    );
+    let docker = match config.docker_executable.as_ref() {
+        Some(path) => DockerRuntime::new(path.to_string_lossy().into_owned()),
+        None => DockerRuntime::default(),
+    };
+    let runtime: Arc<dyn ContainerRuntimeAdapter> = Arc::new(docker);
+    let controller = Arc::new(RuntimeController::new(
+        runtime,
+        Arc::clone(&permissions),
+        approvals,
+        audit,
+        resources,
+    ));
+    let model_manager = Arc::new(ModelManager::new(app_paths, storage.clone()));
+    let chat = Arc::new(ChatService::with_managed_inference(
+        storage.clone(),
+        Arc::clone(&controller),
+    ));
+
+    let mut state = ApiState::with_runtime_config_and_component_root_and_permissions(
         registry,
         config,
         component_root,
@@ -239,7 +318,10 @@ pub fn router_with_storage(
     )
     .with_storage(storage)
     .with_operator_sessions(operator_sessions);
-    router_with_state(state)
+    state.controller = Some(controller);
+    state.model_manager = Some(model_manager);
+    state.chat = Some(chat);
+    Ok(router_with_state(state))
 }
 
 pub fn router(registry: Registry) -> Router {
@@ -292,6 +374,38 @@ fn router_with_state(state: ApiState) -> Router {
         .route("/v1/models", get(list_models))
         .route("/v1/host/resources", get(host_resources))
         .route("/v1/runtimes", get(runtime_status))
+        .route(
+            "/v1/inference/requests",
+            post(request_inference_create),
+        )
+        .route(
+            "/v1/approvals/{approval_id}/approve",
+            post(approve_action),
+        )
+        .route(
+            "/v1/inference/requests/{approval_id}/execute",
+            post(execute_inference_create),
+        )
+        .route(
+            "/v1/inference/containers/{container_id}/start/requests",
+            post(request_inference_start),
+        )
+        .route(
+            "/v1/inference/containers/{container_id}/start/execute",
+            post(execute_inference_start),
+        )
+        .route(
+            "/v1/conversations",
+            get(list_conversations).post(create_conversation),
+        )
+        .route(
+            "/v1/conversations/{conversation_id}",
+            get(get_conversation).delete(delete_conversation),
+        )
+        .route(
+            "/v1/conversations/{conversation_id}/messages",
+            post(send_message),
+        )
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -365,7 +479,14 @@ async fn protect_local_api(
     let Ok(_permit) = API_CONCURRENCY.try_acquire() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    match tokio::time::timeout(Duration::from_secs(10), next.run(request)).await {
+    let request_timeout = if request.uri().path().contains("/messages") {
+        Duration::from_secs(5 * 60 + 30)
+    } else if request.uri().path().contains("/start/execute") {
+        Duration::from_secs(5 * 60 + 30)
+    } else {
+        Duration::from_secs(10)
+    };
+    match tokio::time::timeout(request_timeout, next.run(request)).await {
         Ok(response) => response,
         Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
     }
