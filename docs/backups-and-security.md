@@ -33,7 +33,7 @@ To restore, stop Qwark completely first, then run:
 qwark backup restore <backup-id>
 ```
 
-Restore verifies the backup before touching current data, stages replacement files, and preserves the previous database/models/logs for rollback if installation fails. If rollback itself fails, Qwark leaves the recovery directory in place and reports its path. Do not start Qwark until you have resolved that recovery state.
+Restore verifies the backup before touching current data, stages replacement files, clears the cache, and preserves the previous database/models/logs/cache for rollback if installation fails. If rollback itself fails, Qwark leaves the recovery directory in place and reports its path. Do not start Qwark until you have resolved that recovery state.
 
 Backups are currently manual. Automatic scheduling, retention policies, compression and encrypted export are not implemented yet.
 
