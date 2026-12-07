@@ -253,13 +253,19 @@ fn router_with_state(state: ApiState) -> Router {
     state.start_registry_monitor();
     Router::new()
         .route("/health", get(health))
-        .route("/v1/session", post(create_operator_session).delete(revoke_operator_session))
+        .route(
+            "/v1/session",
+            post(create_operator_session).delete(revoke_operator_session),
+        )
         .route("/v1/components", get(list_components))
         .route("/v1/models", get(list_models))
         .route("/v1/host/resources", get(host_resources))
         .route("/v1/runtimes", get(runtime_status))
         .layer(DefaultBodyLimit::max(16 * 1024))
-        .layer(middleware::from_fn_with_state(state.clone(), protect_local_api))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            protect_local_api,
+        ))
         .with_state(state)
 }
 
@@ -299,8 +305,8 @@ async fn protect_local_api(
     }
 
     let is_health = request.uri().path() == "/health";
-    let is_pairing = request.uri().path() == "/v1/session"
-        && request.method() == axum::http::Method::POST;
+    let is_pairing =
+        request.uri().path() == "/v1/session" && request.method() == axum::http::Method::POST;
     if !is_health && !is_pairing {
         let Some(sessions) = &state.operator_sessions else {
             return StatusCode::UNAUTHORIZED.into_response();
@@ -341,7 +347,13 @@ struct PairingRequest {
 async fn create_operator_session(
     State(state): State<ApiState>,
     Json(request): Json<PairingRequest>,
-) -> Result<(StatusCode, Json<crate::operator_session::SessionCredentials>), StatusCode> {
+) -> Result<
+    (
+        StatusCode,
+        Json<crate::operator_session::SessionCredentials>,
+    ),
+    StatusCode,
+> {
     let sessions = state
         .operator_sessions
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
