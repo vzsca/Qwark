@@ -47,7 +47,7 @@ pub struct AuthCredentials {
     pub expires_in_seconds: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct AuthIdentity {
     pub username: String,
     pub display_name: String,
