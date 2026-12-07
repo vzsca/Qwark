@@ -29,7 +29,7 @@ pub enum BackupError {
     RollbackFailed(String),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BackupFile {
     pub path: String,
     pub size_bytes: u64,
@@ -198,6 +198,17 @@ impl BackupManager {
         if !seen.contains("state.sqlite3") {
             return Err(BackupError::Invalid("backup database is missing"));
         }
+        let mut actual_files = Vec::new();
+        for name in ["state.sqlite3", "models", "logs"] {
+            collect_files(&directory, &directory.join(name), &mut actual_files)?;
+        }
+        actual_files.sort_by(|left, right| left.path.cmp(&right.path));
+        let mut expected_files = manifest.files.clone();
+        expected_files.sort_by(|left, right| left.path.cmp(&right.path));
+        if actual_files != expected_files {
+            return Err(BackupError::Invalid("backup file set does not match its manifest"));
+        }
+
         let database = Connection::open_with_flags(
             directory.join("state.sqlite3"),
             OpenFlags::SQLITE_OPEN_READ_ONLY,
