@@ -128,6 +128,7 @@ impl ApiState {
                     break;
                 };
                 let root = root.clone();
+                let permissions = permissions.clone();
                 let refreshed = tokio::task::spawn_blocking(move || {
                     let mut next = Registry::default();
                     let issues = next
