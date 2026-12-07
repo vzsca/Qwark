@@ -981,6 +981,7 @@ mod tests {
     struct FakeRuntime {
         calls: Mutex<Vec<String>>,
         containers: Mutex<Vec<ContainerSummary>>,
+        list_error: Mutex<bool>,
     }
 
     #[async_trait]
@@ -1010,6 +1011,9 @@ mod tests {
             &self,
             _component_id: &str,
         ) -> Result<Vec<ContainerSummary>, RuntimeError> {
+            if *self.list_error.lock().unwrap() {
+                return Err(RuntimeError::Operation("Docker is unavailable".into()));
+            }
             Ok(self.containers.lock().unwrap().clone())
         }
 
@@ -1256,6 +1260,44 @@ mod tests {
         let records = storage.list_managed_containers().unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].container_id, "a".repeat(64));
+
+        drop(storage);
+        std::fs::remove_dir_all(paths.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn startup_reconciliation_retains_reservations_when_docker_is_unavailable() {
+        let (controller, runtime, _permissions, _permission_path, _audit_path) = setup();
+        *runtime.list_error.lock().unwrap() = true;
+        let container_id = "c".repeat(64);
+        let paths = crate::storage::AppPaths::under(path("docker-offline").with_extension("data"))
+            .unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        storage
+            .upsert_managed_container(&ManagedContainerRecord {
+                container_id: container_id.clone(),
+                component_id: "controller-test".into(),
+                model_id: Some("offline-model".into()),
+                resources: crate::resource_manager::ResourceVector {
+                    cpu_millis: 1_000,
+                    memory_bytes: 1024 * 1024 * 1024,
+                    storage_bytes: 0,
+                    pids: 128,
+                    gpu_memory_bytes: 0,
+                },
+                created_at: String::new(),
+            })
+            .unwrap();
+
+        let controller = controller.with_storage(storage.clone());
+        controller.reconcile_managed_containers().await.unwrap();
+
+        assert!(controller.has_container_lease(&container_id).unwrap());
+        assert_eq!(
+            controller.inference_container_for_model("offline-model").unwrap(),
+            Some(container_id)
+        );
+        assert_eq!(storage.list_managed_containers().unwrap().len(), 1);
 
         drop(storage);
         std::fs::remove_dir_all(paths.root).unwrap();
