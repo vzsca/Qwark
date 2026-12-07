@@ -202,6 +202,14 @@ pub(crate) trait ContainerRuntimeAdapter: RuntimeAdapter {
         component_id: &str,
         approval_id: &str,
     ) -> Result<String, RuntimeError>;
+    async fn create_inference_container(
+        &self,
+        profile: &crate::workload::WorkloadProfile,
+        model_directory: &Path,
+        permissions: &PermissionSet,
+        component_id: &str,
+        approval_id: &str,
+    ) -> Result<String, RuntimeError>;
     async fn start_container(
         &self,
         id: &str,
@@ -1097,6 +1105,25 @@ impl ContainerRuntimeAdapter for DockerRuntime {
         approval_id: &str,
     ) -> Result<String, RuntimeError> {
         DockerRuntime::create_container(self, spec, permissions, component_id, approval_id).await
+    }
+
+    async fn create_inference_container(
+        &self,
+        profile: &crate::workload::WorkloadProfile,
+        model_directory: &Path,
+        permissions: &PermissionSet,
+        component_id: &str,
+        approval_id: &str,
+    ) -> Result<String, RuntimeError> {
+        DockerRuntime::create_inference_container(
+            self,
+            profile,
+            model_directory,
+            permissions,
+            component_id,
+            approval_id,
+        )
+        .await
     }
 
     async fn start_container(
