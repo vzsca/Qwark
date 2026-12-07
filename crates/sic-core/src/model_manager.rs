@@ -1,7 +1,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use sha2::{Digest, Sha256};
@@ -179,6 +179,31 @@ impl ModelManager {
         Ok(())
     }
 
+    /// Resolve the Core-owned model directory for a future read-only
+    /// inference bind mount. Revalidate it at use time rather than trusting
+    /// the path captured during application startup.
+    ///
+    /// This returns only the managed directory, never a caller-provided path.
+    /// The Docker integration must still pass this through its typed workload
+    /// profile and must never expose the directory as writable.
+    pub fn model_mount_path(&self) -> Result<PathBuf, ModelManagerError> {
+        let metadata = fs::symlink_metadata(&self.paths.models)?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(ModelManagerError::InvalidInput(
+                "managed model directory must be a real directory, not a symlink",
+            ));
+        }
+
+        let root = fs::canonicalize(&self.paths.root)?;
+        let models = fs::canonicalize(&self.paths.models)?;
+        if models.parent() != Some(root.as_path()) {
+            return Err(ModelManagerError::InvalidInput(
+                "managed model directory escaped the application data root",
+            ));
+        }
+        Ok(models)
+    }
+
     pub fn list(&self) -> Result<Vec<ModelRecord>, ModelManagerError> {
         Ok(self.storage.list_models()?)
     }
@@ -261,6 +286,43 @@ mod tests {
         manager.remove(&imported.id).unwrap();
         assert!(manager.list().unwrap().is_empty());
         assert!(!paths.models.join(&imported.relative_path).exists());
+
+        drop(manager);
+        drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn resolves_only_the_core_owned_model_directory() {
+        let root = temp_root();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let manager = ModelManager::new(paths.clone(), storage.clone());
+
+        let resolved = manager.model_mount_path().unwrap();
+        assert_eq!(resolved, fs::canonicalize(&paths.models).unwrap());
+        assert_eq!(resolved.parent(), Some(fs::canonicalize(&paths.root).unwrap().as_path()));
+
+        drop(manager);
+        drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_a_replaced_model_directory_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_root();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let manager = ModelManager::new(paths.clone(), storage.clone());
+        let outside = root.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+
+        fs::remove_dir(&paths.models).unwrap();
+        symlink(&outside, &paths.models).unwrap();
+        assert!(manager.model_mount_path().is_err());
 
         drop(manager);
         drop(storage);
