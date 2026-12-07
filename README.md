@@ -2,7 +2,7 @@
 
 > A local-first, modular platform for orchestrating AI models, tools, skills and execution environments.
 
-**Project status:** Qwark is an early Rust-core foundation, not yet a finished end-user application. The authenticated loopback API now exposes conversation CRUD, token-streaming chat with explicit cancellation, and an approval-controlled Docker inference lifecycle (create, start, stop and remove). GGUF import, persistent storage, operator sessions, permission grants, audit logging and isolated inference networking are implemented. The desktop/web UI, RAG/Memory service, reference inference image, live Docker integration tests and measured performance benchmarks remain outstanding.
+**Project status:** Qwark is an early Rust-core foundation, not yet a finished end-user application. The authenticated loopback API now exposes conversation CRUD, token-streaming chat with explicit cancellation, and an approval-controlled Docker inference lifecycle (create, start, stop and remove). GGUF import, persistent storage, operator sessions, permission grants, audit logging and isolated inference networking are implemented. An initial local web workspace is served by Qwark Core, including chat, component lists and health/model status. RAG/Memory, persistent user accounts, plugin management, a maintained reference inference image, live Docker integration tests and measured performance benchmarks remain outstanding.
 
 ## Vision
 
@@ -221,13 +221,13 @@ cargo check --locked --workspace
 cargo test --locked --workspace
 ```
 
-Start the local API:
+Start Qwark Core and its bundled local web interface:
 
 ```bash
 cargo run --locked -p qwark-core
 ```
 
-The API binds to `http://127.0.0.1:4317` by default; set `QWARK_API_PORT` to choose another local port. Sensitive approval challenges are printed to the Core terminal and must be entered separately by the operator; they are not returned by the approval API. Components are discovered from immediate subdirectories of `./components` relative to the current working directory, or from the absolute path configured by `QWARK_COMPONENTS_DIR`; each contains `component.yaml` or `component.yml`. The catalogue is refreshed in the background every 2 seconds, so successful CLI installs and removals become visible without restarting the Core.
+Open `http://127.0.0.1:4317` in your browser. The interface is served directly by Qwark Core; pair it with the one-time code printed in the terminal. The API and UI bind to loopback only. The API binds to `http://127.0.0.1:4317` by default; set `QWARK_API_PORT` to choose another local port. Sensitive approval challenges are printed to the Core terminal and must be entered separately by the operator; they are not returned by the approval API. Components are discovered from immediate subdirectories of `./components` relative to the current working directory, or from the absolute path configured by `QWARK_COMPONENTS_DIR`; each contains `component.yaml` or `component.yml`. The catalogue is refreshed in the background every 2 seconds, so successful CLI installs and removals become visible without restarting the Core.
 
 The `examples/hello-skill` directory demonstrates the manifest format but is not installed or loaded automatically.
 
@@ -257,6 +257,8 @@ cargo run --locked -p qwark-core -- --version
 
 ### Local API endpoints
 
+- `GET /`: bundled Qwark web workspace (public static shell; local pairing required for API access).
+- `GET /assets/app.css` and `GET /assets/app.js`: bundled interface assets.
 - `GET /health`: service health.
 - `GET /v1/components`: discovered and validated component manifests.
 - `GET /v1/models`: imported model catalogue (metadata only).
