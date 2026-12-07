@@ -10,7 +10,7 @@ Software IA Container (SIC) aims to provide one application and control plane wh
 
 SIC must not mandate a specific AI provider, model, tool catalogue or runtime. It should work as a personal local setup and remain extensible enough for other users and community integrations.
 
-The core and user interface should remain available while models, tools and execution environments are started only when needed. Containers are preferred when they provide a useful isolation boundary, but they are not a universal requirement. Runtime selection should depend on each component's requirements and the capabilities of the host. Runtime adapters expose explicit capabilities, and selection considers only healthy adapters that satisfy every requested capability.
+The core and user interface should remain available while models, tools and execution environments are started only when needed. The local inference runtime and document-memory service are separate Docker workloads by default. The Core is the only control plane and communication gateway between them. Other tools and integrations may use Docker, Podman, native processes or VMs when their requirements justify it.
 
 ## Goals
 
@@ -27,24 +27,21 @@ The core and user interface should remain available while models, tools and exec
 ```text
                     Local web interface
                             |
-                       Local API
+                  Authenticated local API
                             |
-                   Core / Orchestrator
-                           Rust
-                            |
-        +-------------------+-------------------+
-        |                   |                   |
-   Registry &           Model manager       Runtime manager
-   catalogue                 |                   |
-        |             +-------+-------+     +-----+----------------+
-        |             |               |     |          |           |
-        |          Local AI       Remote AI  Docker/Podman     Process/VM
-        |          on demand      provider   containers       when required
-        |                                           |
-        +---------------------------+---------------+
-                                    |
-                              Tools and Skills
-                           Connectors / Plugins
+                     Core / Rust
+       permissions · encryption · locks · audit
+             orchestration · resource control
+                     /             \
+                    /               \
+         Private Docker network (Core-mediated)
+                 /                       \
+       Inference container          Memory container
+       llama.cpp / engine           parsing / indexing
+              |                     embeddings / RAG
+       read-only model mount               |
+              |                     isolated data volume
+       Managed GGUF files          encrypted workspace data
 ```
 
 This diagram describes logical responsibilities. It does not imply that every block must run as a separate process or container. The actual boundaries should be driven by security, reliability and execution cost.
@@ -88,7 +85,7 @@ Examples of possible integrations, not mandatory dependencies:
 
 A common adapter layer should hide API differences where practical. Specific capabilities (vision, tool calling, embeddings, context size and streaming) must be declared and checked rather than assumed.
 
-A local model is an independent service: it can be loaded on demand, stopped to release memory and replaced without changing the core. A remote model does not require a local container.
+A local model is loaded by an inference engine running in its own Docker container. Model files remain in managed host storage and are mounted read-only into that container. The Core starts/stops the container, enforces resource limits and proxies all inference traffic. Imported documents, their extracted text and indexes belong to a separate memory container and isolated data store; inference containers never mount the document store. A remote model does not require a local container.
 
 ### 4. Tools, skills and plugins
 
@@ -160,6 +157,8 @@ A manifest is a declaration, not proof of trust. The core must check requested p
 Sensitive operations (file writes, command execution, network access, repository changes or virtual-machine operations) may require explicit confirmation. A model must never be able to grant itself additional permissions.
 
 ## Security and isolation
+
+The inference and memory containers are distinct trust domains. They do not communicate directly and neither receives unrestricted access to the other's files. The Core mediates every request, authorizes workspace/model scope, brokers decryption and validates returned source identifiers. Container ports remain unpublished; services communicate over a private Docker network. Imported originals and sensitive derived memory data are encrypted at rest using keys controlled by the Core and held through an OS-backed secret store where available. SQLite transactions, cross-process filesystem locks and per-resource lifecycle locks protect different consistency boundaries. Docker daemon access remains highly privileged; container isolation does not protect against host root or a compromised daemon. See [Container-first runtime architecture](docs/container-architecture.md) for the detailed security and data-flow contract.
 
 Security must be built into the core from the beginning:
 
@@ -295,7 +294,7 @@ On Linux, use paths such as `/usr/bin/docker` and `/usr/bin/podman`. Omit either
 
 ## Roadmap
 
-The first product milestone is a usable local AI application. See [Local AI Platform — Phase 1 Architecture](docs/local-ai-platform.md) for its scope, architecture decisions, API proposal, security requirements and acceptance criteria.
+The first product milestone is a usable local AI application built around separate inference and memory containers, orchestrated by the Rust Core. See [Local AI Platform — Phase 1 Architecture](docs/local-ai-platform.md) and [Container-first runtime architecture](docs/container-architecture.md) for the scope, trust boundaries, data flows, encryption, permissions, locks and delivery sequence.
 
 1. Establish persistent application state and a versioned SQLite schema.
 2. Add a managed local model catalogue and safe model import/download.
