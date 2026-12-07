@@ -38,7 +38,6 @@ use crate::{
     manifest::{ComponentManifest, INFERENCE_COMPONENT_ID, Permission},
     model_manager::ModelManager,
     local_auth::{AuthError, AuthCredentials, LocalAuth},
-    operator_session::OperatorSessions,
     permission_store::PermissionStore,
     registry::Registry,
     resource_manager::{ResourceManager, ResourceVector},
@@ -59,7 +58,6 @@ pub struct ApiState {
     host_resource_monitor_started: Arc<AtomicBool>,
     runtime: Arc<RuntimeManager>,
     storage: Option<AppStorage>,
-    operator_sessions: Option<Arc<OperatorSessions>>,
     local_auth: Option<Arc<LocalAuth>>,
     controller: Option<Arc<RuntimeController>>,
     model_manager: Option<Arc<ModelManager>>,
@@ -135,7 +133,6 @@ impl ApiState {
             host_resource_monitor_started: Arc::new(AtomicBool::new(false)),
             runtime: Arc::new(runtime),
             storage: None,
-            operator_sessions: None,
             local_auth: None,
             controller: None,
             model_manager: None,
@@ -159,11 +156,6 @@ impl ApiState {
 
     pub fn with_storage(mut self, storage: AppStorage) -> Self {
         self.storage = Some(storage);
-        self
-    }
-
-    pub fn with_operator_sessions(mut self, sessions: Arc<OperatorSessions>) -> Self {
-        self.operator_sessions = Some(sessions);
         self
     }
 
@@ -696,15 +688,6 @@ async fn auth_logout(
         response.headers_mut().insert(header::SET_COOKIE, value);
     }
     response
-}
-
-fn validate_api_session(
-    sessions: &OperatorSessions,
-    token: &str,
-    is_safe_method: bool,
-    csrf: Option<&str>,
-) -> bool {
-    (is_safe_method || csrf.is_some()) && sessions.validate(token, csrf)
 }
 
 #[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
@@ -1450,37 +1433,6 @@ mod tests {
     #[test]
     fn router_construction_is_safe_without_a_tokio_runtime() {
         let _router = router(Registry::default());
-    }
-
-    #[test]
-    fn operator_api_requires_csrf_for_every_non_safe_method() {
-        let (sessions, pairing_code) = OperatorSessions::new();
-        let credentials = sessions.create_session(&pairing_code).unwrap();
-
-        assert!(validate_api_session(
-            &sessions,
-            &credentials.token,
-            true,
-            None
-        ));
-        assert!(!validate_api_session(
-            &sessions,
-            &credentials.token,
-            false,
-            None
-        ));
-        assert!(!validate_api_session(
-            &sessions,
-            &credentials.token,
-            false,
-            Some("wrong-csrf")
-        ));
-        assert!(validate_api_session(
-            &sessions,
-            &credentials.token,
-            false,
-            Some(&credentials.csrf_token)
-        ));
     }
 
     #[tokio::test]
