@@ -94,8 +94,9 @@ impl RuntimeController {
         }
     }
 
-    pub async fn list_containers(&self) -> Result<Vec<ContainerSummary>, ControllerError> {
-        Ok(self.runtime.list_containers().await?)
+    pub async fn list_containers(&self, component_id: &str) -> Result<Vec<ContainerSummary>, ControllerError> {
+        self.ensure_grant(component_id)?;
+        Ok(self.runtime.list_containers(component_id).await?)
     }
 
     pub fn request_create(
@@ -198,7 +199,7 @@ impl RuntimeController {
             return Err(error);
         }
 
-        match self.runtime.create_container(spec, &permissions).await {
+        match self.runtime.create_container(spec, &permissions, component_id).await {
             Ok(container_id) => {
                 let tracking = self
                     .container_leases
@@ -285,17 +286,17 @@ impl RuntimeController {
         let result = match operation {
             LifecycleOperation::Start => {
                 self.runtime
-                    .start_container(container_id, &permissions)
+                    .start_container(container_id, &permissions, component_id)
                     .await
             }
             LifecycleOperation::Stop => {
                 self.runtime
-                    .stop_container(container_id, &permissions)
+                    .stop_container(container_id, &permissions, component_id)
                     .await
             }
             LifecycleOperation::Remove => {
                 self.runtime
-                    .remove_container(container_id, &permissions)
+                    .remove_container(container_id, &permissions, component_id)
                     .await
             }
         };
@@ -458,7 +459,7 @@ mod tests {
 
     #[async_trait]
     impl ContainerRuntimeAdapter for FakeRuntime {
-        async fn list_containers(&self) -> Result<Vec<ContainerSummary>, RuntimeError> {
+        async fn list_containers(&self, _component_id: &str) -> Result<Vec<ContainerSummary>, RuntimeError> {
             Ok(Vec::new())
         }
 
@@ -466,6 +467,7 @@ mod tests {
             &self,
             _spec: &ContainerCreateSpec,
             permissions: &crate::permission::PermissionSet,
+            _component_id: &str,
         ) -> Result<String, RuntimeError> {
             if !permissions.allows(&Permission::ContainerManagement) {
                 return Err(RuntimeError::PermissionDenied("missing grant".into()));
@@ -478,6 +480,7 @@ mod tests {
             &self,
             _id: &str,
             permissions: &crate::permission::PermissionSet,
+            _component_id: &str,
         ) -> Result<(), RuntimeError> {
             if !permissions.allows(&Permission::ContainerManagement) {
                 return Err(RuntimeError::PermissionDenied("missing grant".into()));
@@ -490,6 +493,7 @@ mod tests {
             &self,
             _id: &str,
             permissions: &crate::permission::PermissionSet,
+            _component_id: &str,
         ) -> Result<(), RuntimeError> {
             if !permissions.allows(&Permission::ContainerManagement) {
                 return Err(RuntimeError::PermissionDenied("missing grant".into()));
@@ -502,6 +506,7 @@ mod tests {
             &self,
             _id: &str,
             permissions: &crate::permission::PermissionSet,
+            _component_id: &str,
         ) -> Result<(), RuntimeError> {
             if !permissions.allows(&Permission::ContainerManagement) {
                 return Err(RuntimeError::PermissionDenied("missing grant".into()));
