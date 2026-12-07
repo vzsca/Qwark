@@ -274,7 +274,7 @@ The core includes a configurable `ResourceManager` for atomic resource reservati
 
 ## Runtime configuration
 
-The core reads `./sic-runtime.json` at startup. Set `SIC_RUNTIME_CONFIG` to an absolute path to use another file. If the default file is absent, SIC uses its built-in platform-specific executable candidates. The JSON file accepts only `docker_executable` and `podman_executable`; configured executable paths must be absolute. Unknown fields, symlinks, non-regular files and files larger than 16 KiB are rejected. The configuration is read-only at runtime: edit the file and restart SIC to apply changes.
+The core reads `./sic-runtime.json` at startup. Set `SIC_RUNTIME_CONFIG` to an absolute path to use another file. If the default file is absent, SIC uses its built-in platform-specific executable candidates. The JSON file accepts only `docker_executable` and `podman_executable`; configured executable paths must be absolute. Unknown fields, symlinks, non-regular files and files larger than 16 KiB are rejected. The configuration is read-only at runtime: edit the file and restart SIC to apply changes. Runtime health responses also expose a stable `diagnostic` code (for example `executable_not_found`, `executable_permission_denied`, `daemon_unavailable`, `probe_timeout` or `invalid_runtime_response`) alongside human-readable detail; these codes are diagnostic hints, not proof that the daemon is safe or authorized.
 
 Example:
 
