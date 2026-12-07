@@ -273,8 +273,12 @@ impl RuntimeController {
             .map_err(Into::into)
     }
 
-    pub(crate) fn approve(&self, approval_id: &str, actor: &str) -> Result<bool, ControllerError> {
-        Ok(self.approvals.approve(approval_id, actor)?)
+    pub(crate) fn approve(&self, approval_id: &str, actor: &str, confirmation_code: &str) -> Result<bool, ControllerError> {
+        Ok(self.approvals.approve(approval_id, actor, confirmation_code)?)
+    }
+
+    pub(crate) fn list_pending_approvals(&self) -> Result<Vec<PendingApproval>, ControllerError> {
+        Ok(self.approvals.list_pending()?)
     }
 
     pub(crate) fn deny(&self, approval_id: &str, actor: &str) -> Result<bool, ControllerError> {
