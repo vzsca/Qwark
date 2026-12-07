@@ -11,7 +11,7 @@ use crate::{
     manifest::Permission,
     permission_store::{PermissionStore, PermissionStoreError},
     resource_manager::{ResourceError, ResourceManager, ResourceRequest},
-    runtime::{ContainerCreateSpec, ContainerRuntimeAdapter, ContainerSummary, RuntimeError},
+    runtime::{ContainerCreateSpec, ContainerRuntimeAdapter, ContainerSummary, DockerRuntime, RuntimeError},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -106,11 +106,17 @@ impl RuntimeController {
         ttl_ms: u64,
     ) -> Result<PendingApproval, ControllerError> {
         self.ensure_grant(component_id)?;
+        DockerRuntime::validate_create_spec(spec, component_id)?;
+        let command = spec.command.iter().map(|argument| format!("{argument:?}")).collect::<Vec<_>>().join(" ");
+        let summary = format!(
+            "Create container '{}' from image '{}' with CPU={}m, memory={} bytes, PIDs={}, command=[{}]",
+            spec.name, spec.image, spec.resources.cpu_millis, spec.resources.memory_bytes, spec.resources.pids, command
+        );
         self.approvals
             .request(
                 component_id,
                 Permission::ContainerManagement,
-                "Create a restricted Docker container",
+                &summary,
                 json!({"operation":"create_container","spec":spec}),
                 ttl_ms,
             )
@@ -162,11 +168,12 @@ impl RuntimeController {
         ttl_ms: u64,
     ) -> Result<PendingApproval, ControllerError> {
         self.ensure_grant(component_id)?;
+        DockerRuntime::validate_container_id(container_id)?;
         self.approvals
             .request(
                 component_id,
                 Permission::ContainerManagement,
-                &format!("{} container {container_id}", operation.as_str()),
+                &format!("{} container {}", operation.as_str(), container_id),
                 operation.payload(container_id),
                 ttl_ms,
             )
