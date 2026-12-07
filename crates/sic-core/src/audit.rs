@@ -44,6 +44,8 @@ pub struct AuditEvent {
     /// A short, non-sensitive description. Never put secrets or raw tool arguments here.
     pub summary: String,
     #[serde(default)]
+    pub payload_sha256: Option<String>,
+    #[serde(default)]
     pub previous_hash: String,
     #[serde(default)]
     pub hash: String,
@@ -72,9 +74,19 @@ impl AuditEvent {
             actor: actor.into(),
             correlation_id,
             summary: summary.into(),
+            payload_sha256: None,
             previous_hash: String::new(),
             hash: String::new(),
         };
+        event.validate()?;
+        Ok(event)
+    }
+
+    /// Attaches a digest of the exact approved payload without storing its raw contents.
+    pub fn with_payload(self, payload: &serde_json::Value) -> Result<Self, AuditError> {
+        let bytes = serde_json::to_vec(payload)?;
+        let mut event = self;
+        event.payload_sha256 = Some(hash_hex(&bytes));
         event.validate()?;
         Ok(event)
     }
@@ -91,6 +103,7 @@ impl AuditEvent {
             || self.summary.len() > 2_000
             || self.correlation_id.as_ref().is_some_and(|value| value.len() > 128)
             || self.component_id.as_ref().is_some_and(|id| !valid_id(id))
+            || self.payload_sha256.as_ref().is_some_and(|hash| !is_hash(hash))
             || (!self.previous_hash.is_empty() && !is_hash(&self.previous_hash))
             || (!self.hash.is_empty() && !is_hash(&self.hash))
         {
