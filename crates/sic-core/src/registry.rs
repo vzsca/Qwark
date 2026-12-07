@@ -129,6 +129,7 @@ mod tests {
             kind: ComponentKind::Skill,
             runtime: RuntimeKind::Remote,
             permissions: vec![Permission::Network],
+            dependencies: vec![],
         }
     }
 
