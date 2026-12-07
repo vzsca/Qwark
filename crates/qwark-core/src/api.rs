@@ -598,7 +598,6 @@ async fn revoke_operator_session(
     }
 }
 
-#[derive(serde::Deserialize)]
 #[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum InferenceResourcePreset { Compact, #[default] Balanced, Performance }
