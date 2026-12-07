@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -14,6 +14,7 @@ use crate::{
 const MAX_APPROVAL_TTL_MS: u64 = 15 * 60 * 1000;
 const MAX_PENDING_GLOBAL: usize = 1_024;
 const MAX_PENDING_PER_COMPONENT: usize = 32;
+const MAX_REQUESTS_PER_MINUTE_PER_COMPONENT: usize = 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApprovalError {
@@ -55,6 +56,7 @@ struct ApprovalRecord {
 #[allow(dead_code)]
 pub(crate) struct ApprovalQueue {
     pending: Mutex<BTreeMap<String, ApprovalRecord>>,
+    request_history: Mutex<BTreeMap<String, VecDeque<Instant>>>,
     audit: AuditLog,
 }
 
@@ -62,6 +64,7 @@ impl ApprovalQueue {
     pub(crate) fn new(audit: AuditLog) -> Self {
         Self {
             pending: Mutex::new(BTreeMap::new()),
+            request_history: Mutex::new(BTreeMap::new()),
             audit,
         }
     }
@@ -86,8 +89,18 @@ impl ApprovalQueue {
                 "component ID, summary or expiry is invalid (maximum expiry is 15 minutes)".into(),
             ));
         }
+        let now_instant = Instant::now();
+        {
+            let mut history = self.request_history.lock().map_err(|_| ApprovalError::LockPoisoned)?;
+            let requests = history.entry(component_id.to_owned()).or_default();
+            requests.retain(|requested_at| now_instant.duration_since(*requested_at) < Duration::from_secs(60));
+            if requests.len() >= MAX_REQUESTS_PER_MINUTE_PER_COMPONENT {
+                return Err(ApprovalError::InvalidRequest("component approval request rate limit reached".into()));
+            }
+            requests.push_back(now_instant);
+        }
         let now = now_ms();
-        let expiry = Instant::now() + Duration::from_millis(ttl_ms);
+        let expiry = now_instant + Duration::from_millis(ttl_ms);
         let id = format!("ap-{}", uuid::Uuid::new_v4().simple());
         let approval = PendingApproval {
             id: id.clone(),
