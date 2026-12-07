@@ -545,6 +545,37 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_installations_of_the_same_component_are_serialized() {
+        let base = temp_dir("concurrent-install");
+        let source = write_package(&base, "shared-tool", &[]);
+        let manager = ComponentManager::new(base.join("installed"));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let manager = manager.clone();
+                let source = source.clone();
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    manager.install(&source).is_ok()
+                })
+            })
+            .collect();
+
+        barrier.wait();
+        let successes = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .filter(|success| *success)
+            .count();
+
+        assert_eq!(successes, 1);
+        assert!(manager.list().unwrap().contains_key("shared-tool"));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn refuses_missing_dependencies() {
         let base = temp_dir("missing");
         let source = write_package(&base, "addon-tool", &["base-tool"]);
