@@ -1,15 +1,13 @@
 use std::sync::Arc;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::{
     approval::{ApprovalError, ApprovalQueue, ApprovedAction, PendingApproval},
     audit::{AuditEvent, AuditLog},
     manifest::Permission,
     permission_store::{PermissionStore, PermissionStoreError},
-    runtime::{
-        ContainerCreateSpec, ContainerRuntimeAdapter, ContainerSummary, RuntimeError,
-    },
+    runtime::{ContainerCreateSpec, ContainerRuntimeAdapter, ContainerSummary, RuntimeError},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -111,7 +109,12 @@ impl RuntimeController {
         container_id: &str,
         ttl_ms: u64,
     ) -> Result<PendingApproval, ControllerError> {
-        self.request_lifecycle(component_id, LifecycleOperation::Start, container_id, ttl_ms)
+        self.request_lifecycle(
+            component_id,
+            LifecycleOperation::Start,
+            container_id,
+            ttl_ms,
+        )
     }
 
     pub fn request_stop(
@@ -129,7 +132,12 @@ impl RuntimeController {
         container_id: &str,
         ttl_ms: u64,
     ) -> Result<PendingApproval, ControllerError> {
-        self.request_lifecycle(component_id, LifecycleOperation::Remove, container_id, ttl_ms)
+        self.request_lifecycle(
+            component_id,
+            LifecycleOperation::Remove,
+            container_id,
+            ttl_ms,
+        )
     }
 
     fn request_lifecycle(
@@ -240,13 +248,19 @@ impl RuntimeController {
 
         let result = match operation {
             LifecycleOperation::Start => {
-                self.runtime.start_container(container_id, &permissions).await
+                self.runtime
+                    .start_container(container_id, &permissions)
+                    .await
             }
             LifecycleOperation::Stop => {
-                self.runtime.stop_container(container_id, &permissions).await
+                self.runtime
+                    .stop_container(container_id, &permissions)
+                    .await
             }
             LifecycleOperation::Remove => {
-                self.runtime.remove_container(container_id, &permissions).await
+                self.runtime
+                    .remove_container(container_id, &permissions)
+                    .await
             }
         };
 
@@ -468,13 +482,15 @@ mod tests {
         let audit = AuditLog::open(&audit_path).unwrap();
         let approvals = Arc::new(ApprovalQueue::new(audit.clone()));
         let runtime = Arc::new(FakeRuntime::default());
-        let controller = RuntimeController::new(
-            runtime.clone(),
-            permissions.clone(),
-            approvals,
-            audit,
-        );
-        (controller, runtime, permissions, permission_path, audit_path)
+        let controller =
+            RuntimeController::new(runtime.clone(), permissions.clone(), approvals, audit);
+        (
+            controller,
+            runtime,
+            permissions,
+            permission_path,
+            audit_path,
+        )
     }
 
     fn spec() -> ContainerCreateSpec {
