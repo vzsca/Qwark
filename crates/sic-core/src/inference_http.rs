@@ -6,9 +6,9 @@ use std::{
 };
 
 use async_trait::async_trait;
+use reqwest::{Client, Url};
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
-use reqwest::{Client, Url};
 use serde_json::{Value, json};
 
 use crate::{
@@ -209,12 +209,9 @@ impl InferenceBackend for LocalOpenAiBackend {
         let mut generated = String::new();
         let mut finished = false;
 
-        while let Some(chunk) = response_stream
-            .next()
-            .await
-        {
-            let chunk = chunk
-                .map_err(|error| format!("could not read inference stream: {error}"))?;
+        while let Some(chunk) = response_stream.next().await {
+            let chunk =
+                chunk.map_err(|error| format!("could not read inference stream: {error}"))?;
             received_bytes = received_bytes.saturating_add(chunk.len());
             if received_bytes > MAX_RESPONSE_BYTES {
                 return Err("local inference stream exceeded the 1 MiB limit".into());
@@ -240,8 +237,9 @@ impl InferenceBackend for LocalOpenAiBackend {
                 if data.is_empty() {
                     continue;
                 }
-                let payload: Value = serde_json::from_slice(data)
-                    .map_err(|error| format!("local inference stream returned invalid JSON: {error}"))?;
+                let payload: Value = serde_json::from_slice(data).map_err(|error| {
+                    format!("local inference stream returned invalid JSON: {error}")
+                })?;
                 if let Some(error) = payload.get("error") {
                     return Err(format!("local inference server reported an error: {error}"));
                 }
@@ -280,8 +278,9 @@ impl InferenceBackend for LocalOpenAiBackend {
         if !finished && pending.starts_with(b"data:") {
             let data = pending[5..].trim_ascii();
             if data != b"[DONE]" && !data.is_empty() {
-                let payload: Value = serde_json::from_slice(data)
-                    .map_err(|error| format!("local inference stream returned invalid JSON: {error}"))?;
+                let payload: Value = serde_json::from_slice(data).map_err(|error| {
+                    format!("local inference stream returned invalid JSON: {error}")
+                })?;
                 if let Some(error) = payload.get("error") {
                     return Err(format!("local inference server reported an error: {error}"));
                 }
