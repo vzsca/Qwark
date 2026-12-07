@@ -366,6 +366,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
                 .init();
 
             let mut registry = Registry::default();
+            registry.register(sic_core::manifest::inference_component_manifest())?;
             let components_directory = component_root()?;
             let issues = registry.load_directory(&components_directory)?;
             for issue in issues {
@@ -418,8 +419,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
                     components_directory,
                     permissions,
                     app_storage,
+                    app_paths,
                     operator_sessions,
-                ),
+                )?,
+            )
             )
             .await?;
         }
