@@ -1,4 +1,4 @@
-use std::{env, error::Error, io, net::SocketAddr, path::{Path, PathBuf}};
+use std::{env, error::Error, io, net::SocketAddr, path::{Path, PathBuf}, process::ExitCode};
 
 use sic_core::{api, manager::ComponentManager, permission_store::PermissionStore, registry::Registry};
 
@@ -27,6 +27,7 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
             let command = match args.get(1).map(String::as_str) {
                 None => ComponentsCommand::Help,
                 Some("--help" | "-h" | "help") if args.len() == 2 => ComponentsCommand::Help,
+                Some("list") if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") => ComponentsCommand::Help,
                 Some("list") if args.len() == 2 => ComponentsCommand::List,
                 Some("install") if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") => ComponentsCommand::Help,
                 Some("install") if args.len() == 3 => ComponentsCommand::Install(args[2].clone()),
@@ -34,6 +35,7 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
                 Some("uninstall") if args.len() == 3 => {
                     ComponentsCommand::Uninstall(args[2].clone())
                 }
+                Some("order") if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") => ComponentsCommand::Help,
                 Some("order") if args.len() == 2 => ComponentsCommand::Order,
                 Some("list" | "install" | "uninstall" | "order") => {
                     return Err("invalid number of arguments for components command".into());
@@ -136,8 +138,7 @@ fn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+async fn run() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     match parse_args(&args).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))? {
         CliCommand::Help => print_help(),
@@ -172,6 +173,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
 
     Ok(())
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("sic-core: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(test)]
@@ -235,6 +247,14 @@ mod tests {
         ));
         assert!(matches!(
             parse_args(&args(&["components", "uninstall", "-h"])),
+            Ok(CliCommand::Components(ComponentsCommand::Help))
+        ));
+        assert!(matches!(
+            parse_args(&args(&["components", "list", "--help"])),
+            Ok(CliCommand::Components(ComponentsCommand::Help))
+        ));
+        assert!(matches!(
+            parse_args(&args(&["components", "order", "-h"])),
             Ok(CliCommand::Components(ComponentsCommand::Help))
         ));
         assert!(parse_args(&args(&["--version", "extra"])).is_err());
