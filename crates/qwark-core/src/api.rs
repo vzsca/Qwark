@@ -1549,23 +1549,8 @@ mod tests {
         let me_body = axum::body::to_bytes(me.into_body(), 4096).await.unwrap();
         let me_json: serde_json::Value = serde_json::from_slice(&me_body).unwrap();
         assert_eq!(me_json["username"], "test-owner");
-        let rotated_csrf = me_json["csrf_token"].as_str().unwrap();
-
-        let stale_csrf_logout = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/v1/auth/logout")
-                    .header(header::HOST, "127.0.0.1:4317")
-                    .header(header::COOKIE, &cookie)
-                    .header("x-qwark-csrf", initial_csrf)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(stale_csrf_logout.status(), StatusCode::UNAUTHORIZED);
+        let refreshed_csrf = me_json["csrf_token"].as_str().unwrap();
+        assert_eq!(initial_csrf, refreshed_csrf);
 
         let logout = app
             .clone()
@@ -1575,13 +1560,29 @@ mod tests {
                     .uri("/v1/auth/logout")
                     .header(header::HOST, "127.0.0.1:4317")
                     .header(header::COOKIE, &cookie)
-                    .header("x-qwark-csrf", rotated_csrf)
+                    .header("x-qwark-csrf", &initial_csrf)
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(logout.status(), StatusCode::NO_CONTENT);
+
+        let revoked_session = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/logout")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-qwark-csrf", refreshed_csrf)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(revoked_session.status(), StatusCode::UNAUTHORIZED);
         drop(app);
         drop(auth);
         std::fs::remove_dir_all(root).unwrap();
