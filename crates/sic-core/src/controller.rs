@@ -213,7 +213,7 @@ impl RuntimeController {
             return Err(error);
         }
 
-        match self.runtime.create_container(spec, &permissions, component_id).await {
+        match self.runtime.create_container(spec, &permissions, component_id, &approved.approval.id).await {
             Ok(container_id) => {
                 let tracking = self
                     .container_leases
@@ -493,6 +493,7 @@ mod tests {
             _spec: &ContainerCreateSpec,
             permissions: &crate::permission::PermissionSet,
             _component_id: &str,
+            _approval_id: &str,
         ) -> Result<String, RuntimeError> {
             if !permissions.allows(&Permission::ContainerManagement) {
                 return Err(RuntimeError::PermissionDenied("missing grant".into()));
