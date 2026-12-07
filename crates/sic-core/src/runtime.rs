@@ -5,11 +5,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
-use crate::{
-    manifest::Permission,
-    permission::PermissionSet,
-    resource_manager::ResourceVector,
-};
+use crate::{manifest::Permission, permission::PermissionSet, resource_manager::ResourceVector};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_COMMAND_OUTPUT: usize = 64 * 1024;
