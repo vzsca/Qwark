@@ -1,7 +1,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use sha2::{Digest, Sha256};
@@ -224,6 +224,7 @@ mod tests {
     use super::*;
     use std::{
         env,
+        path::PathBuf,
         time::{SystemTime, UNIX_EPOCH},
     };
 
