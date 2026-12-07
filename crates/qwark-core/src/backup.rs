@@ -162,13 +162,13 @@ impl BackupManager {
                 continue;
             }
             let id = entry.file_name().to_string_lossy().into_owned();
-            if let Ok(manifest) = read_manifest(&entry.path()) {
-                if let Ok(item) = info(&id, &manifest) {
-                    backups.push(item);
-                }
+            if let Ok(item) =
+                read_manifest(&entry.path()).and_then(|manifest| info(&id, &manifest))
+            {
+                backups.push(item);
             }
         }
-        backups.sort_by(|left, right| right.created_at_unix.cmp(&left.created_at_unix));
+        backups.sort_by_key(|backup| std::cmp::Reverse(backup.created_at_unix));
         Ok(backups)
     }
 
