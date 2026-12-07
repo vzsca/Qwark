@@ -61,6 +61,8 @@ Podman support is deliberately limited to discovery. It does not create, start, 
 
 ## Runtime configuration
 
+Runtime health reports include stable machine-readable diagnostic codes alongside human-readable details. Codes distinguish missing executables, executable permission failures, daemon connectivity failures, probe timeouts and malformed responses. They are diagnostic hints only and never grant runtime permissions.
+
 At startup, the CLI loads `./sic-runtime.json`, or the absolute path specified by `SIC_RUNTIME_CONFIG`. A missing file selects the built-in platform-specific executable candidates. The strict JSON schema accepts only optional `docker_executable` and `podman_executable` absolute paths. Unknown fields, symlinks, non-regular files and files larger than 16 KiB are rejected. On Unix, the configuration is opened with `O_NOFOLLOW` to avoid following a symlink during the read. The file is read once at startup; changes require a core restart.
 
 Explicit paths are operator configuration, not runtime auto-discovery. SIC does not consult the inherited `PATH`, and the configuration does not enable any new runtime capabilities. An executable override that cannot be launched is reported as an unavailable runtime by `GET /v1/runtimes`.
