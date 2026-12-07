@@ -1345,7 +1345,9 @@ mod tests {
         assert!(controller.has_container_lease(&first_id).unwrap());
         assert!(controller.has_container_lease(&second_id).unwrap());
         assert_eq!(
-            controller.inference_container_for_model("shared-model").unwrap(),
+            controller
+                .inference_container_for_model("shared-model")
+                .unwrap(),
             None,
             "ambiguous model ownership must not select an arbitrary container"
         );
