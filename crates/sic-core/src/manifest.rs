@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::runtime::RuntimeKind;
+use semver::Version;
 
 pub const MANIFEST_API_VERSION: &str = "sic/v1";
 pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
@@ -55,13 +56,13 @@ impl ComponentManifest {
             return Err("id must start with a lowercase letter and contain only lowercase letters, digits or hyphens (max 64 characters)".into());
         }
 
-        if self.name.trim().is_empty() {
-            return Err("name must not be empty".into());
+        if self.name.trim().is_empty() || self.name.chars().count() > 128 {
+            return Err("name must contain between 1 and 128 characters".into());
         }
-        if self.version.trim().is_empty() {
-            return Err("version must not be empty".into());
+        if Version::parse(&self.version).is_err() {
+            return Err("version must be a valid semantic version".into());
         }
-        if self.description.len() > 2_000 {
+        if self.description.chars().count() > 2_000 {
             return Err("description must not exceed 2000 characters".into());
         }
 
