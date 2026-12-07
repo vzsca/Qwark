@@ -174,6 +174,12 @@ impl RuntimeController {
             .find(|mount| mount.source == crate::workload::DataSource::ModelArtifacts)
             .map(|mount| mount.source_id.as_str())
             .unwrap_or("invalid");
+        if model_source != "managed-models" {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "Inference workloads must use the Core-managed model catalogue".into(),
+            )
+            .into());
+        }
         let summary = format!(
             "Create stopped Inference workload from image '{}' using model source '{}', CPU={}m, memory={} bytes, PIDs={}",
             profile.image,
