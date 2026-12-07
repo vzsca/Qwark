@@ -14,35 +14,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  update-workspace-lockfile:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/qwark-desktop-workspace'
-    name: Refresh workspace lockfile
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-          persist-credentials: true
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
-        with:
-          toolchain: stable
-      - name: Generate and commit Cargo.lock when dependencies changed
-        run: |
-          git checkout 1b6a9079b42839cd9d14d3379b7b217eab9b7d4a -- Cargo.lock
-          cargo check --workspace --all-targets
-          cargo check --workspace --all-targets --locked
-          if git diff --quiet -- Cargo.lock; then
-            echo "Cargo.lock is already up to date"
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.lock
-          git commit -m "build: refresh Cargo.lock for workspace dependencies"
-          git push origin "HEAD:${GITHUB_REF_NAME}"
-
   msrv:
     name: Minimum supported Rust version
     runs-on: ubuntu-latest
