@@ -100,10 +100,7 @@ impl ApiState {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        if self
-            .registry_monitor_started
-            .swap(true, Ordering::AcqRel)
-        {
+        if self.registry_monitor_started.swap(true, Ordering::AcqRel) {
             return;
         }
 
