@@ -68,7 +68,11 @@ The API listens on http://127.0.0.1:4317."
 
 fn component_root() -> Result<PathBuf, Box<dyn Error>> {
     if let Some(path) = env::var_os("SIC_COMPONENTS_DIR") {
-        return Ok(PathBuf::from(path));
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "SIC_COMPONENTS_DIR must be an absolute path").into());
+        }
+        return Ok(path);
     }
     let executable = env::current_exe()?;
     let directory = executable.parent().ok_or_else(|| io::Error::other("executable directory is unavailable"))?;
