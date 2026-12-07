@@ -143,7 +143,7 @@ impl LocalAuth {
             )?;
             transaction.commit()?;
         }
-        self.create_session(username, display_name)
+        self.create_session(username, display_name.to_owned())
     }
 
     pub fn login(&self, username: &str, password: &str) -> Result<AuthCredentials, AuthError> {
