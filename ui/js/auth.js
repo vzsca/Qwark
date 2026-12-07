@@ -1,5 +1,5 @@
 // Authentication guard for the protected workspace. Sign-in is a separate document.
 import { api, state } from "./core.js";
 export function clearSession(){state.csrf=null;state.username=null;state.displayName=null;}
-export function showApp(){}
+export function showApp(){document.getElementById("app")?.classList.remove("hidden");}
 export function initAuth(onAuthenticated){async function start(){clearSession();try{const status=await fetch("/v1/auth/status",{credentials:"same-origin"});if(!status.ok)throw Error("Qwark Core authentication is unavailable.");const info=await status.json();if(info.setup_required){location.replace("/signin");return;}const response=await fetch("/v1/auth/me",{credentials:"same-origin"});if(!response.ok){location.replace("/signin");return;}const identity=await response.json();state.csrf=identity.csrf_token;state.username=identity.username;state.displayName=identity.display_name;state.identity=identity;await onAuthenticated();}catch{location.replace("/signin");}}return {start,async signOut(){try{await api("/v1/auth/logout",{method:"POST"});}finally{clearSession();location.replace("/signin");}},expired(){clearSession();location.replace("/signin");}};}
