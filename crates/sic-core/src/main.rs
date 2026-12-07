@@ -9,6 +9,7 @@ use std::{
 
 use sic_core::{
     api, manager::ComponentManager, permission_store::PermissionStore, registry::Registry,
+    runtime_config::RuntimeConfig,
 };
 
 enum CliCommand {
@@ -94,6 +95,10 @@ Component storage:
   Default: ./components (relative to the current working directory)
   Override: SIC_COMPONENTS_DIR (must be an absolute path)
 
+Runtime configuration:
+  Default: ./sic-runtime.json (missing file uses built-in executable discovery)
+  Override: SIC_RUNTIME_CONFIG (must be an absolute path)
+
 The API listens on http://127.0.0.1:4317."
     );
 }
@@ -116,6 +121,18 @@ fn component_root() -> Result<PathBuf, Box<dyn Error>> {
     let configured = env::var_os("SIC_COMPONENTS_DIR").map(PathBuf::from);
     let current_directory = env::current_dir()?;
     Ok(component_root_from(configured, &current_directory)?)
+}
+
+fn runtime_config_path() -> Result<PathBuf, Box<dyn Error>> {
+    let configured = env::var_os("SIC_RUNTIME_CONFIG").map(PathBuf::from);
+    let path = configured.unwrap_or(env::current_dir()?.join("sic-runtime.json"));
+    if !path.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "SIC_RUNTIME_CONFIG must be an absolute path",
+        ).into());
+    }
+    Ok(path)
 }
 
 fn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
@@ -200,11 +217,15 @@ async fn run() -> Result<(), Box<dyn Error>> {
             }
             tracing::info!(count = registry.len(), path = %components_directory.display(), "Component registry loaded");
 
+            let runtime_path = runtime_config_path()?;
+            let runtime_config = RuntimeConfig::load(&runtime_path)?;
+            tracing::info!(path = %runtime_path.display(), "Runtime configuration loaded");
+
             let address = SocketAddr::from(([127, 0, 0, 1], 4317));
             let listener = tokio::net::TcpListener::bind(address).await?;
             tracing::info!(%address, "Software IA Container core listening");
 
-            axum::serve(listener, api::router(registry)).await?;
+            axum::serve(listener, api::router_with_runtime_config(registry, runtime_config)).await?;
         }
     }
 
@@ -241,6 +262,13 @@ mod tests {
             override_path
         );
         assert!(component_root_from(Some(PathBuf::from("relative/components")), &cwd).is_err());
+    }
+
+    #[test]
+    fn runtime_config_path_requires_absolute_override() {
+        assert!(runtime_config_path().is_ok());
+        let cwd = std::env::current_dir().unwrap();
+        assert!(cwd.join("sic-runtime.json").is_absolute());
     }
 
     #[test]
