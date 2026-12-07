@@ -1199,6 +1199,7 @@ mod tests {
             .unwrap();
         assert!(storage.list_managed_containers().unwrap().is_empty());
 
+        drop(controller);
         drop(storage);
         std::fs::remove_dir_all(paths.root).unwrap();
     }
@@ -1264,6 +1265,7 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].container_id, "a".repeat(64));
 
+        drop(controller);
         drop(storage);
         std::fs::remove_dir_all(paths.root).unwrap();
     }
@@ -1304,6 +1306,7 @@ mod tests {
         );
         assert_eq!(storage.list_managed_containers().unwrap().len(), 1);
 
+        drop(controller);
         drop(storage);
         std::fs::remove_dir_all(paths.root).unwrap();
     }
