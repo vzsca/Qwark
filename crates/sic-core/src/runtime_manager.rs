@@ -1,4 +1,12 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use tokio::sync::RwLock;
 
 use crate::runtime::{
     DockerRuntime, PodmanRuntime, RuntimeAdapter, RuntimeHealth, RuntimeInfo, RuntimeKind,
@@ -7,16 +15,23 @@ use crate::runtime::{
 use crate::runtime_config::RuntimeConfig;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const MONITOR_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Discovers configured execution runtimes without starting or mutating workloads.
 /// Runtime lifecycle operations remain behind their dedicated authorization controller.
 pub(crate) struct RuntimeManager {
     adapters: Vec<Arc<dyn RuntimeAdapter>>,
+    statuses: Arc<RwLock<Vec<RuntimeInfo>>>,
+    monitor_started: AtomicBool,
 }
 
 impl RuntimeManager {
     pub(crate) fn new(adapters: Vec<Arc<dyn RuntimeAdapter>>) -> Self {
-        Self { adapters }
+        Self {
+            adapters,
+            statuses: Arc::new(RwLock::new(Vec::new())),
+            monitor_started: AtomicBool::new(false),
+        }
     }
 
     pub(crate) fn from_config(config: RuntimeConfig) -> Self {
@@ -50,7 +65,8 @@ impl RuntimeManager {
         })
     }
 
-    pub(crate) async fn health(&self) -> Vec<RuntimeInfo> {
+    /// Probes every adapter independently and atomically publishes a fresh snapshot.
+    pub(crate) async fn refresh(&self) -> Vec<RuntimeInfo> {
         let mut results = Vec::with_capacity(self.adapters.len());
         for adapter in &self.adapters {
             let kind = adapter.kind();
@@ -74,7 +90,31 @@ impl RuntimeManager {
             };
             results.push(info);
         }
+        *self.statuses.write().await = results.clone();
         results
+    }
+
+    /// Returns the last completed probe snapshot without invoking runtime processes.
+    pub(crate) async fn snapshot(&self) -> Vec<RuntimeInfo> {
+        self.statuses.read().await.clone()
+    }
+
+    /// Starts one background monitor. Repeated calls are intentionally idempotent.
+    pub(crate) fn start_monitor(self: &Arc<Self>) {
+        if self.monitor_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+
+        let manager = Arc::clone(self);
+        tokio::spawn(async move {
+            manager.refresh().await;
+            let mut interval = tokio::time::interval(MONITOR_INTERVAL);
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                manager.refresh().await;
+            }
+        });
     }
 }
 
@@ -90,12 +130,14 @@ impl Default for RuntimeManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::{RuntimeCapabilities, RuntimeError, RuntimeKind};
+    use crate::runtime::{RuntimeCapabilities, RuntimeError};
     use async_trait::async_trait;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct MockRuntime {
         kind: RuntimeKind,
         health: RuntimeHealth,
+        calls: Arc<AtomicUsize>,
     }
 
     #[async_trait]
@@ -118,6 +160,7 @@ mod tests {
         }
 
         async fn health(&self) -> Result<RuntimeInfo, RuntimeError> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
             Ok(RuntimeInfo {
                 kind: self.kind.clone(),
                 health: self.health.clone(),
@@ -128,24 +171,34 @@ mod tests {
         }
     }
 
+    fn mock(kind: RuntimeKind, health: RuntimeHealth) -> (Arc<MockRuntime>, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        (
+            Arc::new(MockRuntime {
+                kind,
+                health,
+                calls: Arc::clone(&calls),
+            }),
+            calls,
+        )
+    }
+
     #[tokio::test]
-    async fn reports_each_registered_runtime() {
-        let manager = RuntimeManager::new(vec![
-            Arc::new(MockRuntime {
-                kind: RuntimeKind::Docker,
-                health: RuntimeHealth::Available,
-            }),
-            Arc::new(MockRuntime {
-                kind: RuntimeKind::Podman,
-                health: RuntimeHealth::Unavailable,
-            }),
-        ]);
-        let statuses = manager.health().await;
+    async fn reports_each_registered_runtime_and_caches_snapshot() {
+        let (docker, docker_calls) = mock(RuntimeKind::Docker, RuntimeHealth::Available);
+        let (podman, podman_calls) = mock(RuntimeKind::Podman, RuntimeHealth::Unavailable);
+        let manager = RuntimeManager::new(vec![docker, podman]);
+        let statuses = manager.refresh().await;
         assert_eq!(statuses.len(), 2);
         assert_eq!(statuses[0].kind, RuntimeKind::Docker);
         assert_eq!(statuses[0].health, RuntimeHealth::Available);
         assert_eq!(statuses[1].kind, RuntimeKind::Podman);
         assert_eq!(statuses[1].health, RuntimeHealth::Unavailable);
+        assert_eq!(manager.snapshot().await, statuses);
+        assert_eq!(docker_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(podman_calls.load(Ordering::Relaxed), 1);
+        manager.snapshot().await;
+        assert_eq!(docker_calls.load(Ordering::Relaxed), 1);
     }
 
     #[test]
