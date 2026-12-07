@@ -66,8 +66,17 @@ impl Registry {
     /// Loads one manifest from each immediate child directory.
     /// Invalid manifests are reported and skipped; they do not stop the registry.
     pub fn load_directory(&mut self, root: &Path) -> Result<Vec<LoadIssue>, RegistryError> {
-        if !root.exists() {
-            return Ok(Vec::new());
+        match fs::metadata(root) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => {
+                return Err(RegistryError::InvalidManifest(
+                    "component registry root must be a directory".into(),
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Vec::new());
+            }
+            Err(error) => return Err(error.into()),
         }
 
         let mut issues = Vec::new();
