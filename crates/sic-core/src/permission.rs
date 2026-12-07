@@ -10,11 +10,11 @@ pub struct PermissionSet {
 }
 
 impl PermissionSet {
-    pub fn grant(&mut self, permission: Permission) {
+    pub(crate) fn grant(&mut self, permission: Permission) {
         self.granted.insert(permission);
     }
 
-    pub fn revoke(&mut self, permission: &Permission) {
+    pub(crate) fn revoke(&mut self, permission: &Permission) {
         self.granted.remove(permission);
     }
 
