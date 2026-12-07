@@ -423,7 +423,9 @@ fn collect_files(
         return Ok(());
     }
     if !metadata.is_dir() {
-        return Err(BackupError::Invalid("special files are not allowed in backups"));
+        return Err(BackupError::Invalid(
+            "special files are not allowed in backups",
+        ));
     }
     for entry in fs::read_dir(current)? {
         let entry = entry?;
