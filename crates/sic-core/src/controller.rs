@@ -887,6 +887,27 @@ mod tests {
         }
     }
 
+    fn inference_profile() -> crate::workload::WorkloadProfile {
+        crate::workload::WorkloadProfile {
+            kind: crate::workload::WorkloadKind::Inference,
+            image: format!("ghcr.io/example/inference@sha256:{}", "a".repeat(64)),
+            mounts: vec![crate::workload::DataMount {
+                source: crate::workload::DataSource::ModelArtifacts,
+                source_id: "managed-models".into(),
+                access: crate::workload::MountAccess::ReadOnly,
+                container_target: "/models".into(),
+            }],
+            cpu_millis: 1_500,
+            memory_bytes: 1024 * 1024 * 1024,
+            pids_limit: 128,
+            read_only_rootfs: true,
+            no_new_privileges: true,
+            privileged: false,
+            published_ports: Vec::new(),
+            host_network: false,
+        }
+    }
+
     #[tokio::test]
     async fn mutation_requires_approval_and_exact_payload() {
         let (controller, runtime, _permissions, permission_path, audit_path) = setup();
@@ -914,6 +935,66 @@ mod tests {
             Err(ControllerError::ApprovalMismatch)
         ));
         assert!(runtime.calls.lock().unwrap().is_empty());
+        let _ = fs::remove_file(permission_path);
+        let _ = fs::remove_file(audit_path);
+    }
+
+    #[tokio::test]
+    async fn inference_creation_requires_exact_approval_and_holds_resources() {
+        let (controller, runtime, _permissions, permission_path, audit_path) = setup();
+        let profile = inference_profile();
+        let request = controller
+            .request_inference_create("controller-test", &profile, 60_000)
+            .unwrap();
+        assert!(runtime.calls.lock().unwrap().is_empty());
+        assert!(matches!(
+            controller
+                .execute_inference_create(
+                    &request.id,
+                    "controller-test",
+                    &crate::workload::WorkloadProfile {
+                        cpu_millis: 1_000,
+                        ..profile.clone()
+                    },
+                    Path::new("/untrusted-test-path"),
+                )
+                .await,
+            Err(ControllerError::ApprovalMismatch)
+        ));
+        assert!(controller.approve(&request.id, "local_operator").unwrap());
+
+        let model_directory = path("managed-models");
+        fs::create_dir_all(&model_directory).unwrap();
+        let container_id = controller
+            .execute_inference_create(
+                &request.id,
+                "controller-test",
+                &profile,
+                &model_directory,
+            )
+            .await
+            .unwrap()
+            .value;
+        assert_eq!(
+            runtime.calls.lock().unwrap().as_slice(),
+            &["create_inference".to_owned()]
+        );
+        let reserved = controller.resources.snapshot().unwrap();
+        assert_eq!(reserved.reserved.cpu_millis, 1_500);
+        assert_eq!(reserved.reserved.memory_bytes, 1024 * 1024 * 1024);
+        assert_eq!(reserved.active_leases, 1);
+
+        let remove = controller
+            .request_remove("controller-test", &container_id, 60_000)
+            .unwrap();
+        assert!(controller.approve(&remove.id, "local_operator").unwrap());
+        controller
+            .execute_remove(&remove.id, "controller-test", &container_id)
+            .await
+            .unwrap();
+        assert_eq!(controller.resources.snapshot().unwrap().active_leases, 0);
+
+        let _ = fs::remove_dir_all(model_directory);
         let _ = fs::remove_file(permission_path);
         let _ = fs::remove_file(audit_path);
     }
