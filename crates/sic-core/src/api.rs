@@ -326,7 +326,7 @@ async fn protect_local_api(
                 .get("x-sic-csrf")
                 .and_then(|value| value.to_str().ok())
         };
-        if (!is_safe_method && csrf.is_none()) || !sessions.validate(token, csrf) {
+        if !validate_api_session(sessions, token, is_safe_method, csrf) {
             return StatusCode::UNAUTHORIZED.into_response();
         }
     }
@@ -343,6 +343,15 @@ async fn protect_local_api(
 #[derive(serde::Deserialize)]
 struct PairingRequest {
     pairing_code: String,
+}
+
+fn validate_api_session(
+    sessions: &OperatorSessions,
+    token: &str,
+    is_safe_method: bool,
+    csrf: Option<&str>,
+) -> bool {
+    (is_safe_method || csrf.is_some()) && sessions.validate(token, csrf)
 }
 
 async fn create_operator_session(
@@ -457,6 +466,37 @@ mod tests {
     #[test]
     fn router_construction_is_safe_without_a_tokio_runtime() {
         let _router = router(Registry::default());
+    }
+
+    #[test]
+    fn operator_api_requires_csrf_for_every_non_safe_method() {
+        let (sessions, pairing_code) = OperatorSessions::new();
+        let credentials = sessions.create_session(&pairing_code).unwrap();
+
+        assert!(validate_api_session(
+            &sessions,
+            &credentials.token,
+            true,
+            None
+        ));
+        assert!(!validate_api_session(
+            &sessions,
+            &credentials.token,
+            false,
+            None
+        ));
+        assert!(!validate_api_session(
+            &sessions,
+            &credentials.token,
+            false,
+            Some("wrong-csrf")
+        ));
+        assert!(validate_api_session(
+            &sessions,
+            &credentials.token,
+            false,
+            Some(&credentials.csrf_token)
+        ));
     }
 
     #[tokio::test]
