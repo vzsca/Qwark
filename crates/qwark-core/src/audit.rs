@@ -351,16 +351,6 @@ fn resolve_file_path(path: PathBuf) -> Result<PathBuf, AuditError> {
     Ok(parent.canonicalize()?.join(file_name))
 }
 
-fn verify_contents(contents: &str) -> Result<(u64, String), AuditError> {
-    if !contents.is_empty() && !contents.ends_with('\n') {
-        return Err(AuditError::InvalidLog(
-            "audit log ends with an incomplete JSONL record".into(),
-        ));
-    }
-    let mut reader = BufReader::new(contents.as_bytes());
-    verify_reader(&mut reader, (0, String::new()))
-}
-
 fn verify_reader<R: BufRead>(
     reader: &mut R,
     mut chain: (u64, String),
