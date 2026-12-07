@@ -61,7 +61,7 @@ pub(crate) fn verify(secret: &[u8], supplied: &str, unix_seconds: u64) -> bool {
     })
 }
 
-fn code_at(secret: &[u8], counter: u64) -> String {
+pub(crate) fn code_at(secret: &[u8], counter: u64) -> String {
     let key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, secret);
     let digest = hmac::sign(&key, &counter.to_be_bytes());
     let bytes = digest.as_ref();
