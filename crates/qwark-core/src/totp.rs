@@ -6,9 +6,16 @@ use ring::{
 const BASE32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const SECRET_BYTES: usize = 20;
 
-pub(crate) fn generate_secret() -> Result<Vec<u8>, ()> {
+#[derive(Debug)]
+pub(crate) enum TotpError {
+    Random,
+}
+
+pub(crate) fn generate_secret() -> Result<Vec<u8>, TotpError> {
     let mut secret = vec![0_u8; SECRET_BYTES];
-    SystemRandom::new().fill(&mut secret).map_err(|_| ())?;
+    SystemRandom::new()
+        .fill(&mut secret)
+        .map_err(|_| TotpError::Random)?;
     Ok(secret)
 }
 
