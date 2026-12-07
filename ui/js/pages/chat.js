@@ -83,7 +83,20 @@ async function sendMessage(content) {
   finally { requestId = null; controller = null; setGenerating(false); }
 }
 
+function cancelOnPageHide() {
+  if (requestId && state.csrf) {
+    void fetch("/v1/chat/requests/" + encodeURIComponent(requestId), {
+      method: "DELETE",
+      headers: { "X-QWARK-CSRF": state.csrf },
+      credentials: "same-origin",
+      keepalive: true,
+    }).catch(() => {});
+  }
+  controller?.abort();
+}
+
 export async function mount(root, params) {
+  window.addEventListener("pagehide", cancelOnPageHide, { once: true });
   $("composer").addEventListener("submit", e => { e.preventDefault(); const content = $("message-input").value.trim(); if (content && !generating) sendMessage(content).catch(err => notice(err.message)); });
   $("message-input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("composer").requestSubmit(); } });
   $("message-input").addEventListener("input", () => { const t = $("message-input"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 180) + "px"; });
