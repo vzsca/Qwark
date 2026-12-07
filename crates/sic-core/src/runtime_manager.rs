@@ -162,12 +162,14 @@ mod tests {
                 health: RuntimeHealth::Unavailable,
                 capabilities: manager.adapters[0].capabilities(),
                 detail: None,
+                diagnostic: None,
             },
             RuntimeInfo {
                 kind: RuntimeKind::Podman,
                 health: RuntimeHealth::Available,
                 capabilities: manager.adapters[1].capabilities(),
                 detail: None,
+                diagnostic: None,
             },
         ];
         let requirements = RuntimeRequirements {
@@ -193,12 +195,14 @@ mod tests {
                 health: RuntimeHealth::Available,
                 capabilities: manager.adapters[0].capabilities(),
                 detail: None,
+                diagnostic: None,
             },
             RuntimeInfo {
                 kind: RuntimeKind::Podman,
                 health: RuntimeHealth::Available,
                 capabilities: manager.adapters[1].capabilities(),
                 detail: None,
+                diagnostic: None,
             },
         ];
         assert_eq!(
