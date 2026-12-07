@@ -292,7 +292,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        env::temp_dir().join(format!("sic-model-manager-{}-{nonce}", std::process::id()))
+        env::temp_dir().join(format!("qwark-model-manager-{}-{nonce}", std::process::id()))
     }
 
     #[test]
