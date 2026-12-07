@@ -61,7 +61,9 @@ pub fn endpoint_from_inspect_json(output: &str) -> Result<String, InferenceTrans
         .ok_or(InferenceTransportError::MissingField("NetworkSettings"))?;
     let effective_bindings = settings
         .get("Ports")
-        .ok_or(InferenceTransportError::MissingField("NetworkSettings.Ports"))?;
+        .ok_or(InferenceTransportError::MissingField(
+            "NetworkSettings.Ports",
+        ))?;
 
     let host_port = parse_binding(host_bindings)?;
     let effective_port = parse_binding(effective_bindings)?;
@@ -177,8 +179,7 @@ mod tests {
     #[test]
     fn rejects_host_none_and_container_network_modes() {
         for mode in ["host", "none", "container:abc", ""] {
-            let mut document: Value =
-                serde_json::from_str(&inspect("127.0.0.1", "49152")).unwrap();
+            let mut document: Value = serde_json::from_str(&inspect("127.0.0.1", "49152")).unwrap();
             document[0]["HostConfig"]["NetworkMode"] = json!(mode);
             assert_eq!(
                 endpoint_from_inspect_json(&document.to_string()),
@@ -189,10 +190,8 @@ mod tests {
 
     #[test]
     fn rejects_mismatched_effective_mapping() {
-        let mut document: Value =
-            serde_json::from_str(&inspect("127.0.0.1", "49152")).unwrap();
-        document[0]["NetworkSettings"]["Ports"]["8080/tcp"][0]["HostPort"] =
-            json!("49153");
+        let mut document: Value = serde_json::from_str(&inspect("127.0.0.1", "49152")).unwrap();
+        document[0]["NetworkSettings"]["Ports"]["8080/tcp"][0]["HostPort"] = json!("49153");
         assert_eq!(
             endpoint_from_inspect_json(&document.to_string()),
             Err(InferenceTransportError::PortMappingMismatch)
