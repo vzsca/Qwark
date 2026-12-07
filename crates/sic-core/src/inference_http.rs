@@ -1,4 +1,9 @@
-use std::{net::IpAddr, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use reqwest::{Client, Url};
@@ -61,6 +66,7 @@ fn readiness_timeout_error(last_status: Option<reqwest::StatusCode>) -> String {
 /// OpenAI-compatible HTTP adapter for local inference servers such as
 /// llama.cpp server. The endpoint must be an explicit loopback IP and port;
 /// callers cannot use this adapter to make Core perform arbitrary HTTP calls.
+#[derive(Clone)]
 pub struct LocalOpenAiBackend {
     client: Client,
     endpoint: Url,
@@ -71,11 +77,15 @@ pub struct LocalOpenAiBackend {
 /// controller state on every request; callers cannot supply an arbitrary URL.
 pub struct ManagedLocalOpenAiBackend {
     controller: Arc<crate::controller::RuntimeController>,
+    clients: Mutex<HashMap<String, LocalOpenAiBackend>>,
 }
 
 impl ManagedLocalOpenAiBackend {
     pub(crate) fn new(controller: Arc<crate::controller::RuntimeController>) -> Self {
-        Self { controller }
+        Self {
+            controller,
+            clients: Mutex::new(HashMap::new()),
+        }
     }
 }
 
@@ -92,9 +102,25 @@ impl InferenceBackend for ManagedLocalOpenAiBackend {
                     model.id
                 )
             })?;
-        LocalOpenAiBackend::new(&endpoint)?
-            .generate(model, context)
-            .await
+        // Reuse each endpoint's reqwest client so repeated turns retain the
+        // connection pool instead of rebuilding TLS/HTTP state per message.
+        let backend = {
+            let mut clients = self
+                .clients
+                .lock()
+                .map_err(|_| "inference client cache is unavailable".to_owned())?;
+            if let Some(backend) = clients.get(&endpoint) {
+                backend.clone()
+            } else {
+                if clients.len() >= 16 {
+                    clients.clear();
+                }
+                let backend = LocalOpenAiBackend::new(&endpoint)?;
+                clients.insert(endpoint, backend.clone());
+                backend
+            }
+        };
+        backend.generate(model, context).await
     }
 }
 
