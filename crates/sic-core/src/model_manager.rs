@@ -62,12 +62,12 @@ impl ModelManager {
                 "only .gguf files are supported",
             ));
         }
-        if let Some(value) = license {
-            if value.len() > 256 || value.chars().any(char::is_control) {
-                return Err(ModelManagerError::InvalidInput(
-                    "license must be at most 256 printable bytes",
-                ));
-            }
+        if let Some(value) = license
+            && (value.len() > 256 || value.chars().any(char::is_control))
+        {
+            return Err(ModelManagerError::InvalidInput(
+                "license must be at most 256 printable bytes",
+            ));
         }
 
         let mut source_options = OpenOptions::new();
