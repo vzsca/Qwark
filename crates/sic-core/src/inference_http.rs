@@ -12,6 +12,46 @@ use crate::{
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Wait for the local inference server to finish loading its model.
+/// Only the validated loopback endpoint is contacted; proxies and redirects
+/// are disabled, and every individual request has a short timeout.
+pub(crate) async fn wait_until_ready(endpoint: &str, timeout: Duration) -> Result<(), String> {
+    if timeout.is_zero() {
+        return Err("inference readiness timeout must be greater than zero".into());
+    }
+    let mut health_url = validate_loopback_endpoint(endpoint)?;
+    health_url.set_path("/health");
+
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(3))
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| format!("could not build inference health client: {error}"))?;
+
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut last_status = None;
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(match last_status {
+                Some(status) => format!(
+                    "inference server did not become ready before the deadline (last HTTP status: {status})"
+                ),
+                None => "inference server did not become ready before the deadline".into(),
+            });
+        }
+
+        match client.get(health_url.clone()).send().await {
+            Ok(response) if response.status().is_success() => return Ok(()),
+            Ok(response) => last_status = Some(response.status()),
+            Err(_) => {}
+        }
+
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
 /// OpenAI-compatible HTTP adapter for local inference servers such as
 /// llama.cpp server. The endpoint must be an explicit loopback IP and port;
 /// callers cannot use this adapter to make Core perform arbitrary HTTP calls.
