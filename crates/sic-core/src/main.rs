@@ -239,9 +239,6 @@ fn runtime_config_path() -> Result<PathBuf, Box<dyn Error>> {
 }
 
 fn run_models(command: ModelsCommand) -> Result<(), Box<dyn Error>> {
-    let paths = AppPaths::resolve()?;
-    let storage = AppStorage::open(&paths)?;
-    let manager = ModelManager::new(paths, storage);
     match command {
         ModelsCommand::Help => println!(
             "Usage:
@@ -252,6 +249,9 @@ fn run_models(command: ModelsCommand) -> Result<(), Box<dyn Error>> {
 Run 'sic-core --help' for global options."
         ),
         ModelsCommand::List => {
+            let paths = AppPaths::resolve()?;
+            let storage = AppStorage::open(&paths)?;
+            let manager = ModelManager::new(paths, storage);
             let models = manager.list()?;
             if models.is_empty() {
                 println!("No models imported.");
@@ -271,6 +271,9 @@ Run 'sic-core --help' for global options."
             name,
             license,
         } => {
+            let paths = AppPaths::resolve()?;
+            let storage = AppStorage::open(&paths)?;
+            let manager = ModelManager::new(paths, storage);
             let model = manager.import_gguf(Path::new(&source), &name, license.as_deref())?;
             println!(
                 "Imported {} ({}) — {} bytes — SHA-256 {}",
@@ -281,6 +284,9 @@ Run 'sic-core --help' for global options."
             );
         }
         ModelsCommand::Remove(id) => {
+            let paths = AppPaths::resolve()?;
+            let storage = AppStorage::open(&paths)?;
+            let manager = ModelManager::new(paths, storage);
             manager.remove(&id)?;
             println!("Removed model {id}");
         }
