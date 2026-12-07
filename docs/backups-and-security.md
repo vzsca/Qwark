@@ -1,0 +1,57 @@
+# Local backups and account security
+
+## Backups
+
+Qwark stores backups under the application's local data directory:
+
+- Windows: `%LOCALAPPDATA%\\local-ai-platform\\backups`
+- macOS: `~/Library/Application Support/local-ai-platform/backups`
+- Linux: `$XDG_DATA_HOME/local-ai-platform/backups`, or `~/.local/share/local-ai-platform/backups`
+
+A backup contains:
+
+- a transactionally consistent SQLite snapshot created with SQLite `VACUUM INTO`;
+- the managed `models/` directory;
+- the `logs/` directory, including the audit log;
+- a versioned `manifest.json` with SHA-256 hashes and file sizes.
+
+The backup is verified after creation. Verification checks the manifest, exact file set, file sizes, SHA-256 hashes and SQLite `integrity_check`. Symbolic links and special files are rejected. The cache and existing backup directory are excluded.
+
+The current backup scope does **not** include installed components, the external component permission file, the runtime configuration file or operating-system settings. Backups are uncompressed directory trees, not encrypted archives. They contain the local account database and must be treated as sensitive. Keep the backup directory private and copy it only to storage protected by appropriate access controls or full-disk encryption.
+
+Create and inspect backups from the Settings page, or use the CLI:
+
+```bash
+qwark backup create
+qwark backup list
+qwark backup verify <backup-id>
+```
+
+To restore, stop Qwark completely first, then run:
+
+```bash
+qwark backup restore <backup-id>
+```
+
+Restore verifies the backup before touching current data, stages replacement files, and preserves the previous database/models/logs for rollback if installation fails. If rollback itself fails, Qwark leaves the recovery directory in place and reports its path. Do not start Qwark until you have resolved that recovery state.
+
+Backups are currently manual. Automatic scheduling, retention policies, compression and encrypted export are not implemented yet.
+
+## Optional two-factor authentication
+
+Qwark supports optional TOTP (RFC 6238) compatible with common authenticator applications:
+
+- six-digit SHA-1 TOTP codes with a 30-second period and a one-step clock-skew window;
+- password reauthentication before enrollment and confirmation;
+- ten one-time recovery codes generated with 128 bits of randomness;
+- recovery codes stored only as SHA-256 hashes and consumed on use;
+- password plus a valid TOTP/recovery code required to disable 2FA;
+- disabling 2FA revokes all active sessions.
+
+The TOTP seed is encrypted with AES-256-GCM using a key derived from the account password and a separate random salt. The seed is not stored as plaintext in SQLite. If the account password changes in a future version, the seed-encryption key must be re-derived and the stored seed re-encrypted as part of that password-change flow.
+
+Enrollment is optional and is managed in **Settings → Two-factor authentication**. Save the recovery codes outside the Qwark installation; they are displayed only once. A recovery code should be treated like a password.
+
+If an authenticator is unavailable, use one unused recovery code at sign-in. Each recovery code works once. Disabling 2FA signs out all sessions, after which sign in again with the account password.
+
+The TOTP seed and account state are included in the SQLite backup. A restored backup therefore restores the 2FA configuration as well; the same account password is required to decrypt the TOTP seed.
