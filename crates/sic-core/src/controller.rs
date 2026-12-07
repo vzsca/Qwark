@@ -92,6 +92,7 @@ pub(crate) struct RuntimeController {
     resources: Arc<ResourceManager>,
     container_leases: Mutex<BTreeMap<String, String>>,
     inference_endpoints: Mutex<BTreeMap<String, String>>,
+    model_containers: Mutex<BTreeMap<String, String>>,
 }
 
 #[allow(dead_code)]
@@ -111,6 +112,7 @@ impl RuntimeController {
             resources,
             container_leases: Mutex::new(BTreeMap::new()),
             inference_endpoints: Mutex::new(BTreeMap::new()),
+            model_containers: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -435,12 +437,22 @@ impl RuntimeController {
                         });
                     }
                 }
+                let mapping_warning = match self.model_containers.lock() {
+                    Ok(mut models) => {
+                        models.insert(model_id.to_owned(), container_id.clone());
+                        None
+                    }
+                    Err(_) => Some(
+                        "inference container was created but its model mapping could not be indexed because the tracking lock is poisoned"
+                            .to_owned(),
+                    ),
+                };
                 let audit_warning = self
                     .audit_execution_result(&approved, "create_inference_container", "success")
                     .await;
                 Ok(ExecutionResult {
                     value: container_id,
-                    audit_warning,
+                    audit_warning: audit_warning.or(mapping_warning),
                 })
             }
             Err(error) => {
@@ -571,6 +583,17 @@ impl RuntimeController {
                 }
                 let mut warning = None;
                 if matches!(operation, LifecycleOperation::Remove) {
+                    match self.model_containers.lock() {
+                        Ok(mut models) => {
+                            models.retain(|_, mapped_container| mapped_container != container_id);
+                        }
+                        Err(_) => {
+                            warning = Some(
+                                "container was removed but its model mapping could not be cleared because the tracking lock is poisoned"
+                                    .into(),
+                            );
+                        }
+                    }
                     match self.container_leases.lock() {
                         Ok(mut leases) => {
                             if let Some(lease_id) = leases.remove(container_id)
@@ -623,6 +646,23 @@ impl RuntimeController {
             .map_err(|_| ControllerError::InferenceEndpointLockPoisoned)?
             .get(container_id)
             .cloned())
+    }
+
+    /// Resolve the currently running endpoint associated with a managed model.
+    pub(crate) fn inference_endpoint_for_model(
+        &self,
+        model_id: &str,
+    ) -> Result<Option<String>, ControllerError> {
+        let container_id = self
+            .model_containers
+            .lock()
+            .map_err(|_| ControllerError::InferenceEndpointLockPoisoned)?
+            .get(model_id)
+            .cloned();
+        match container_id {
+            Some(container_id) => self.inference_endpoint(&container_id),
+            None => Ok(None),
+        }
     }
 
     fn has_container_lease(&self, container_id: &str) -> Result<bool, ControllerError> {
