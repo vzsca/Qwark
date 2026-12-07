@@ -699,6 +699,7 @@ mod tests {
             if bits >= 8 {
                 bits -= 8;
                 output.push((buffer >> bits) as u8);
+                buffer &= (1_u32 << bits).wrapping_sub(1);
             }
         }
         output
