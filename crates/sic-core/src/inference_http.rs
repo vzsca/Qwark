@@ -251,6 +251,70 @@ mod tests {
         assert!(LocalOpenAiBackend::with_timeout("http://127.0.0.1:8080", Duration::ZERO).is_err());
     }
 
+    async fn serve_one_response(response: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 8192];
+            let _ = stream.read(&mut request).await.unwrap();
+            stream.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        format!("http://{address}")
+    }
+
+    #[tokio::test]
+    async fn openai_backend_posts_to_local_chat_completions_and_reads_response() {
+        let body = r#"{"choices":[{"message":{"content":"Hello from the local model"}}]}"#;
+        let endpoint = serve_one_response(Box::leak(
+            format!(
+                "HTTP/1.1 200 OK\\r\\nContent-Type: application/json\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n{body}",
+                body.len()
+            )
+            .into_boxed_str(),
+        ))
+        .await;
+        let backend = LocalOpenAiBackend::with_timeout(&endpoint, Duration::from_secs(2))
+            .unwrap();
+        let model = ModelRecord {
+            id: "test-model".into(),
+            name: "Test model".into(),
+            format: "gguf".into(),
+            relative_path: "test-model.gguf".into(),
+            size_bytes: 1,
+            sha256: None,
+            license: None,
+            created_at: String::new(),
+        };
+        let context = [Message {
+            id: "message-1".into(),
+            conversation_id: "conversation-1".into(),
+            sequence: 1,
+            role: "user".into(),
+            content: "Hello".into(),
+            created_at: String::new(),
+        }];
+
+        let response = backend.generate(&model, &context).await.unwrap();
+        assert_eq!(response, "Hello from the local model");
+    }
+
+    #[tokio::test]
+    async fn readiness_probe_accepts_a_successful_local_health_response() {
+        let response = "HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\nConnection: close\\r\\n\\r\\nok";
+        let endpoint = serve_one_response(response).await;
+
+        wait_until_ready(&endpoint, Duration::from_secs(2))
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn readiness_probe_rejects_non_loopback_before_connecting() {
         let error = wait_until_ready("http://192.0.2.10:8080", Duration::from_secs(1))
