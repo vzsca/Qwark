@@ -83,7 +83,11 @@ impl ComponentManager {
             return Err(ComponentManagerError::InvalidSource);
         }
 
-        let manifest_path = source.join("component.yaml");
+        let manifest_path = ["component.yaml", "component.yml"]
+            .iter()
+            .map(|name| source.join(name))
+            .find(|path| path.exists())
+            .ok_or_else(|| ComponentManagerError::InvalidManifest("component.yaml or component.yml is required".into()))?;
         let manifest_type = fs::symlink_metadata(&manifest_path)?.file_type();
         if !manifest_type.is_file() || manifest_type.is_symlink() {
             return Err(ComponentManagerError::UnsupportedEntry(manifest_path));
@@ -114,8 +118,16 @@ impl ComponentManager {
 
         let destination = root.join(&manifest.id);
         let staging = root.join(format!(".{}.installing", manifest.id));
-        if destination.exists() || staging.exists() {
+        if destination.exists() {
             return Err(ComponentManagerError::AlreadyInstalled(manifest.id));
+        }
+        match fs::symlink_metadata(&staging) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                return Err(ComponentManagerError::UnsupportedEntry(staging));
+            }
+            Ok(_) => fs::remove_dir_all(&staging)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
 
         fs::create_dir(&staging)?;
@@ -123,6 +135,21 @@ impl ComponentManager {
         if let Err(error) = copy_package(&source, &staging, &mut budget, 0) {
             let _ = fs::remove_dir_all(&staging);
             return Err(error);
+        }
+
+        let staged_manifest_path = staging.join("component.yaml");
+        let staged_manifest = fs::symlink_metadata(&staged_manifest_path)?;
+        if !staged_manifest.is_file() || staged_manifest.file_type().is_symlink() || staged_manifest.len() > MAX_MANIFEST_BYTES {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(ComponentManagerError::InvalidManifest("staged manifest failed validation".into()));
+        }
+        let staged_text = fs::read_to_string(&staged_manifest_path)?;
+        let staged_parsed: ComponentManifest = serde_yaml::from_str(&staged_text)
+            .map_err(|error| ComponentManagerError::InvalidManifest(error.to_string()))?;
+        staged_parsed.validate().map_err(ComponentManagerError::InvalidManifest)?;
+        if staged_parsed.id != manifest.id {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(ComponentManagerError::InvalidManifest("staged manifest identity changed during installation".into()));
         }
 
         if let Err(error) = fs::rename(&staging, &destination) {
@@ -157,18 +184,12 @@ impl ComponentManager {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error.into()),
             };
-            if !metadata.file_type().is_file() {
-                return Err(ComponentManagerError::UnsupportedEntry(path));
+            if !metadata.file_type().is_file() || metadata.file_type().is_symlink() || metadata.len() > MAX_MANIFEST_BYTES {
+                continue;
             }
-            if metadata.len() > MAX_MANIFEST_BYTES {
-                return Err(ComponentManagerError::ManifestTooLarge);
-            }
-            let contents = fs::read_to_string(&path)?;
-            let manifest: ComponentManifest = serde_yaml::from_str(&contents)
-                .map_err(|error| ComponentManagerError::InvalidManifest(error.to_string()))?;
-            manifest
-                .validate()
-                .map_err(ComponentManagerError::InvalidManifest)?;
+            let contents = match fs::read_to_string(&path) { Ok(contents) => contents, Err(_) => continue };
+            let manifest: ComponentManifest = match serde_yaml::from_str(&contents) { Ok(manifest) => manifest, Err(_) => continue };
+            if manifest.validate().is_err() { continue; }
             if manifest.id != name {
                 continue;
             }
@@ -236,7 +257,11 @@ impl ComponentManager {
             return Err(ComponentManagerError::NotInstalled(id.to_owned()));
         }
         let installed = self.list()?;
-        if !installed.contains_key(id) {
+        let target = self.root.join(id);
+        let target_metadata = fs::symlink_metadata(&target).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound { ComponentManagerError::NotInstalled(id.to_owned()) } else { ComponentManagerError::Io(error) }
+        })?;
+        if target_metadata.file_type().is_symlink() || !target_metadata.is_dir() {
             return Err(ComponentManagerError::NotInstalled(id.to_owned()));
         }
 
@@ -253,7 +278,7 @@ impl ComponentManager {
             });
         }
 
-        fs::remove_dir_all(self.root.join(id))?;
+        fs::remove_dir_all(target)?;
         Ok(())
     }
 }
@@ -294,11 +319,37 @@ fn copy_package(
             if budget.files > MAX_PACKAGE_FILES || budget.bytes > MAX_PACKAGE_BYTES {
                 return Err(ComponentManagerError::PackageTooLarge);
             }
-            fs::copy(entry.path(), target)?;
+            copy_regular_file(&entry.path(), &target)?;
         } else {
             return Err(ComponentManagerError::UnsupportedEntry(entry.path()));
         }
     }
+    Ok(())
+}
+
+fn copy_regular_file(source: &Path, destination: &Path) -> Result<(), ComponentManagerError> {
+    let metadata = fs::symlink_metadata(source)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(ComponentManagerError::UnsupportedEntry(source.to_path_buf()));
+    }
+    let mut source_options = fs::OpenOptions::new();
+    source_options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        source_options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut input = source_options.open(source)?;
+    let mut destination_options = fs::OpenOptions::new();
+    destination_options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        destination_options.mode(0o600);
+    }
+    let mut output = destination_options.open(destination)?;
+    io::copy(&mut input, &mut output)?;
+    output.sync_all()?;
     Ok(())
 }
 
