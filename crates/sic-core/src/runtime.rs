@@ -635,7 +635,7 @@ mod tests {
     fn rejects_gpu_memory_limits_until_the_runtime_can_enforce_them() {
         let mut value = spec();
         value.resources.gpu_memory_bytes = 1024;
-        let error = DockerRuntime::build_create_args(&value, "test-component").unwrap_err();
+        let error = DockerRuntime::build_create_args(&value, "test-component", "ap-0123456789abcdef0123456789abcdef").unwrap_err();
         assert!(
             error
                 .to_string()
@@ -647,18 +647,18 @@ mod tests {
     fn rejects_mutable_or_malformed_image_references() {
         let mut value = spec();
         value.image = "example/image:latest".into();
-        assert!(DockerRuntime::build_create_args(&value, "test-component").is_err());
+        assert!(DockerRuntime::build_create_args(&value, "test-component", "ap-0123456789abcdef0123456789abcdef").is_err());
         value.image = format!("example/image@sha256:{}", "z".repeat(64));
-        assert!(DockerRuntime::build_create_args(&value, "test-component").is_err());
+        assert!(DockerRuntime::build_create_args(&value, "test-component", "ap-0123456789abcdef0123456789abcdef").is_err());
     }
 
     #[test]
     fn rejects_invalid_names_and_oversized_commands() {
         let mut value = spec();
         value.name = "../host".into();
-        assert!(DockerRuntime::build_create_args(&value, "test-component").is_err());
+        assert!(DockerRuntime::build_create_args(&value, "test-component", "ap-0123456789abcdef0123456789abcdef").is_err());
         value = spec();
         value.command = vec!["x".repeat(MAX_ARGUMENT_LENGTH + 1)];
-        assert!(DockerRuntime::build_create_args(&value, "test-component").is_err());
+        assert!(DockerRuntime::build_create_args(&value, "test-component", "ap-0123456789abcdef0123456789abcdef").is_err());
     }
 }
