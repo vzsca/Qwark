@@ -301,19 +301,17 @@ async fn protect_local_api(
     let is_health = request.uri().path() == "/health";
     let is_pairing = request.uri().path() == "/v1/session"
         && request.method() == axum::http::Method::POST;
-    if !is_health && !is_pairing
-        && let Some(sessions) = &state.operator_sessions
-    {
+    if !is_health && !is_pairing {
+        let Some(sessions) = &state.operator_sessions else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
         let token = request
             .headers()
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.strip_prefix("Bearer "))
             .unwrap_or_default();
-        let csrf = if matches!(
-            *request.method(),
-            axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
-        ) {
+        let csrf = if matches!(request.method().as_str(), "GET" | "HEAD" | "OPTIONS") {
             None
         } else {
             request
