@@ -194,6 +194,11 @@ mod tests {
         }
     }
 
+    #[test]
+    fn router_construction_is_safe_without_a_tokio_runtime() {
+        let _router = router(Registry::default());
+    }
+
     #[tokio::test]
     async fn health_endpoint_returns_service_status() {
         let response = health().await.0;
