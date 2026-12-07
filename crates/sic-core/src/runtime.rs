@@ -644,6 +644,31 @@ mod tests {
     }
 
     #[test]
+    fn scopes_containers_to_component_and_approval_labels() {
+        let args = DockerRuntime::build_create_args(
+            &spec(),
+            "component-a",
+            "ap-0123456789abcdef0123456789abcdef",
+        ).unwrap();
+        assert!(args.iter().any(|arg| arg == "--label=sic.managed=true"));
+        assert!(args.iter().any(|arg| arg == "--label=sic.component=component-a"));
+        assert!(args.iter().any(|arg| arg == "--label=sic.approval=ap-0123456789abcdef0123456789abcdef"));
+        let separator = args.iter().position(|arg| arg == "--").unwrap();
+        assert!(args[separator + 1].starts_with("example/image@sha256:"));
+    }
+
+    #[test]
+    fn rejects_image_repositories_starting_with_a_dash() {
+        let mut value = spec();
+        value.image = format!("-w/@sha256:{}", "a".repeat(64));
+        assert!(DockerRuntime::build_create_args(
+            &value,
+            "component-a",
+            "ap-0123456789abcdef0123456789abcdef",
+        ).is_err());
+    }
+
+    #[test]
     fn rejects_mutable_or_malformed_image_references() {
         let mut value = spec();
         value.image = "example/image:latest".into();
