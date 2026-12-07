@@ -119,7 +119,7 @@ pub enum RuntimeError {
     Operation(String),
 }
 
-fn runtime_diagnostic(error: &RuntimeError) -> &'static str {
+pub(crate) fn runtime_diagnostic(error: &RuntimeError) -> &'static str {
     match error {
         RuntimeError::Timeout => "probe_timeout",
         RuntimeError::OutputTooLarge => "output_limit_exceeded",
@@ -129,6 +129,8 @@ fn runtime_diagnostic(error: &RuntimeError) -> &'static str {
             if message.contains("no such file")
                 || message.contains("cannot find the file")
                 || message.contains("program not found")
+                || message.contains("cannot find the file specified")
+                || message.contains("system cannot find the file")
             {
                 "executable_not_found"
             } else if message.contains("permission denied")
@@ -828,6 +830,38 @@ mod tests {
             command: vec!["/app/start".into(), "--safe-mode".into()],
             resources: default_container_resources(),
         }
+    }
+
+    #[test]
+    fn classifies_common_runtime_probe_failures() {
+        assert_eq!(
+            runtime_diagnostic(&RuntimeError::Timeout),
+            "probe_timeout"
+        );
+        assert_eq!(
+            runtime_diagnostic(&RuntimeError::Operation(
+                "unable to launch Docker CLI: No such file or directory".into()
+            )),
+            "executable_not_found"
+        );
+        assert_eq!(
+            runtime_diagnostic(&RuntimeError::Operation(
+                "unable to launch Docker CLI: Permission denied".into()
+            )),
+            "executable_permission_denied"
+        );
+        assert_eq!(
+            runtime_diagnostic(&RuntimeError::Operation(
+                "Cannot connect to the Docker daemon".into()
+            )),
+            "daemon_unavailable"
+        );
+        assert_eq!(
+            runtime_diagnostic(&RuntimeError::Operation(
+                "Docker returned invalid JSON".into()
+            )),
+            "invalid_runtime_response"
+        );
     }
 
     #[tokio::test]
