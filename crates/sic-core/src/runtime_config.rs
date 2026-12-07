@@ -45,7 +45,7 @@ impl RuntimeConfig {
             }
         }
 
-        let mut file = match options.open(path) {
+        let file = match options.open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(Self::default());
