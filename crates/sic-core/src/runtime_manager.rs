@@ -26,10 +26,12 @@ impl RuntimeManager {
         requirements: RuntimeRequirements,
     ) -> Option<RuntimeKind> {
         self.adapters.iter().find_map(|adapter| {
-            let status = statuses.iter().find(|status| status.kind == adapter.kind())?;
+            let status = statuses
+                .iter()
+                .find(|status| status.kind == adapter.kind())?;
             (status.health == RuntimeHealth::Available
                 && adapter.capabilities().satisfies(requirements))
-                .then(|| adapter.kind())
+            .then(|| adapter.kind())
         })
     }
 
