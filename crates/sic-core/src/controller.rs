@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
     path::PathBuf,
+    sync::{Arc, Mutex},
 };
 
 use serde_json::{Value, json};
@@ -418,24 +418,26 @@ impl RuntimeController {
             .await
         {
             Ok(container_id) => {
-                match self.container_leases.lock() {
+                let lease_tracked = match self.container_leases.lock() {
                     Ok(mut leases) => {
                         leases.insert(container_id.clone(), lease.id.clone());
+                        true
                     }
-                    Err(_) => {
-                        let warning = Some("inference container was created but its resource lease could not be indexed because the tracking lock is poisoned".to_owned());
-                        let audit_warning = self
-                            .audit_execution_result(
-                                &approved,
-                                "create_inference_container",
-                                "success",
-                            )
-                            .await;
-                        return Ok(ExecutionResult {
-                            value: container_id,
-                            audit_warning: audit_warning.or(warning),
-                        });
-                    }
+                    Err(_) => false,
+                };
+                if !lease_tracked {
+                    let warning = Some("inference container was created but its resource lease could not be indexed because the tracking lock is poisoned".to_owned());
+                    let audit_warning = self
+                        .audit_execution_result(
+                            &approved,
+                            "create_inference_container",
+                            "success",
+                        )
+                        .await;
+                    return Ok(ExecutionResult {
+                        value: container_id,
+                        audit_warning: audit_warning.or(warning),
+                    });
                 }
                 let mapping_warning = match self.model_containers.lock() {
                     Ok(mut models) => {
