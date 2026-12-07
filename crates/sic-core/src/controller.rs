@@ -993,23 +993,38 @@ mod tests {
                 .execute_inference_create(
                     &mismatch_request.id,
                     "controller-test",
-                    &profile,
-                    "different-model",
-                    &model_manager,
-                )
-                .await,
-            Err(ControllerError::ApprovalMismatch)
-        ));
-        assert!(matches!(
-            controller
-                .execute_inference_create(
-                    &mismatch_request.id,
-                    "controller-test",
                     &crate::workload::WorkloadProfile {
                         cpu_millis: 1_000,
                         ..profile.clone()
                     },
                     &model.id,
+                    &model_manager,
+                )
+                .await,
+            Err(ControllerError::ApprovalMismatch)
+        ));
+
+        let model_mismatch_request = controller
+            .request_inference_create(
+                "controller-test",
+                &profile,
+                &model.id,
+                &model_manager,
+                60_000,
+            )
+            .unwrap();
+        assert!(
+            controller
+                .approve(&model_mismatch_request.id, "local_operator")
+                .unwrap()
+        );
+        assert!(matches!(
+            controller
+                .execute_inference_create(
+                    &model_mismatch_request.id,
+                    "controller-test",
+                    &profile,
+                    "different-model",
                     &model_manager,
                 )
                 .await,
