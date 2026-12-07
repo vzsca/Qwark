@@ -214,19 +214,23 @@ impl AuditLog {
         Self::validate_metadata(&metadata)?;
         let mut previous_sequence = 0_u64;
         let mut previous_hash = String::new();
-        if metadata.len() > 0 {
-            let mut reader = self.open_log_read()?;
-            let tail_start = metadata.len().saturating_sub((MAX_EVENT_BYTES + 1) as u64);
+        let mut last_path = if metadata.len() > 0 {
+            Some(self.path.clone())
+        } else {
+            self.segment_paths()?.pop()
+        };
+        if let Some(last_path) = last_path.take() {
+            let mut reader = open_no_follow_read(&last_path)?;
+            let length = reader.metadata()?.len();
+            let tail_start = length.saturating_sub((MAX_EVENT_BYTES + 1) as u64);
             reader.seek(SeekFrom::Start(tail_start))?;
-            let mut tail = String::with_capacity((metadata.len() - tail_start) as usize);
+            let mut tail = String::with_capacity((length - tail_start) as usize);
             reader.read_to_string(&mut tail)?;
             if !tail.ends_with('\n') {
-                return Err(AuditError::InvalidLog(
-                    "audit log ends with an incomplete JSONL record".into(),
-                ));
+                return Err(AuditError::InvalidLog("audit segment ends with an incomplete JSONL record".into()));
             }
             let last_line = tail.lines().last().ok_or_else(|| {
-                AuditError::InvalidLog("log contains no complete JSONL record".into())
+                AuditError::InvalidLog("audit segment contains no complete JSONL record".into())
             })?;
             let previous: AuditEvent = serde_json::from_str(last_line).map_err(|error| {
                 AuditError::InvalidLog(format!("last audit record is invalid: {error}"))
