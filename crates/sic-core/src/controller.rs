@@ -543,7 +543,7 @@ mod tests {
 
     #[tokio::test]
     async fn revoking_permission_after_approval_blocks_dispatch() {
-        let (controller, runtime, permission_path, audit_path) = setup();
+        let (controller, runtime, permissions, permission_path, audit_path) = setup();
         let request = controller
             .request_stop("controller-test", "0123456789ab", 60_000)
             .unwrap();
