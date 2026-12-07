@@ -272,6 +272,21 @@ Container creation currently requires a locally available image pinned by SHA-25
 
 The core includes a configurable `ResourceManager` for atomic resource reservations. The `RuntimeController` reserves requested resources before container creation, releases them if creation fails, retains the lease for the container's lifetime, and releases it after successful removal. Starting a container requires a lease tracked by the current core instance; after a restart, unknown containers cannot be started until resource reconciliation is implemented. Docker applies per-container CPU, memory and PID limits. Storage is accounted for but no Docker storage quota is configured; GPU-memory limits are rejected by this adapter. Capacity is caller-supplied, leases are in-memory and are not reconciled after a core restart. A separate `HostResourceProvider` reports system CPU topology, memory totals/usage/availability and mounted disk capacity through `GET /v1/host/resources`. The current system collector does not report CPU utilization, GPU presence or VRAM; these fields are deliberately not inferred. The endpoint returns a fresh snapshot when requested and is not a real-time streaming feed.
 
+## Runtime configuration
+
+The core reads `./sic-runtime.json` at startup. Set `SIC_RUNTIME_CONFIG` to an absolute path to use another file. If the default file is absent, SIC uses its built-in platform-specific executable candidates. The JSON file accepts only `docker_executable` and `podman_executable`; configured executable paths must be absolute. Unknown fields, symlinks, non-regular files and files larger than 16 KiB are rejected. The configuration is read-only at runtime: edit the file and restart SIC to apply changes.
+
+Example:
+
+```json
+{
+  "docker_executable": "C:\\\\Program Files\\\\Docker\\\\Docker\\\\resources\\\\bin\\\\docker.exe",
+  "podman_executable": "C:\\\\Program Files\\\\RedHat\\\\Podman\\\\podman.exe"
+}
+```
+
+On Linux, use paths such as `/usr/bin/docker` and `/usr/bin/podman`. Omit either key to retain built-in discovery for that runtime. SIC never resolves runtime executables through the inherited `PATH`.
+
 ## Roadmap
 
 1. Add explicit runtime configuration and executable-path discovery without relying on an inherited PATH.
