@@ -227,7 +227,7 @@ Start the local API:
 cargo run --locked -p qwark-core
 ```
 
-The API binds to `http://127.0.0.1:4317`. Components are discovered from immediate subdirectories of `./components` relative to the current working directory, or from the absolute path configured by `QWARK_COMPONENTS_DIR`; each contains `component.yaml` or `component.yml`. The catalogue is refreshed in the background every 2 seconds, so successful CLI installs and removals become visible without restarting the Core.
+The API binds to `http://127.0.0.1:4317` by default; set `QWARK_API_PORT` to choose another local port. Components are discovered from immediate subdirectories of `./components` relative to the current working directory, or from the absolute path configured by `QWARK_COMPONENTS_DIR`; each contains `component.yaml` or `component.yml`. The catalogue is refreshed in the background every 2 seconds, so successful CLI installs and removals become visible without restarting the Core.
 
 The `examples/hello-skill` directory demonstrates the manifest format but is not installed or loaded automatically.
 
