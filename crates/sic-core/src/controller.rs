@@ -1135,6 +1135,27 @@ mod tests {
             runtime.calls.lock().unwrap().as_slice(),
             &["create_inference".to_owned()]
         );
+        assert_eq!(
+            controller
+                .inference_endpoint_for_model(&model.id)
+                .unwrap(),
+            None
+        );
+        let start = controller
+            .request_start("controller-test", &container_id, 60_000)
+            .unwrap();
+        assert!(controller.approve(&start.id, "local_operator").unwrap());
+        controller
+            .execute_start(&start.id, "controller-test", &container_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            controller
+                .inference_endpoint_for_model(&model.id)
+                .unwrap()
+                .as_deref(),
+            Some("http://127.0.0.1:49152")
+        );
         let reserved = controller.resources.snapshot().unwrap();
         assert_eq!(reserved.reserved.cpu_millis, 1_500);
         assert_eq!(reserved.reserved.memory_bytes, 1024 * 1024 * 1024);
@@ -1148,6 +1169,12 @@ mod tests {
             .execute_remove(&remove.id, "controller-test", &container_id)
             .await
             .unwrap();
+        assert_eq!(
+            controller
+                .inference_endpoint_for_model(&model.id)
+                .unwrap(),
+            None
+        );
         assert_eq!(controller.resources.snapshot().unwrap().active_leases, 0);
 
         drop(model_manager);
