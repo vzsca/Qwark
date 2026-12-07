@@ -256,6 +256,7 @@ impl ComponentManager {
         Ok(order)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn uninstall(&self, id: &str) -> Result<(), ComponentManagerError> {
         self.uninstall_inner(id, None)
     }
