@@ -1,13 +1,12 @@
 (() => {
 "use strict";
 const $=id=>document.getElementById(id);
-const state={token:null,csrf:null,conversations:[],models:[],components:[],containers:[],modelContainers:{},pendingAction:null,active:null,requestId:null,generating:false,healthTimer:null};
+const state={csrf:null,username:null,displayName:null,conversations:[],models:[],components:[],containers:[],modelContainers:{},pendingAction:null,active:null,requestId:null,generating:false,healthTimer:null};
 function notice(message,visible=true){$("notice").textContent=message;$("notice").classList.toggle("hidden",!visible)}
-function unlock(message=""){$("app").classList.add("hidden");$("unlock").classList.remove("hidden");$("pairing-error").textContent=message}
+function unlock(message=""){$("app").classList.add("hidden");$("unlock").classList.remove("hidden");$("auth-error").textContent=message}
 function connected(){$("unlock").classList.add("hidden");$("app").classList.remove("hidden")}
-function clearSession(){state.token=null;state.csrf=null;if(state.healthTimer)clearInterval(state.healthTimer)}
-async function api(path,options={}){const method=(options.method||"GET").toUpperCase(),headers=new Headers(options.headers||{});if(state.token)headers.set("Authorization","Bearer "+state.token);if(!["GET","HEAD","OPTIONS"].includes(method)&&state.csrf)headers.set("X-QWARK-CSRF",state.csrf);if(options.body&&!(options.body instanceof FormData)&&!headers.has("Content-Type"))headers.set("Content-Type","application/json");const response=await fetch(path,{...options,method,headers});if(response.status===401&&!path.startsWith("/v1/session")){clearSession();unlock("Your local session expired. Pair this browser again.");throw Error("Session expired")}if(!response.ok){let detail=response.statusText||"Request failed";try{const data=await response.json();detail=data.message||data.error||detail}catch{}throw Error(detail+" (HTTP "+response.status+")")}return response}
-async function pair(code){const response=await fetch("/v1/session",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pairing_code:code})});if(!response.ok)throw Error(response.status===429?"Too many attempts. Wait a minute before trying again.":"Pairing code is invalid or has already been used.");const credentials=await response.json();state.token=credentials.token;state.csrf=credentials.csrf_token}
+function clearSession(){state.csrf=null;state.username=null;state.displayName=null;if(state.healthTimer){clearInterval(state.healthTimer);state.healthTimer=null}}
+async function api(path,options={}){const method=(options.method||"GET").toUpperCase(),headers=new Headers(options.headers||{});if(!["GET","HEAD","OPTIONS"].includes(method)&&state.csrf)headers.set("X-QWARK-CSRF",state.csrf);if(options.body&&!(options.body instanceof FormData)&&!headers.has("Content-Type"))headers.set("Content-Type","application/json");const response=await fetch(path,{...options,method,headers,credentials:"same-origin"});if(response.status===401&&!path.startsWith("/v1/auth/")){clearSession();unlock("Your local session expired. Sign in again.");throw Error("Session expired")}if(!response.ok){let detail=response.statusText||"Request failed";try{const data=await response.json();detail=data.message||data.error||detail}catch{}throw Error(detail+" (HTTP "+response.status+")")}return response}
 function bytes(n){if(!Number.isFinite(Number(n))||Number(n)<0)return "—";const units=["B","KB","MB","GB","TB"];let value=Number(n),i=0;while(value>=1024&&i<units.length-1){value/=1024;i++}return (i?value.toFixed(1):value.toFixed(0))+" "+units[i]}
 function addMessage(role,content){$("welcome").classList.add("hidden");const row=document.createElement("article");row.className="message "+role;const badge=document.createElement("div");badge.className="message-badge";badge.textContent=role==="user"?"YOU":"Q";const body=document.createElement("div");body.className="message-content";body.textContent=content;row.append(badge,body);$("messages").append(row);$("messages").scrollTop=$("messages").scrollHeight;return body}
 function renderConversations(){const root=$("conversation-list");root.replaceChildren();for(const c of state.conversations){const b=document.createElement("button");b.className="conversation-item"+(c.id===state.active?" active":"");b.textContent=c.title;b.title=c.title;b.addEventListener("click",()=>openConversation(c.id));root.append(b)}}
@@ -72,13 +71,54 @@ async function newConversation(){const c=await(await api("/v1/conversations",{me
 function showView(name){for(const view of ["chat","models","library","plugins","tools","skills"])$(view+"-view").classList.toggle("hidden",view!==name);document.querySelectorAll(".nav-item").forEach(b=>b.classList.toggle("active",b.dataset.view===name));if(name==="chat"&&state.active){const c=state.conversations.find(x=>x.id===state.active);$("view-title").textContent=c?.title||"Chat"}else $("view-title").textContent=name[0].toUpperCase()+name.slice(1)}
 function generating(value){state.generating=value;$("send-message").disabled=value;$("cancel-generation").classList.toggle("hidden",!value)}
 async function sendMessage(content){const modelId=$("model-select").value;if(!modelId){notice("Import a GGUF model with qwark models import before starting a conversation.");return}if(!state.active)await newConversation();notice("",false);addMessage("user",content);const output=addMessage("assistant","");$("message-input").value="";generating(true);try{const response=await api("/v1/conversations/"+encodeURIComponent(state.active)+"/messages",{method:"POST",body:JSON.stringify({model_id:modelId,content})});state.requestId=response.headers.get("x-qwark-request-id");const reader=response.body.getReader(),decoder=new TextDecoder();let buffer="";while(true){const part=await reader.read();if(part.done)break;buffer+=decoder.decode(part.value,{stream:true});let cut;while((cut=buffer.indexOf("\n\n"))!==-1){const block=buffer.slice(0,cut);buffer=buffer.slice(cut+2);const data=block.split("\n").filter(x=>x.startsWith("data:")).map(x=>x.slice(5).trim()).join("\n");if(!data)continue;const e=JSON.parse(data);if(e.type==="token")output.textContent+=e.content;if(e.type==="error")notice(e.message);if(e.type==="cancelled")notice("Generation stopped.");$("messages").scrollTop=$("messages").scrollHeight}}if(!output.textContent&&$("notice").classList.contains("hidden"))notice("Inference returned an empty response.");await loadConversations()}catch(error){notice(error.message)}finally{state.requestId=null;generating(false);loadHealth().catch(()=>{})}}
-$("pairing-form").addEventListener("submit",async e=>{e.preventDefault();$("pairing-error").textContent="";try{await pair($("pairing-code").value.trim());$("pairing-code").value="";await start()}catch(error){$("pairing-error").textContent=error.message}});
+function setAuthMode(setup){
+ $("auth-title").textContent=setup?"Create your Qwark account":"Welcome back";
+ $("auth-description").textContent=setup?"Create the local owner account for this Qwark installation. Your credentials stay on this device.":"Sign in to your local Qwark owner account.";
+ $("auth-display-group").classList.toggle("hidden",!setup);$("auth-display-name").required=setup;
+ $("auth-confirm-group").classList.toggle("hidden",!setup);$("auth-confirm-password").required=setup;
+ $("auth-password").autocomplete=setup?"new-password":"current-password";
+ $("auth-confirm-password").value="";$("auth-error").textContent="";
+ $("auth-submit").textContent=setup?"Create account":"Sign in";
+ $("auth-footnote").textContent=setup?"One local owner account. No email or cloud account required.":"Your session is stored in a secure, HttpOnly local cookie.";
+ unlock();
+}
+async function authMe(){
+ const response=await fetch("/v1/auth/me",{credentials:"same-origin"});
+ if(!response.ok)throw Error("No active session");
+ const identity=await response.json();state.csrf=identity.csrf_token;state.username=identity.username;state.displayName=identity.display_name;
+ $("account-name").textContent=identity.display_name;$("account-status").textContent=identity.username;
+}
+async function authInit(){
+ clearSession();
+ try{
+  const response=await fetch("/v1/auth/status",{credentials:"same-origin"});
+  if(!response.ok)throw Error("Qwark Core authentication is unavailable.");
+  const status=await response.json();
+  if(status.setup_required){setAuthMode(true);return}
+  try{await authMe();await start()}catch{setAuthMode(false)}
+ }catch(error){setAuthMode(false);$("auth-error").textContent=error.message}
+}
+$("auth-form").addEventListener("submit",async event=>{
+ event.preventDefault();$("auth-error").textContent="";
+ const setup=$("auth-confirm-group").classList.contains("hidden")===false;
+ const username=$("auth-username").value.trim(),password=$("auth-password").value;
+ if(setup&&password!==$("auth-confirm-password").value){$("auth-error").textContent="Passwords do not match.";return}
+ const payload={username,password};if(setup)payload.display_name=$("auth-display-name").value.trim();
+ const submit=$("auth-submit");submit.disabled=true;
+ try{
+  const response=await fetch(setup?"/v1/auth/register":"/v1/auth/login",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+  if(!response.ok){let message=response.status===429?"Too many attempts. Wait five minutes before trying again.":response.status===409?(setup?"An account already exists. Sign in instead.":"No local account is configured."):response.status===401?"Username or password is incorrect.":response.status===400?"Check the username, display name and password requirements.":"Authentication failed.";try{const data=await response.text();if(data&&!message)message=data}catch{}throw Error(message)}
+  $("auth-password").value="";$("auth-confirm-password").value="";
+  await authMe();await start();
+ }catch(error){$("auth-error").textContent=error.message}
+ finally{submit.disabled=false}
+});
 $("new-chat").addEventListener("click",()=>newConversation().catch(e=>notice(e.message)));
 $("composer").addEventListener("submit",e=>{e.preventDefault();const content=$("message-input").value.trim();if(content&&!state.generating)sendMessage(content)});
 $("message-input").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();$("composer").requestSubmit()}});
 $("message-input").addEventListener("input",()=>{const t=$("message-input");t.style.height="auto";t.style.height=Math.min(t.scrollHeight,180)+"px"});
 $("cancel-generation").addEventListener("click",async()=>{if(state.requestId)try{await api("/v1/chat/requests/"+encodeURIComponent(state.requestId),{method:"DELETE"})}catch(e){notice(e.message)}});
-$("disconnect").addEventListener("click",async()=>{try{await api("/v1/session",{method:"DELETE"})}catch{}clearSession();unlock()});
+$("disconnect").addEventListener("click",async()=>{try{await api("/v1/auth/logout",{method:"POST"})}catch{}clearSession();authInit()});
 $("refresh-chats").addEventListener("click",()=>loadConversations().catch(e=>notice(e.message)));
 document.querySelectorAll("[data-view]").forEach(b=>b.addEventListener("click",()=>showView(b.dataset.view)));
 document.querySelectorAll("[data-prompt]").forEach(b=>b.addEventListener("click",()=>{$("message-input").value=b.dataset.prompt;$("message-input").focus()}));
@@ -100,8 +140,8 @@ $("approval-dialog").addEventListener("cancel",()=>{const pending=state.pendingA
 $("approval-cancel").addEventListener("click",()=>{
  $("approval-dialog").close();const pending=state.pendingAction;state.pendingAction=null;if(pending)pending.resolve(false);
 });
-$("account-menu").addEventListener("click",()=>notice("Qwark currently uses a local operator session. Persistent user accounts and cloud profiles are not implemented yet."));
+$("account-menu").addEventListener("click",()=>notice("Signed in as "+(state.displayName||state.username||"local owner")+". Your account and sessions are stored locally."));
 $("offer-button").addEventListener("click",()=>notice("Qwark offers and subscription features are not available in this development build."));
 async function start(){connected();try{await Promise.all([loadModels(),loadConversations(),loadSystem()]);if(state.conversations.length)await openConversation(state.conversations[0].id);state.healthTimer=setInterval(()=>loadSystem().catch(()=>{}),10000)}catch(e){notice(e.message)}}
-if(state.token&&state.csrf)start().catch(()=>{clearSession();unlock()});else unlock();
+authInit();
 })();
