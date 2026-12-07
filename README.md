@@ -193,7 +193,7 @@ The repository contains an initial technical foundation. Technologies and integr
 |---|---|
 | Vision and overall architecture | Under design |
 | Rust core and local API | Loopback API; one-time local operator pairing, 12-hour in-memory sessions, bearer authentication and CSRF checks for non-safe methods; component catalogue refreshed every 2 seconds; cached host telemetry and runtime status |
-| Local application state | Per-user data directory, SQLite schema migration v1, GGUF model catalogue/import, persistent conversations/messages and JSON settings; chat service exists but is not API-wired |
+| Local application state | Per-user data directory, SQLite schema migration v1, GGUF model catalogue/import, persistent conversations/messages and JSON settings; chat service exists but is not API-wired. Chat generation moves SQLite work to blocking workers and reads only bounded recent history |
 | Permission policy | Persistent grants are separate from manifest requests; the Core reconciles requests with the live catalogue and removes grants for removed or no-longer-declared permissions |
 | Docker adapter | Absolute executable path, minimal environment allowlist, inspected default context, rejection of remote endpoints, explicit local endpoint pinning, restrictive creation, owner labels and ownership checks on every lifecycle mutation |
 | User interface | Not started |
@@ -207,7 +207,7 @@ The repository contains an initial technical foundation. Technologies and integr
 | Tool and skill execution | To be specified |
 | Permissions and isolation | Transactional, cross-process-locked grants; startup and live-catalogue reconciliation; stale component and undeclared grants are revoked; bounded random-ID approval queue; hash-chained audit records; internal-only runtime controller; no UI/API/AI-dispatch integration |
 | Resource management | Host CPU topology, memory and disk telemetry; internal controller reserves resources around Docker create/remove; Docker applies CPU, RAM and PID limits; no GPU telemetry, persistent leases, startup reconciliation or storage quota |
-| Inference performance | No measured optimization yet. Backlog: prompt/RAG deduplication and token budgeting, TTFT/throughput baselines, bounded asynchronous scheduling, VRAM-aware concurrency and dynamic batching |
+| Inference performance | Reusable HTTP client/connection pool per local endpoint; no streaming or benchmarked TTFT/throughput yet. Backlog: prompt/RAG deduplication and token budgeting, bounded asynchronous scheduling, VRAM-aware concurrency and dynamic batching |
 | Tests, documentation and examples | Initial unit tests, CI, architecture documentation and a skill example |
 
 ## Building and running
@@ -274,6 +274,18 @@ The controller, approval queue and raw runtime lifecycle methods are restricted 
 Container creation currently requires a locally available image pinned by SHA-256 digest. Docker receives a `--` option terminator before the image. Every container receives `sic.managed`, `sic.component` and unique `sic.approval` labels; list operations filter by owner and every start/stop/remove operation verifies the component label with `docker inspect`. Timed-out create calls attempt bounded recovery using the unique approval label. Docker is invoked only through an absolute executable path, with inherited environment and stdin cleared and the `default` context forced. It disables networking, uses a read-only root filesystem, drops all Linux capabilities, enables `no-new-privileges`, runs as a non-root numeric user, and applies fixed CPU, memory, PID and file-descriptor limits. Only a restricted temporary filesystem is writable. Host mounts, published ports and privileged mode are not exposed by this initial API. Docker CLI calls have a 30-second timeout and bounded output. Container JSON logs are rotated at 10 MiB per file with at most three files. This is a hardened starting profile, not a complete sandbox; daemon access and the host kernel remain trusted parts of the security boundary.
 
 The core includes a configurable `ResourceManager` for atomic resource reservations. The `RuntimeController` reserves requested resources before container creation, releases them if creation fails, retains the lease for the container's lifetime, and releases it after successful removal. Starting a container requires a lease tracked by the current core instance; after a restart, unknown containers cannot be started until resource reconciliation is implemented. Docker applies per-container CPU, memory and PID limits. Storage is accounted for but no Docker storage quota is configured; GPU-memory limits are rejected by this adapter. Capacity is caller-supplied, leases are in-memory and are not reconciled after a core restart. A separate `HostResourceProvider` reports system CPU topology, memory totals/usage/availability and mounted disk capacity through `GET /v1/host/resources`. Snapshots are collected off the async request path and cached for approximately 2 seconds. The collector avoids enumerating every host process because process telemetry is not needed here. It does not report CPU utilization, GPU presence or VRAM; these fields are deliberately not inferred. This is periodic telemetry, not a real-time streaming feed.
+
+## Responsiveness and performance
+
+A few low-risk measures are already in place:
+
+- Host telemetry is collected on a blocking worker and cached for approximately 2 seconds; API reads normally return the cached snapshot rather than enumerating host resources on every request.
+- The host collector refreshes CPU topology and memory without enumerating every process.
+- Runtime health probes run in the background; the API reads the latest snapshot rather than launching Docker/Podman probes per request.
+- Chat generation offloads synchronous SQLite operations from Tokio workers, uses a direct model lookup and loads only the latest bounded conversation context.
+- The managed inference adapter reuses its HTTP client and connection pool for each active loopback endpoint.
+
+These are responsiveness safeguards, not performance benchmarks. Chat currently uses non-streaming OpenAI-compatible requests, so the interface would receive the answer only after generation completes. No measured TTFT, tokens/second, GPU utilization or VRAM-aware scheduling is available yet. Prompt/RAG compression must be tokenizer-aware and evaluated for answer quality; naive text deduplication can remove meaningful context. GPU concurrency and dynamic batching should be introduced only with per-model VRAM budgets, bounded queues, cancellation and backpressure.
 
 ## Runtime monitoring
 
