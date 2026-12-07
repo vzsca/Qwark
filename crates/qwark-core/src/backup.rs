@@ -333,7 +333,9 @@ impl BackupManager {
         }
         let root = self.root();
         if fs::symlink_metadata(&root)?.file_type().is_symlink() {
-            return Err(BackupError::Invalid("backup directory must not be a symlink"));
+            return Err(BackupError::Invalid(
+                "backup directory must not be a symlink",
+            ));
         }
         let path = root.join(id);
         let metadata = fs::symlink_metadata(&path)?;
@@ -408,7 +410,9 @@ fn collect_files(
         let entry = entry?;
         let kind = entry.file_type()?;
         if kind.is_symlink() {
-            return Err(BackupError::Invalid("symbolic links are not allowed in backups"));
+            return Err(BackupError::Invalid(
+                "symbolic links are not allowed in backups",
+            ));
         }
         if kind.is_dir() {
             collect_files(root, &entry.path(), output)?;
@@ -423,7 +427,9 @@ fn collect_files(
                 sha256: sha256_file(&path)?,
             });
         } else {
-            return Err(BackupError::Invalid("special files are not allowed in backups"));
+            return Err(BackupError::Invalid(
+                "special files are not allowed in backups",
+            ));
         }
     }
     Ok(())
