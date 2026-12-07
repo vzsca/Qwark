@@ -280,8 +280,11 @@ impl DockerRuntime {
                 let mut recovered = None;
                 for _ in 0..20 {
                     tokio::time::sleep(Duration::from_millis(250)).await;
-                    let query = self.run(&["ps".into(), "-aq".into(), "--filter".into(), format!("label=sic.approval={approval_id}")]).await;
-                    if let Ok(output) = query {
+                    let query = tokio::time::timeout(
+                        Duration::from_millis(250),
+                        self.run(&["ps".into(), "-aq".into(), "--filter".into(), format!("label=sic.approval={approval_id}")]),
+                    ).await;
+                    if let Ok(Ok(output)) = query {
                         let candidate = output.trim();
                         if !candidate.is_empty() && Self::validate_container_id(candidate).is_ok() {
                             recovered = Some(candidate.to_owned());
