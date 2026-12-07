@@ -112,6 +112,7 @@ where
 }
 
 #[async_trait]
+#[allow(dead_code)]
 pub(crate) trait RuntimeAdapter: Send + Sync {
     fn kind(&self) -> RuntimeKind;
     async fn health(&self) -> Result<RuntimeInfo, RuntimeError>;
