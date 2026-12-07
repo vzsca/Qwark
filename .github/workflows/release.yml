@@ -35,12 +35,7 @@ jobs:
           node-version: 22
 
       - name: Verify the committed lockfile is complete
-        run: |
-          cargo generate-lockfile
-          git diff --exit-code -- Cargo.lock || {
-            echo "::error::Cargo.lock is incomplete or stale. Regenerate and commit it before tagging a public release."
-            exit 1
-          }
+        run: cargo metadata --locked --format-version 1
 
       - name: Check formatting
         run: cargo fmt --all -- --check
