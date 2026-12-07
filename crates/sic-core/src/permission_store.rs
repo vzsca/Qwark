@@ -54,7 +54,7 @@ impl PermissionStore {
     /// small, non-symlink files. On Unix, the database must not be accessible
     /// by group or other users.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, PermissionStoreError> {
-        let path = path.into();
+        let path = resolve_store_path(path.into())?;
         let audit_path = path.with_extension("audit.jsonl");
         let audit = AuditLog::open(audit_path)?;
         let _file_lock = Self::acquire_file_lock(&path)?;
@@ -67,6 +67,14 @@ impl PermissionStore {
             }
         };
         Ok(Self { path, data: Mutex::new(data), audit })
+    }
+
+    fn resolve_store_path(path: PathBuf) -> Result<PathBuf, PermissionStoreError> {
+        let file_name = path.file_name().ok_or_else(|| {
+            PermissionStoreError::InvalidStore("permission store path must name a file".into())
+        })?;
+        let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        Ok(parent.canonicalize()?.join(file_name))
     }
 
     fn acquire_file_lock(path: &Path) -> Result<File, PermissionStoreError> {
