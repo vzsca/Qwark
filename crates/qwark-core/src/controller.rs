@@ -1168,8 +1168,9 @@ mod tests {
     #[tokio::test]
     async fn created_container_is_persisted_and_removed_from_registry() {
         let (controller, _runtime, _permissions, _permission_path, _audit_path) = setup();
-        let paths = crate::storage::AppPaths::under(path("container-persistence").with_extension("data"))
-            .unwrap();
+        let paths =
+            crate::storage::AppPaths::under(path("container-persistence").with_extension("data"))
+                .unwrap();
         let storage = AppStorage::open(&paths).unwrap();
         let controller = controller.with_storage(storage.clone());
 
@@ -1213,8 +1214,8 @@ mod tests {
             status: "Up".into(),
         });
 
-        let paths = crate::storage::AppPaths::under(path("reconcile").with_extension("data"))
-            .unwrap();
+        let paths =
+            crate::storage::AppPaths::under(path("reconcile").with_extension("data")).unwrap();
         let storage = AppStorage::open(&paths).unwrap();
         let resources = crate::resource_manager::ResourceVector {
             cpu_millis: 1_500,
@@ -1247,7 +1248,9 @@ mod tests {
 
         assert!(controller.has_container_lease(&container_id).unwrap());
         assert_eq!(
-            controller.inference_container_for_model("model-test").unwrap(),
+            controller
+                .inference_container_for_model("model-test")
+                .unwrap(),
             Some(container_id)
         );
         assert_eq!(
@@ -1270,8 +1273,8 @@ mod tests {
         let (controller, runtime, _permissions, _permission_path, _audit_path) = setup();
         *runtime.list_error.lock().unwrap() = true;
         let container_id = "c".repeat(64);
-        let paths = crate::storage::AppPaths::under(path("docker-offline").with_extension("data"))
-            .unwrap();
+        let paths =
+            crate::storage::AppPaths::under(path("docker-offline").with_extension("data")).unwrap();
         let storage = AppStorage::open(&paths).unwrap();
         storage
             .upsert_managed_container(&ManagedContainerRecord {
@@ -1294,7 +1297,9 @@ mod tests {
 
         assert!(controller.has_container_lease(&container_id).unwrap());
         assert_eq!(
-            controller.inference_container_for_model("offline-model").unwrap(),
+            controller
+                .inference_container_for_model("offline-model")
+                .unwrap(),
             Some(container_id)
         );
         assert_eq!(storage.list_managed_containers().unwrap().len(), 1);
