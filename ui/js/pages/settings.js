@@ -108,7 +108,7 @@ export async function mount() {
   $("two-factor-confirm").addEventListener("click", async () => {
     const code = $("two-factor-setup-code").value.trim();
     try {
-      const response = await api("/v1/auth/2fa/enable", {method:"POST", body:JSON.stringify({code})});
+      const response = await api("/v1/auth/2fa/enable", {method:"POST", body:JSON.stringify({password:$("two-factor-setup-password").value,code})});
       const result = await response.json();
       $("two-factor-recovery-codes").textContent = result.recovery_codes.join("\n");
       $("two-factor-recovery").hidden = false;
