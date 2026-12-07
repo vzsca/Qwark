@@ -59,9 +59,7 @@ async fn list_components(State(state): State<ApiState>) -> Json<Vec<ComponentMan
     Json(state.components())
 }
 
-async fn host_resources(
-    State(state): State<ApiState>,
-) -> Json<HostResourceSnapshot> {
+async fn host_resources(State(state): State<ApiState>) -> Json<HostResourceSnapshot> {
     Json(state.host_resources())
 }
 
