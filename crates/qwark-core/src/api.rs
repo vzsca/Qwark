@@ -37,6 +37,7 @@ use crate::{
     host_monitor::{HostResourceProvider, HostResourceSnapshot, SystemHostResourceProvider},
     manifest::{ComponentManifest, INFERENCE_COMPONENT_ID, Permission},
     model_manager::ModelManager,
+    local_auth::{AuthError, AuthCredentials, LocalAuth},
     operator_session::{OperatorSessions, SessionError},
     permission_store::PermissionStore,
     registry::Registry,
@@ -59,6 +60,7 @@ pub struct ApiState {
     runtime: Arc<RuntimeManager>,
     storage: Option<AppStorage>,
     operator_sessions: Option<Arc<OperatorSessions>>,
+    local_auth: Option<Arc<LocalAuth>>,
     controller: Option<Arc<RuntimeController>>,
     model_manager: Option<Arc<ModelManager>>,
     chat: Option<Arc<ChatService>>,
@@ -134,6 +136,7 @@ impl ApiState {
             runtime: Arc::new(runtime),
             storage: None,
             operator_sessions: None,
+            local_auth: None,
             controller: None,
             model_manager: None,
             chat: None,
@@ -161,6 +164,11 @@ impl ApiState {
 
     pub fn with_operator_sessions(mut self, sessions: Arc<OperatorSessions>) -> Self {
         self.operator_sessions = Some(sessions);
+        self
+    }
+
+    pub fn with_local_auth(mut self, auth: Arc<LocalAuth>) -> Self {
+        self.local_auth = Some(auth);
         self
     }
 
@@ -283,7 +291,7 @@ pub fn router_with_storage(
     permissions: Arc<PermissionStore>,
     storage: AppStorage,
     app_paths: AppPaths,
-    operator_sessions: Arc<OperatorSessions>,
+    local_auth: Arc<LocalAuth>,
 ) -> Result<Router, String> {
     ensure_reserved_inference_component(&mut registry)?;
     permissions
@@ -368,7 +376,7 @@ pub fn router_with_storage(
         permissions,
     )
     .with_storage(storage)
-    .with_operator_sessions(operator_sessions);
+    .with_local_auth(local_auth);
     state.controller = Some(controller);
     state.model_manager = Some(model_manager);
     state.chat = Some(chat);
@@ -431,10 +439,11 @@ fn router_with_state(state: ApiState) -> Router {
         .route("/assets/app.css", get(ui_css))
         .route("/assets/app.js", get(ui_js))
         .route("/health", get(health))
-        .route(
-            "/v1/session",
-            post(create_operator_session).delete(revoke_operator_session),
-        )
+        .route("/v1/auth/status", get(auth_status))
+        .route("/v1/auth/register", post(auth_register))
+        .route("/v1/auth/login", post(auth_login))
+        .route("/v1/auth/me", get(auth_me))
+        .route("/v1/auth/logout", post(auth_logout))
         .route("/v1/components", get(list_components))
         .route("/v1/models", get(list_models))
         .route(
@@ -545,28 +554,20 @@ async fn protect_local_api(
     let path = request.uri().path();
     let is_public_asset = matches!(path, "/" | "/assets/app.css" | "/assets/app.js");
     let is_health = path == "/health";
-    let is_pairing =
-        request.uri().path() == "/v1/session" && request.method() == axum::http::Method::POST;
-    if !is_public_asset && !is_health && !is_pairing {
-        let Some(sessions) = &state.operator_sessions else {
+    let is_public_auth = matches!(
+        path,
+        "/v1/auth/status" | "/v1/auth/register" | "/v1/auth/login"
+    );
+    if !is_public_asset && !is_health && !is_public_auth {
+        let Some(auth) = &state.local_auth else {
             return StatusCode::UNAUTHORIZED.into_response();
         };
-        let token = request
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .unwrap_or_default();
+        let token = session_cookie(request.headers()).unwrap_or_default();
         let is_safe_method = matches!(request.method().as_str(), "GET" | "HEAD" | "OPTIONS");
-        let csrf = if is_safe_method {
-            None
-        } else {
-            request
-                .headers()
-                .get("x-qwark-csrf")
-                .and_then(|value| value.to_str().ok())
+        let csrf = if is_safe_method { None } else {
+            request.headers().get("x-qwark-csrf").and_then(|value| value.to_str().ok())
         };
-        if !validate_api_session(sessions, token, is_safe_method, csrf) {
+        if !auth.validate(token, csrf) || (!is_safe_method && csrf.is_none()) {
             return StatusCode::UNAUTHORIZED.into_response();
         }
     }
@@ -589,60 +590,112 @@ async fn protect_local_api(
 }
 
 #[derive(serde::Deserialize)]
-struct PairingRequest {
-    pairing_code: String,
+#[serde(deny_unknown_fields)]
+struct AccountRequest {
+    username: String,
+    #[serde(default)]
+    display_name: String,
+    password: String,
 }
 
-fn validate_api_session(
-    sessions: &OperatorSessions,
-    token: &str,
-    is_safe_method: bool,
-    csrf: Option<&str>,
-) -> bool {
-    (is_safe_method || csrf.is_some()) && sessions.validate(token, csrf)
+#[derive(serde::Serialize)]
+struct AuthStatus {
+    setup_required: bool,
 }
 
-async fn create_operator_session(
-    State(state): State<ApiState>,
-    Json(request): Json<PairingRequest>,
-) -> Result<
-    (
-        StatusCode,
-        Json<crate::operator_session::SessionCredentials>,
-    ),
-    StatusCode,
-> {
-    let sessions = state
-        .operator_sessions
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    match sessions.create_session(&request.pairing_code) {
-        Ok(credentials) => Ok((StatusCode::CREATED, Json(credentials))),
-        Err(SessionError::RateLimited) => Err(StatusCode::TOO_MANY_REQUESTS),
-        Err(SessionError::InvalidPairingCode) => Err(StatusCode::UNAUTHORIZED),
-        Err(SessionError::InvalidSession | SessionError::Unavailable) => {
-            Err(StatusCode::INTERNAL_SERVER_ERROR)
-        }
+#[derive(serde::Serialize)]
+struct AuthResponse {
+    username: String,
+    display_name: String,
+    csrf_token: String,
+    expires_in_seconds: u64,
+}
+
+fn session_cookie(headers: &axum::http::HeaderMap) -> Option<&str> {
+    headers.get(header::COOKIE)?.to_str().ok()?.split(';')
+        .filter_map(|part| part.trim().split_once('='))
+        .find_map(|(name, value)| (name == "qwark_session").then_some(value))
+}
+
+fn set_session_cookie(response: &mut Response, token: &str, max_age: i64) {
+    if let Ok(value) = HeaderValue::from_str(&format!(
+        "qwark_session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}"
+    )) {
+        response.headers_mut().insert(header::SET_COOKIE, value);
     }
 }
 
-async fn revoke_operator_session(
-    State(state): State<ApiState>,
-    request: Request<Body>,
-) -> StatusCode {
-    let Some(sessions) = state.operator_sessions else {
-        return StatusCode::SERVICE_UNAVAILABLE;
+fn auth_error_status(error: &AuthError) -> StatusCode {
+    match error {
+        AuthError::AlreadyConfigured | AuthError::NotConfigured => StatusCode::CONFLICT,
+        AuthError::InvalidInput => StatusCode::BAD_REQUEST,
+        AuthError::InvalidCredentials => StatusCode::UNAUTHORIZED,
+        AuthError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+        AuthError::Database(_) | AuthError::Random | AuthError::Unavailable => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+fn credentials_response(credentials: AuthCredentials, status: StatusCode) -> Response {
+    let payload = AuthResponse {
+        username: credentials.username,
+        display_name: credentials.display_name,
+        csrf_token: credentials.csrf_token,
+        expires_in_seconds: credentials.expires_in_seconds,
     };
-    let token = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .unwrap_or_default();
-    if sessions.revoke(token) {
-        StatusCode::NO_CONTENT
-    } else {
-        StatusCode::UNAUTHORIZED
+    let mut response = (status, Json(payload)).into_response();
+    set_session_cookie(&mut response, &credentials.token, credentials.expires_in_seconds as i64);
+    response
+}
+
+async fn auth_status(State(state): State<ApiState>) -> Result<Json<AuthStatus>, StatusCode> {
+    let auth = state.local_auth.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    auth.setup_required().map(|setup_required| Json(AuthStatus { setup_required }))
+        .map_err(|error| auth_error_status(&error))
+}
+
+async fn auth_register(
+    State(state): State<ApiState>,
+    Json(request): Json<AccountRequest>,
+) -> Response {
+    let Some(auth) = state.local_auth else { return StatusCode::SERVICE_UNAVAILABLE.into_response(); };
+    match auth.register(&request.username, &request.display_name, &request.password) {
+        Ok(credentials) => credentials_response(credentials, StatusCode::CREATED),
+        Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
     }
+}
+
+async fn auth_login(
+    State(state): State<ApiState>,
+    Json(request): Json<AccountRequest>,
+) -> Response {
+    let Some(auth) = state.local_auth else { return StatusCode::SERVICE_UNAVAILABLE.into_response(); };
+    match auth.login(&request.username, &request.password) {
+        Ok(credentials) => credentials_response(credentials, StatusCode::OK),
+        Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
+    }
+}
+
+async fn auth_me(
+    State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<crate::local_auth::AuthIdentity>, StatusCode> {
+    let auth = state.local_auth.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let token = session_cookie(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
+    auth.identity(token).map(Json).map_err(|error| auth_error_status(&error))
+}
+
+async fn auth_logout(
+    State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let Some(auth) = state.local_auth else { return StatusCode::SERVICE_UNAVAILABLE.into_response(); };
+    let Some(token) = session_cookie(&headers) else { return StatusCode::UNAUTHORIZED.into_response(); };
+    if !auth.revoke(token) { return StatusCode::UNAUTHORIZED.into_response(); }
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    if let Ok(value) = HeaderValue::from_str("qwark_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0") {
+        response.headers_mut().insert(header::SET_COOKIE, value);
+    }
+    response
 }
 
 #[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
@@ -764,16 +817,9 @@ async fn list_approvals(
 }
 
 fn operator_actor(state: &ApiState, headers: &axum::http::HeaderMap) -> Result<String, StatusCode> {
-    let sessions = state
-        .operator_sessions
-        .as_ref()
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-    let token = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or_default();
-    sessions.actor_id(token).ok_or(StatusCode::UNAUTHORIZED)
+    let auth = state.local_auth.as_ref().ok_or(StatusCode::UNAUTHORIZED)?;
+    let token = session_cookie(headers).ok_or(StatusCode::UNAUTHORIZED)?;
+    auth.actor_id(token).ok_or(StatusCode::UNAUTHORIZED)
 }
 
 async fn approve_action(
