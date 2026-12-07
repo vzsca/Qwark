@@ -4,6 +4,37 @@
 
 This document defines the target architecture for the local AI platform. It supersedes any earlier proposal to run the inference engine as a host child process or to combine model serving and document memory in one service container.
 
+## Implementation status
+
+The current codebase contains the Core, local API, SQLite application storage,
+GGUF catalogue/import, permission and approval stores, audit log, runtime
+discovery, and a Docker lifecycle adapter with ownership checks and baseline
+container hardening.
+
+The first executable policy foundation for the two application services is
+also present in `sic_core::workload`:
+
+- typed workload kinds for Inference and Memory;
+- logical data-source identifiers rather than caller-controlled host paths;
+- strict image-digest and resource-limit validation;
+- mandatory read-only root filesystem and no-new-privileges policy;
+- rejection of privileged mode, host networking and published ports;
+- role-specific data boundaries: Inference can only mount model artifacts
+  read-only; Memory can only mount its vault read-write.
+
+These profiles are currently validated policy objects. They are **not yet
+translated into Docker create arguments or connected to the runtime
+controller**. There is no inference container, memory container, private
+application network, encrypted vault, OS-backed key store, service protocol,
+or per-model/per-workspace lifecycle lock in the running application yet.
+Do not interpret the target architecture below as a claim that those features
+are already operational.
+
+The next implementation work is to resolve logical data sources inside Core,
+translate validated profiles into a typed runtime request, and enforce the
+same constraints in Docker creation and post-create inspection before adding
+either service.
+
 ## System boundary
 
 The Rust Core is the trusted control plane. It is the only service exposed to the local UI and the only component allowed to orchestrate the application containers.
