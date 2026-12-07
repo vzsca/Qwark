@@ -1,0 +1,71 @@
+# Qwark Inference Image Contract
+
+This document defines the OCI image contract required by Qwark's managed inference runtime. An image is not supported merely because it exposes an OpenAI-compatible API: it must satisfy every requirement below and pass the real Docker integration suite before being recommended to users.
+
+## Image and process
+
+- Publish an OCI image for each supported host architecture.
+- Reference the image by an immutable `@sha256:` digest in the trusted Core runtime configuration.
+- The image must already exist in the local container runtime before Qwark creates an inference container. Qwark currently invokes Docker with `--pull=never`.
+- Provide a fixed image entrypoint. Qwark does not accept a caller-controlled command for inference workloads.
+- Run successfully as UID/GID `65532:65532`; do not require root.
+- Do not require Linux capabilities, privileged mode, host networking, writable root filesystems, or access to the Docker socket.
+- Do not depend on network access to download model files, executable code, or runtime dependencies after startup.
+
+## Model input
+
+Qwark mounts exactly one catalogued GGUF model at `/model.gguf` as a read-only bind mount and sets:
+
+```text
+QWARK_MODEL_PATH=/model.gguf
+```
+
+The image must load that file without modifying it. It must not expect a host path, arbitrary additional model directory, or writable model cache. Any temporary files must fit within the container's bounded `/tmp` tmpfs.
+
+## Network and HTTP API
+
+The inference process must:
+
+- Listen on `0.0.0.0:8080` inside the container.
+- Serve `GET /health`; return a successful HTTP status only when the server is ready to accept inference requests.
+- Implement `POST /v1/chat/completions` with OpenAI-compatible chat messages.
+- Support server-sent-event streaming when the request contains `"stream": true`.
+- Emit token content in `choices[0].delta.content` and terminate the stream with `data: [DONE]`.
+- Return useful non-2xx errors for invalid requests and model-load failures.
+- Avoid redirects for the health and chat endpoints.
+
+Qwark creates a private per-instance network and publishes the container's TCP port 8080 only on host loopback using an ephemeral port. The image must not attempt to expose other ports.
+
+## Runtime constraints enforced by Qwark
+
+The managed container is created with:
+
+- read-only root filesystem;
+- all Linux capabilities dropped;
+- `no-new-privileges`;
+- UID/GID `65532:65532`;
+- bounded CPU, memory, swap and PID count;
+- a small no-exec temporary filesystem;
+- bounded JSON-file logs;
+- no automatic restart policy;
+- one read-only model-file mount;
+- one private Core-owned network;
+- host binding restricted to `127.0.0.1`.
+
+The image must remain functional under these restrictions. Do not weaken the Core's container policy to accommodate an image.
+
+## Required validation before publication
+
+A candidate image is not release-ready until automated or recorded integration tests verify:
+
+1. Image digest resolves and the image is present locally.
+2. Container creation succeeds under the enforced security profile.
+3. The process starts as UID/GID 65532 and loads the mounted GGUF without writing to it.
+4. `GET /health` remains unsuccessful until model loading completes, then becomes successful.
+5. A non-streaming and a streaming chat completion both return valid responses.
+6. Streaming handles fragmented network chunks and terminates with `[DONE]`.
+7. Cancellation, stop, removal and restart work.
+8. The published endpoint is reachable through host loopback and not through a LAN interface.
+9. The same contract passes on every host/runtime combination Qwark claims to support, including Docker Desktop on Windows if Windows inference is advertised.
+
+Until a maintained image has passed these checks and its immutable digest is published, Qwark must describe managed inference as unavailable or experimental. Never substitute an unreviewed third-party image or a mutable tag.
