@@ -394,10 +394,10 @@ impl DockerRuntime {
         let inspect = self
             .run(&["network".into(), "inspect".into(), name.clone()])
             .await;
-        if let Err(create_error) = create_result {
-            if inspect.is_err() {
-                return Err(create_error);
-            }
+        if let Err(create_error) = create_result
+            && inspect.is_err()
+        {
+            return Err(create_error);
         }
         let inspect = inspect?;
         crate::inference_network::validate_network_inspect_json(
@@ -1311,18 +1311,17 @@ impl DockerRuntime {
         // Deliberately omit --force and --volumes: removal must not silently
         // terminate a running workload or delete data stored in anonymous volumes.
         self.run(&["rm".into(), id.into()]).await?;
-        if let Some((approval_id, network_name)) = inference_network {
-            if let Err(error) = self
+        if let Some((approval_id, network_name)) = inference_network
+            && let Err(error) = self
                 .remove_inference_network(component_id, &approval_id)
                 .await
-            {
-                tracing::warn!(
-                    component = %component_id,
-                    network = %network_name,
-                    error = %error,
-                    "Inference container was removed but its dedicated network cleanup failed"
-                );
-            }
+        {
+            tracing::warn!(
+                component = %component_id,
+                network = %network_name,
+                error = %error,
+                "Inference container was removed but its dedicated network cleanup failed"
+            );
         }
         Ok(())
     }
