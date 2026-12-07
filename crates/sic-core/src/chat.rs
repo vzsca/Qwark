@@ -122,7 +122,7 @@ impl ChatService {
         model_id: &str,
         content: &str,
         events: Option<mpsc::Sender<ChatStreamEvent>>,
-        cancellation: Option<watch::Receiver<bool>>,
+        mut cancellation: Option<watch::Receiver<bool>>,
     ) -> Result<Message, ChatError> {
         let storage = self.storage.clone();
         let conversation_id_owned = conversation_id.to_owned();
