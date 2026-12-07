@@ -164,7 +164,7 @@ impl ApprovalQueue {
             actor,
             Some(id.to_owned()),
             "Operator approved a pending sensitive action",
-        )?)?;
+        )?.with_payload(&record.payload)?)?;
         record.approved_by = Some(actor.to_owned());
         Ok(true)
     }
@@ -193,7 +193,7 @@ impl ApprovalQueue {
             actor,
             Some(id.to_owned()),
             "Operator denied a pending sensitive action",
-        )?)?;
+        )?.with_payload(&record.payload)?)?;
         pending.remove(id);
         Ok(true)
     }
