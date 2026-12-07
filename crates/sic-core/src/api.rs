@@ -339,7 +339,12 @@ mod tests {
             root.clone(),
         );
         state.start_registry_monitor();
-        tokio::time::sleep(Duration::from_millis(2_200)).await;
+        for _ in 0..30 {
+            if !state.components().await.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
 
         assert_eq!(state.components().await.len(), 1);
         assert_eq!(state.components().await[0].id, "sample-skill");
