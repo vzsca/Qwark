@@ -33,31 +33,34 @@ jobs:
           toolchain: stable
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - name: Generate dependency lockfile
-        run: cargo generate-lockfile
+      - name: Generate dependency lockfile when missing
+        run: |
+          if [ ! -f Cargo.lock ]; then
+            cargo generate-lockfile
+          fi
       - name: Format Rust sources
         run: cargo fmt --all
       - name: Commit formatting changes
         if: github.event_name == 'push' && runner.os == 'Linux'
         run: |
-          if git diff --quiet; then
+          if git diff --quiet && [ -z "$(git ls-files --others --exclude-standard)" ]; then
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- '*.rs'
+          git add -- '*.rs' Cargo.lock
           git commit -m "style: format Rust sources"
           git push
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Check workspace
-        run: cargo check --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets
       - name: Run tests
-        run: cargo test --workspace --all-targets
+        run: cargo test --locked --workspace --all-targets
       - name: Build documentation
-        run: cargo doc --workspace --no-deps
+        run: cargo doc --locked --workspace --no-deps
       - name: Audit dependencies
         if: runner.os == 'Linux'
         run: |
@@ -66,7 +69,7 @@ jobs:
       - name: Smoke-test CLI
         if: runner.os == 'Linux'
         run: |
-          cargo run -p sic-core -- --help
+          cargo run --locked -p sic-core -- --help
           cargo run -p sic-core -- --version
           SIC_COMPONENTS_DIR=relative-path cargo run -p sic-core -- components --help
           SIC_COMPONENTS_DIR=relative-path cargo run -p sic-core -- components install --help
