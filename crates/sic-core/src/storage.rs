@@ -204,6 +204,73 @@ impl AppStorage {
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
+    pub fn get_conversation_metadata(
+        &self,
+        id: &str,
+    ) -> Result<Option<Conversation>, StorageError> {
+        let connection = self.lock()?;
+        Ok(get_conversation(&connection, id)?)
+    }
+
+    pub fn get_recent_messages(
+        &self,
+        conversation_id: &str,
+        max_messages: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<Message>, StorageError> {
+        if max_messages == 0 || max_bytes == 0 {
+            return Ok(Vec::new());
+        }
+        let limit = i64::try_from(max_messages).unwrap_or(i64::MAX);
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, conversation_id, sequence, role, content, created_at
+             FROM messages
+             WHERE conversation_id = ?1
+             ORDER BY sequence DESC
+             LIMIT ?2",
+        )?;
+        let mut rows = statement.query(params![conversation_id, limit])?;
+        let mut messages = Vec::with_capacity(max_messages.min(64));
+        let mut bytes = 0usize;
+        while let Some(row) = rows.next()? {
+            let message = map_message(row)?;
+            let next_bytes = bytes.saturating_add(message.content.len());
+            if next_bytes > max_bytes {
+                break;
+            }
+            bytes = next_bytes;
+            messages.push(message);
+        }
+        messages.reverse();
+        Ok(messages)
+    }
+
+    pub fn get_model(&self, id: &str) -> Result<Option<ModelRecord>, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, name, format, relative_path, size_bytes, sha256, license, created_at
+                 FROM models WHERE id = ?1",
+                [id],
+                |row| {
+                    let size: i64 = row.get(4)?;
+                    Ok(ModelRecord {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        format: row.get(2)?,
+                        relative_path: row.get(3)?,
+                        size_bytes: u64::try_from(size).unwrap_or_default(),
+                        sha256: row.get(5)?,
+                        license: row.get(6)?,
+                        created_at: row.get(7)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     pub fn get_conversation(
         &self,
         id: &str,
