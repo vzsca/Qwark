@@ -2260,6 +2260,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn health_routes_are_available_without_an_operator_session() {
+        use tower::ServiceExt;
+
+        let app = router(Registry::default());
+        for path in ["/health", "/healthz"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .header(header::HOST, "127.0.0.1:4317")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "path: {path}");
+            let body = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            assert!(String::from_utf8_lossy(&body).contains("\"status\":\"ok\""));
+        }
+    }
+
+    #[tokio::test]
     async fn health_endpoint_returns_service_status() {
         let response = health().await.0;
         assert_eq!(response["status"], "ok");
