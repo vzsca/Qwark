@@ -159,6 +159,7 @@ impl PermissionStore {
     }
 
     /// Grants one permission only if the component explicitly requested it.
+    #[allow(dead_code)]
     pub(crate) fn approve(
         &self,
         component_id: &str,
@@ -194,6 +195,7 @@ impl PermissionStore {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub(crate) fn revoke(
         &self,
         component_id: &str,
