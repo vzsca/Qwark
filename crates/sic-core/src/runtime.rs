@@ -741,6 +741,116 @@ impl DockerRuntime {
         Ok(args)
     }
 
+    /// Validate Docker's effective configuration after creation. This is
+    /// deliberately separate from argument generation so a future lifecycle
+    /// path can fail closed if the daemon normalizes or ignores a setting.
+    fn validate_inference_inspect(
+        output: &str,
+        profile: &crate::workload::WorkloadProfile,
+        model_directory: &Path,
+        component_id: &str,
+        approval_id: &str,
+    ) -> Result<(), RuntimeError> {
+        profile.validate().map_err(|error| {
+            RuntimeError::InvalidContainerSpec(format!("invalid workload profile: {error}"))
+        })?;
+        let documents: Vec<serde_json::Value> = serde_json::from_str(output).map_err(|error| {
+            RuntimeError::Operation(format!("Docker inspect returned invalid JSON: {error}"))
+        })?;
+        if documents.len() != 1 {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "Docker inspect must return exactly one container".into(),
+            ));
+        }
+        let container = &documents[0];
+        let host = container.get("HostConfig").ok_or_else(|| {
+            RuntimeError::InvalidContainerSpec("Docker inspect omitted HostConfig".into())
+        })?;
+        let config = container.get("Config").ok_or_else(|| {
+            RuntimeError::InvalidContainerSpec("Docker inspect omitted Config".into())
+        })?;
+        let labels = config.get("Labels");
+        let label_matches = |key: &str, expected: &str| {
+            labels
+                .and_then(|value| value.get(key))
+                .and_then(serde_json::Value::as_str)
+                == Some(expected)
+        };
+        let number_matches = |key: &str, expected: u64| {
+            host.get(key).and_then(serde_json::Value::as_u64) == Some(expected)
+        };
+        let array_contains = |key: &str, expected: &str| {
+            host.get(key)
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|values| {
+                    values.iter().any(|value| value.as_str() == Some(expected))
+                })
+        };
+        let mount_source = std::fs::canonicalize(model_directory).map_err(|error| {
+            RuntimeError::InvalidContainerSpec(format!(
+                "unable to revalidate model mount source: {error}"
+            ))
+        })?;
+        let mount_source = mount_source.to_str().ok_or_else(|| {
+            RuntimeError::InvalidContainerSpec("model mount source is not valid UTF-8".into())
+        })?;
+        let mount_matches = container
+            .get("Mounts")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|mounts| {
+                mounts.iter().any(|mount| {
+                    mount.get("Type").and_then(serde_json::Value::as_str) == Some("bind")
+                        && mount.get("Source").and_then(serde_json::Value::as_str)
+                            == Some(mount_source)
+                        && mount.get("Destination").and_then(serde_json::Value::as_str)
+                            == Some("/models")
+                        && mount.get("RW").and_then(serde_json::Value::as_bool) == Some(false)
+                })
+            });
+        let expected_nano_cpus = u64::from(profile.cpu_millis) * 1_000_000;
+        let expected_memory_swap = profile.memory_bytes;
+        let ports_empty = host
+            .get("PortBindings")
+            .is_none_or(serde_json::Value::is_null)
+            || host
+                .get("PortBindings")
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(serde_json::Map::is_empty);
+
+        let valid = profile.kind == crate::workload::WorkloadKind::Inference
+            && label_matches("sic.managed", "true")
+            && label_matches("sic.component", component_id)
+            && label_matches("sic.approval", approval_id)
+            && label_matches("sic.workload", "inference")
+            && host.get("NetworkMode").and_then(serde_json::Value::as_str) == Some("none")
+            && host
+                .get("ReadonlyRootfs")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            && host.get("Privileged").and_then(serde_json::Value::as_bool) == Some(false)
+            && host
+                .get("CapAdd")
+                .is_none_or(serde_json::Value::is_null)
+            && array_contains("CapDrop", "ALL")
+            && array_contains("SecurityOpt", "no-new-privileges:true")
+            && number_matches("PidsLimit", u64::from(profile.pids_limit))
+            && number_matches("Memory", profile.memory_bytes)
+            && number_matches("MemorySwap", expected_memory_swap)
+            && number_matches("NanoCpus", expected_nano_cpus)
+            && config.get("User").and_then(serde_json::Value::as_str)
+                == Some("65532:65532")
+            && ports_empty
+            && mount_matches;
+
+        if valid {
+            Ok(())
+        } else {
+            Err(RuntimeError::InvalidContainerSpec(
+                "created inference container does not match the approved security profile".into(),
+            ))
+        }
+    }
+
     fn validate_container_name(name: &str) -> Result<(), RuntimeError> {
         let valid = !name.is_empty()
             && name.len() <= 63
@@ -1165,6 +1275,44 @@ mod tests {
                 .any(|argument| argument.starts_with("--publish"))
         );
 
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn verifies_effective_inference_container_security_configuration() {
+        let directory = std::env::temp_dir().join(format!(
+            "sic-inference-inspect-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let canonical = std::fs::canonicalize(&directory).unwrap();
+        let source = canonical.to_str().unwrap();
+        let profile = inference_profile();
+        let inspect = format!(
+            r#"[{{"Config":{{"User":"65532:65532","Labels":{{"sic.managed":"true","sic.component":"test-component","sic.approval":"ap-0123456789abcdef0123456789abcdef","sic.workload":"inference"}}}},"HostConfig":{{"NetworkMode":"none","ReadonlyRootfs":true,"Privileged":false,"CapDrop":["ALL"],"SecurityOpt":["no-new-privileges:true"],"PidsLimit":128,"Memory":2147483648,"MemorySwap":2147483648,"NanoCpus":2000000000,"PortBindings":{{}}}},"Mounts":[{{"Type":"bind","Source":"{source}","Destination":"/models","RW":false}}]}}]"#
+        );
+        assert!(
+            DockerRuntime::validate_inference_inspect(
+                &inspect,
+                &profile,
+                &canonical,
+                "test-component",
+                "ap-0123456789abcdef0123456789abcdef",
+            )
+            .is_ok()
+        );
+
+        let weakened = inspect.replace(r#""ReadonlyRootfs":true"#, r#""ReadonlyRootfs":false"#);
+        assert!(
+            DockerRuntime::validate_inference_inspect(
+                &weakened,
+                &profile,
+                &canonical,
+                "test-component",
+                "ap-0123456789abcdef0123456789abcdef",
+            )
+            .is_err()
+        );
         std::fs::remove_dir_all(directory).unwrap();
     }
 
