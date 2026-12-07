@@ -1,12 +1,14 @@
 use std::{
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use fs2::FileExt;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::manifest::valid_id;
 
@@ -30,6 +32,8 @@ pub enum AuditError {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AuditEvent {
+    #[serde(default)]
+    pub sequence: u64,
     pub timestamp_unix_ms: u128,
     pub event_type: String,
     pub component_id: Option<String>,
@@ -39,6 +43,10 @@ pub struct AuditEvent {
     pub correlation_id: Option<String>,
     /// A short, non-sensitive description. Never put secrets or raw tool arguments here.
     pub summary: String,
+    #[serde(default)]
+    pub previous_hash: String,
+    #[serde(default)]
+    pub hash: String,
 }
 
 impl AuditEvent {
@@ -52,6 +60,7 @@ impl AuditEvent {
         summary: impl Into<String>,
     ) -> Result<Self, AuditError> {
         let event = Self {
+            sequence: 0,
             timestamp_unix_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
@@ -63,6 +72,8 @@ impl AuditEvent {
             actor: actor.into(),
             correlation_id,
             summary: summary.into(),
+            previous_hash: String::new(),
+            hash: String::new(),
         };
         event.validate()?;
         Ok(event)
@@ -78,14 +89,13 @@ impl AuditEvent {
             || self.actor.is_empty()
             || self.actor.len() > 128
             || self.summary.len() > 2_000
-            || self
-                .correlation_id
-                .as_ref()
-                .is_some_and(|value| value.len() > 128)
+            || self.correlation_id.as_ref().is_some_and(|value| value.len() > 128)
             || self.component_id.as_ref().is_some_and(|id| !valid_id(id))
+            || (!self.previous_hash.is_empty() && !is_hash(&self.previous_hash))
+            || (!self.hash.is_empty() && !is_hash(&self.hash))
         {
             return Err(AuditError::InvalidEvent(
-                "field is empty, too long, or contains an invalid component ID".into(),
+                "field is empty, too long, or contains an invalid component ID or hash".into(),
             ));
         }
         Ok(())
@@ -100,32 +110,11 @@ pub struct AuditLog {
 
 impl AuditLog {
     /// Opens an append-only JSONL audit log. The parent directory must already exist.
-    /// The file is capped at 64 MiB; this implementation intentionally does not rotate
-    /// or truncate logs because doing so would silently discard audit history.
+    /// The file is capped at 64 MiB. Archiving remains an explicit operator action.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, AuditError> {
         let path = path.into();
         match fs::symlink_metadata(&path) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink() || !metadata.is_file() {
-                    return Err(AuditError::InvalidLog(
-                        "log path must be a regular file, not a symlink".into(),
-                    ));
-                }
-                if metadata.len() > MAX_LOG_BYTES {
-                    return Err(AuditError::InvalidLog(
-                        "log exceeds the 64 MiB limit".into(),
-                    ));
-                }
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if metadata.permissions().mode() & 0o077 != 0 {
-                        return Err(AuditError::InvalidLog(
-                            "log permissions are too broad; expected owner-only access".into(),
-                        ));
-                    }
-                }
-            }
+            Ok(metadata) => Self::validate_metadata(&metadata)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let parent = path.parent().unwrap_or_else(|| Path::new("."));
                 let mut options = OpenOptions::new();
@@ -133,7 +122,7 @@ impl AuditLog {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::OpenOptionsExt;
-                    options.mode(0o600);
+                    options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
                 }
                 options.open(&path)?;
                 if let Ok(directory) = File::open(parent) {
@@ -142,46 +131,161 @@ impl AuditLog {
             }
             Err(error) => return Err(error.into()),
         }
-        Ok(Self {
-            path,
-            lock: Arc::new(Mutex::new(())),
-        })
+        Ok(Self { path, lock: Arc::new(Mutex::new(())) })
+    }
+
+    fn validate_metadata(metadata: &fs::Metadata) -> Result<(), AuditError> {
+        if !metadata.is_file() {
+            return Err(AuditError::InvalidLog("log path must be a regular file, not a symlink".into()));
+        }
+        if metadata.len() > MAX_LOG_BYTES {
+            return Err(AuditError::InvalidLog("log exceeds the 64 MiB limit".into()));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o077 != 0 {
+                return Err(AuditError::InvalidLog("log permissions are too broad; expected owner-only access".into()));
+            }
+        }
+        Ok(())
+    }
+
+    fn acquire_file_lock(&self) -> Result<File, AuditError> {
+        let lock_path = self.path.with_extension("lock");
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = options.open(lock_path)?;
+        let metadata = file.metadata()?;
+        Self::validate_metadata(&metadata).or_else(|error| {
+            // A newly created lock file is expected to be empty and regular.
+            if metadata.is_file() && metadata.len() == 0 { Ok(()) } else { Err(error) }
+        })?;
+        FileExt::lock_exclusive(&file)?;
+        Ok(file)
+    }
+
+    fn open_log_read(&self) -> Result<File, AuditError> {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        Ok(options.open(&self.path)?)
     }
 
     pub fn append(&self, event: &AuditEvent) -> Result<(), AuditError> {
         event.validate()?;
         let _guard = self.lock.lock().map_err(|_| AuditError::LockPoisoned)?;
-        let mut bytes = serde_json::to_vec(event)?;
-        if bytes.len() > MAX_EVENT_BYTES {
-            return Err(AuditError::InvalidEvent(
-                "serialized event exceeds 16 KiB".into(),
-            ));
-        }
-        bytes.push(b'\n');
+        let _file_lock = self.acquire_file_lock()?;
 
         let metadata = fs::symlink_metadata(&self.path)?;
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
-            return Err(AuditError::InvalidLog(
-                "log path changed to a non-regular file".into(),
-            ));
+        Self::validate_metadata(&metadata)?;
+        let mut previous_sequence = 0_u64;
+        let mut previous_hash = String::new();
+        if metadata.len() > 0 {
+            let mut reader = self.open_log_read()?;
+            let mut contents = String::with_capacity(metadata.len() as usize);
+            reader.read_to_string(&mut contents)?;
+            let last_line = contents.lines().last().ok_or_else(|| AuditError::InvalidLog("log contains no complete JSONL record".into()))?;
+            let previous: AuditEvent = serde_json::from_str(last_line)
+                .map_err(|error| AuditError::InvalidLog(format!("last audit record is invalid: {error}")))?;
+            previous_sequence = previous.sequence;
+            previous_hash = previous.hash;
         }
+
+        let mut chained = event.clone();
+        chained.sequence = previous_sequence.checked_add(1)
+            .ok_or_else(|| AuditError::InvalidLog("audit sequence overflow".into()))?;
+        chained.previous_hash = previous_hash;
+        chained.hash.clear();
+        let canonical = serde_json::to_vec(&chained)?;
+        chained.hash = hash_hex(&canonical);
+        let mut bytes = serde_json::to_vec(&chained)?;
+        if bytes.len() + 1 > MAX_EVENT_BYTES {
+            return Err(AuditError::InvalidEvent("serialized event exceeds 16 KiB".into()));
+        }
+        bytes.push(b'\\n');
         if metadata.len().saturating_add(bytes.len() as u64) > MAX_LOG_BYTES {
-            return Err(AuditError::InvalidLog(
-                "log reached its 64 MiB limit; archive it explicitly before continuing".into(),
-            ));
+            return Err(AuditError::InvalidLog("log reached its 64 MiB limit; archive it explicitly before continuing".into()));
         }
 
         let mut options = OpenOptions::new();
         options.append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
         let mut file = options.open(&self.path)?;
-        file.write_all(&bytes)?;
+        let original_len = file.metadata()?.len();
+        if let Err(error) = file.write_all(&bytes) {
+            let _ = file.set_len(original_len);
+            let _ = file.sync_all();
+            return Err(error.into());
+        }
         file.sync_data()?;
+        Ok(())
+    }
+
+    /// Verifies the hash chain. Legacy records without sequence/hash fields are
+    /// accepted as an unverified prefix; every subsequent chained record is checked.
+    pub fn verify_chain(&self) -> Result<(), AuditError> {
+        let _guard = self.lock.lock().map_err(|_| AuditError::LockPoisoned)?;
+        let _file_lock = self.acquire_file_lock()?;
+        let metadata = fs::symlink_metadata(&self.path)?;
+        Self::validate_metadata(&metadata)?;
+        let mut file = self.open_log_read()?;
+        let mut contents = String::with_capacity(metadata.len() as usize);
+        file.read_to_string(&mut contents)?;
+        let mut expected_sequence = 1_u64;
+        let mut expected_previous = String::new();
+        let mut chain_started = false;
+        for (index, line) in contents.lines().enumerate() {
+            let mut record: AuditEvent = serde_json::from_str(line)
+                .map_err(|error| AuditError::InvalidLog(format!("invalid record at line {}: {error}", index + 1)))?;
+            if record.sequence == 0 && record.hash.is_empty() {
+                if chain_started {
+                    return Err(AuditError::InvalidLog(format!("unchained record after hash chain start at line {}", index + 1)));
+                }
+                continue;
+            }
+            chain_started = true;
+            if record.sequence != expected_sequence || record.previous_hash != expected_previous || !is_hash(&record.hash) {
+                return Err(AuditError::InvalidLog(format!("hash-chain sequence mismatch at line {}", index + 1)));
+            }
+            let claimed_hash = record.hash.clone();
+            record.hash.clear();
+            let canonical = serde_json::to_vec(&record)?;
+            if hash_hex(&canonical) != claimed_hash {
+                return Err(AuditError::InvalidLog(format!("hash-chain integrity failure at line {}", index + 1)));
+            }
+            record.hash = claimed_hash.clone();
+            expected_previous = claimed_hash;
+            expected_sequence = expected_sequence.checked_add(1)
+                .ok_or_else(|| AuditError::InvalidLog("audit sequence overflow".into()))?;
+        }
         Ok(())
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+fn hash_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn is_hash(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 #[cfg(test)]
@@ -218,12 +322,27 @@ mod tests {
         let log = AuditLog::open(&path).unwrap();
         log.append(&event()).unwrap();
         log.append(&event()).unwrap();
+        log.verify_chain().unwrap();
         let contents = fs::read_to_string(&path).unwrap();
         assert_eq!(contents.lines().count(), 2);
-        for line in contents.lines() {
+        for (index, line) in contents.lines().enumerate() {
             let parsed: AuditEvent = serde_json::from_str(line).unwrap();
             assert_eq!(parsed.component_id.as_deref(), Some("demo-tool"));
+            assert_eq!(parsed.sequence, index as u64 + 1);
+            assert!(is_hash(&parsed.hash));
         }
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn detects_modified_audit_records() {
+        let path = test_path();
+        let log = AuditLog::open(&path).unwrap();
+        log.append(&event()).unwrap();
+        let mut contents = fs::read_to_string(&path).unwrap();
+        contents = contents.replace("Approved a bounded file operation", "Altered audit entry");
+        fs::write(&path, contents).unwrap();
+        assert!(matches!(log.verify_chain(), Err(AuditError::InvalidLog(_))));
         let _ = fs::remove_file(path);
     }
 
@@ -235,10 +354,7 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&target, &path).unwrap();
-            assert!(matches!(
-                AuditLog::open(&path),
-                Err(AuditError::InvalidLog(_))
-            ));
+            assert!(matches!(AuditLog::open(&path), Err(AuditError::InvalidLog(_))));
             let _ = fs::remove_file(path);
             let _ = fs::remove_file(target);
         }
@@ -250,17 +366,8 @@ mod tests {
 
     #[test]
     fn rejects_invalid_component_ids() {
-        assert!(
-            AuditEvent::new(
-                "permission",
-                Some("../bad".into()),
-                "network",
-                "denied",
-                "local_user",
-                None,
-                "Rejected",
-            )
-            .is_err()
-        );
+        assert!(AuditEvent::new(
+            "permission", Some("../bad".into()), "network", "denied", "local_user", None, "Rejected"
+        ).is_err());
     }
 }
