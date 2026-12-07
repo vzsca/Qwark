@@ -253,10 +253,14 @@ impl DockerRuntime {
         if spec.resources.cpu_millis == 0
             || spec.resources.memory_bytes == 0
             || spec.resources.pids == 0
-            || spec.resources.gpu_memory_bytes > 0
         {
             return Err(RuntimeError::InvalidContainerSpec(
-                "CPU, memory and PID limits must be non-zero; this Docker adapter does not support GPU memory limits".into(),
+                "CPU, memory and PID limits must be non-zero".into(),
+            ));
+        }
+        if spec.resources.gpu_memory_bytes > 0 {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "this Docker adapter does not support GPU memory limits".into(),
             ));
         }
         let cpu_limit = format!("{:.3}", spec.resources.cpu_millis as f64 / 1_000.0);
@@ -526,6 +530,31 @@ mod tests {
                 .iter()
                 .any(|argument| argument.starts_with("--publish"))
         );
+    }
+
+    #[test]
+    fn applies_requested_cpu_memory_and_pid_limits() {
+        let mut value = spec();
+        value.resources.cpu_millis = 2_500;
+        value.resources.memory_bytes = 1024 * 1024 * 1024;
+        value.resources.pids = 64;
+        let args = DockerRuntime::build_create_args(&value).unwrap();
+        for required in [
+            "--pids-limit=64",
+            "--memory=1073741824",
+            "--memory-swap=1073741824",
+            "--cpus=2.500",
+        ] {
+            assert!(args.iter().any(|argument| argument == required));
+        }
+    }
+
+    #[test]
+    fn rejects_gpu_memory_limits_until_the_runtime_can_enforce_them() {
+        let mut value = spec();
+        value.resources.gpu_memory_bytes = 1024;
+        let error = DockerRuntime::build_create_args(&value).unwrap_err();
+        assert!(error.to_string().contains("does not support GPU memory limits"));
     }
 
     #[test]
