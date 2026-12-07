@@ -282,7 +282,7 @@ fn runtime_config_path() -> Result<PathBuf, Box<dyn Error>> {
 }
 
 fn run_backup(command: BackupCommand) -> Result<(), Box<dyn Error>> {
-    if matches!(command, BackupCommand::Help) {
+    if let BackupCommand::Help = &command {
         println!(
             "Usage:\n  qwark backup list\n  qwark backup create\n  qwark backup verify <backup-id>\n  qwark backup restore <backup-id>\n\nRestore requires Qwark to be fully stopped first. Backups contain the SQLite database, models and logs."
         );
