@@ -200,9 +200,10 @@ impl RuntimeController {
 
         match self.runtime.create_container(spec, &permissions).await {
             Ok(container_id) => {
-                let tracking = self.container_leases.lock().map_err(|_| {
-                    ControllerError::ResourceLeaseLockPoisoned
-                });
+                let tracking = self
+                    .container_leases
+                    .lock()
+                    .map_err(|_| ControllerError::ResourceLeaseLockPoisoned);
                 match tracking {
                     Ok(mut leases) => {
                         leases.insert(container_id.clone(), lease.id.clone());
