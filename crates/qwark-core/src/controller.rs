@@ -828,6 +828,7 @@ mod tests {
             .expect("test approval should have a confirmation code");
         controller
             .approve(approval_id, "local_operator", &code)
+            .expect("test approval should succeed")
     }
 
     fn manifest() -> ComponentManifest {
@@ -1140,7 +1141,7 @@ mod tests {
                 60_000,
             )
             .unwrap();
-        assert!(approve_for_test(&controller, &request.id).unwrap());
+        assert!(approve_for_test(&controller, &request.id));
         let container_id = controller
             .execute_inference_create(
                 &request.id,
@@ -1221,7 +1222,7 @@ mod tests {
         let remove = controller
             .request_remove("controller-test", &container_id, 60_000)
             .unwrap();
-        assert!(approve_for_test(&controller, &remove.id).unwrap());
+        assert!(approve_for_test(&controller, &remove.id));
         controller
             .execute_remove(&remove.id, "controller-test", &container_id)
             .await
@@ -1257,7 +1258,7 @@ mod tests {
                 60_000,
             )
             .unwrap();
-        assert!(approve_for_test(&controller, &request.id).unwrap());
+        assert!(approve_for_test(&controller, &request.id));
         controller
             .execute_start(
                 &request.id,
@@ -1303,7 +1304,7 @@ mod tests {
                 60_000,
             )
             .unwrap();
-        assert!(approve_for_test(&controller, &request.id).unwrap());
+        assert!(approve_for_test(&controller, &request.id));
         permissions
             .revoke("controller-test", &Permission::ContainerManagement)
             .unwrap();
