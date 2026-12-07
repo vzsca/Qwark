@@ -702,8 +702,7 @@ impl DockerRuntime {
         })?;
         if source.contains(',') || source.contains('\n') || source.contains('\r') {
             return Err(RuntimeError::InvalidContainerSpec(
-                "model mount source contains characters unsupported by Docker mount syntax"
-                    .into(),
+                "model mount source contains characters unsupported by Docker mount syntax".into(),
             ));
         }
 
@@ -733,9 +732,7 @@ impl DockerRuntime {
             "--log-opt=max-size=10m".into(),
             "--log-opt=max-file=3".into(),
             "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m".into(),
-            format!(
-                "--mount=type=bind,source={source},target=/models,readonly"
-            ),
+            format!("--mount=type=bind,source={source},target=/models,readonly"),
             "--".into(),
             profile.image.clone(),
         ];
@@ -1162,7 +1159,11 @@ mod tests {
         assert!(mount.contains("target=/models,readonly"));
         assert!(mount.contains(canonical.to_str().unwrap()));
         assert_eq!(args.last().unwrap(), &inference_profile().image);
-        assert!(!args.iter().any(|argument| argument.starts_with("--publish")));
+        assert!(
+            !args
+                .iter()
+                .any(|argument| argument.starts_with("--publish"))
+        );
 
         std::fs::remove_dir_all(directory).unwrap();
     }
