@@ -570,7 +570,7 @@ mod tests {
         auth.register("owner", "Owner", "correct-horse-battery-staple")
             .unwrap();
         assert!(matches!(
-            auth.login("owner", "incorrect-password"),
+            auth.login("owner", "incorrect-password", None),
             Err(AuthError::InvalidCredentials)
         ));
         assert!(auth.login("owner", "correct-horse-battery-staple", None).is_ok());
@@ -591,7 +591,7 @@ mod tests {
         let attempts = (0..12)
             .map(|_| {
                 let auth = auth.clone();
-                std::thread::spawn(move || auth.login("owner", "wrong-password"))
+                std::thread::spawn(move || auth.login("owner", "wrong-password", None))
             })
             .collect::<Vec<_>>();
         let results = attempts
@@ -613,7 +613,7 @@ mod tests {
             12 - MAX_LOGIN_FAILURES
         );
         assert!(matches!(
-            auth.login("owner", "correct-horse-battery-staple"),
+            auth.login("owner", "correct-horse-battery-staple", None),
             Err(AuthError::RateLimited)
         ));
 
