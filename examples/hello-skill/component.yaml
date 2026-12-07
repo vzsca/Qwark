@@ -6,3 +6,4 @@ description: Example of an instruction-only skill manifest. It does not execute 
 kind: skill
 runtime: remote
 permissions: []
+dependencies: []
