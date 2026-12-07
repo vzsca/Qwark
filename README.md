@@ -120,7 +120,7 @@ A runtime abstraction should select an appropriate execution backend for each co
 | Runtime | Intended use |
 |---|---|
 | **Docker** | Preferred container runtime; an initial Rust adapter is available. |
-| **Podman** | Alternative container runtime where supported. |
+| **Podman** | Detected through a read-only health probe; workload lifecycle is not implemented yet. |
 | **Native process** | For components that require host access or have no suitable image; subject to stricter permissions. |
 | **Virtual machine** | For workloads requiring stronger system-level isolation or a different operating system. |
 | **Remote service** | For APIs and models hosted outside the machine. |
@@ -199,7 +199,7 @@ The repository contains an initial technical foundation. Technologies and integr
 | User interface | Not started |
 | Component registry and manifest | Initial `sic/v1` schema, local discovery and declared dependencies |
 | Component manager | Controlled local installation, listing, dependency ordering and protected uninstall |
-| Runtime abstraction | Runtime manager probes Docker and Podman; container lifecycle contract is implemented for Docker only |
+| Runtime abstraction | Docker and Podman discovery, explicit capability declarations and deterministic healthy-runtime selection; container lifecycle is implemented for Docker only |
 | Docker orchestration | Initial CLI adapter; hardening and integration tests remain |
 | Podman adapter | Read-only health discovery implemented; container lifecycle and controller integration are not implemented |
 | Native / VM adapters | To be evaluated and implemented incrementally |
@@ -258,7 +258,7 @@ cargo run -p sic-core -- --version
 - `GET /health`: service health.
 - `GET /v1/components`: discovered and validated component manifests.
 - `GET /v1/host/resources`: read-only host CPU topology, memory and disk snapshot.
-- `GET /v1/runtimes`: read-only Docker and Podman health status; unavailable runtimes are reported without failing the endpoint.
+- `GET /v1/runtimes`: read-only Docker and Podman health status plus explicit capability flags; unavailable runtimes are reported without failing the endpoint.
 
 The read-only API rejects non-loopback Host and Origin values, caps request bodies at 16 KiB, limits concurrency and applies a 10-second handler timeout. It remains unauthenticated because it exposes only read-only local data; do not add mutation routes without local authentication and CSRF/request-origin controls.
 
@@ -274,8 +274,8 @@ The core includes a configurable `ResourceManager` for atomic resource reservati
 
 ## Roadmap
 
-1. Define runtime configuration, capability declarations and deterministic selection rules.
-2. Add Podman container lifecycle support behind the same approval and ownership controls as Docker.
+1. Add explicit runtime configuration and executable-path discovery without relying on an inherited PATH.
+2. Add Podman container lifecycle support only after matching Docker ownership, approval and resource controls.
 3. Persist runtime state and reconcile managed workloads and resource leases after restart.
 4. Design authenticated operator sessions and a protected management API.
 5. Add model adapters and the conversation interface.
