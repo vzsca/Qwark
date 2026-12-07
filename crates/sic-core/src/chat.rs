@@ -214,10 +214,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, ChatError::ModelNotFound(_)));
-        let (_, history) = service
-            .get_conversation(&conversation.id)
-            .unwrap()
-            .unwrap();
+        let (_, history) = service.get_conversation(&conversation.id).unwrap().unwrap();
         assert!(history.is_empty());
 
         drop(service);
@@ -263,10 +260,7 @@ mod tests {
                 .await,
             Err(ChatError::Backend(_))
         ));
-        let (_, history) = service
-            .get_conversation(&conversation.id)
-            .unwrap()
-            .unwrap();
+        let (_, history) = service.get_conversation(&conversation.id).unwrap().unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].content, "keep this");
 
