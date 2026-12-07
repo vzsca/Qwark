@@ -237,6 +237,7 @@ async fn health() -> Json<serde_json::Value> {
 }
 
 async fn list_components(State(state): State<ApiState>) -> Json<Vec<ComponentManifest>> {
+    state.start_registry_monitor();
     Json(state.components().await)
 }
 
@@ -300,6 +301,49 @@ mod tests {
     async fn component_state_returns_an_empty_list_by_default() {
         let state = ApiState::new(Registry::default());
         assert!(state.components().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn registry_monitor_refreshes_components_after_installation() {
+        use crate::manifest::{ComponentKind, MANIFEST_API_VERSION};
+        use crate::runtime::RuntimeKind;
+        use std::{fs, time::Duration};
+
+        let root = std::env::temp_dir().join(format!(
+            "sic-api-registry-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let package = root.join("sample-skill");
+        fs::create_dir_all(&package).unwrap();
+        let manifest = ComponentManifest {
+            api_version: MANIFEST_API_VERSION.into(),
+            id: "sample-skill".into(),
+            name: "Sample skill".into(),
+            version: "0.1.0".into(),
+            description: String::new(),
+            kind: ComponentKind::Skill,
+            runtime: RuntimeKind::Remote,
+            permissions: Vec::new(),
+            dependencies: Vec::new(),
+        };
+        fs::write(
+            package.join("component.yaml"),
+            serde_yaml::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let state = ApiState::with_runtime_config_and_component_root(
+            Registry::default(),
+            RuntimeConfig::default(),
+            root.clone(),
+        );
+        state.start_registry_monitor();
+        tokio::time::sleep(Duration::from_millis(2_200)).await;
+
+        assert_eq!(state.components().await.len(), 1);
+        assert_eq!(state.components().await[0].id, "sample-skill");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
