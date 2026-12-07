@@ -1,6 +1,9 @@
 use std::{sync::Arc, time::Duration};
 
-use crate::runtime::{DockerRuntime, PodmanRuntime, RuntimeAdapter, RuntimeHealth, RuntimeInfo};
+use crate::runtime::{
+    DockerRuntime, PodmanRuntime, RuntimeAdapter, RuntimeCapabilities, RuntimeHealth, RuntimeInfo,
+    RuntimeKind, RuntimeRequirements,
+};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -15,6 +18,21 @@ impl RuntimeManager {
         Self { adapters }
     }
 
+    /// Selects the first healthy registered runtime satisfying the workload requirements.
+    /// Registration order is the deterministic tie-breaker; health never grants permission.
+    pub(crate) fn select(
+        &self,
+        statuses: &[RuntimeInfo],
+        requirements: RuntimeRequirements,
+    ) -> Option<RuntimeKind> {
+        self.adapters.iter().find_map(|adapter| {
+            let status = statuses.iter().find(|status| status.kind == adapter.kind())?;
+            (status.health == RuntimeHealth::Available
+                && adapter.capabilities().satisfies(requirements))
+                .then(|| adapter.kind())
+        })
+    }
+
     pub(crate) async fn health(&self) -> Vec<RuntimeInfo> {
         let mut results = Vec::with_capacity(self.adapters.len());
         for adapter in &self.adapters {
@@ -25,11 +43,13 @@ impl RuntimeManager {
                 Ok(Err(error)) => RuntimeInfo {
                     kind,
                     health: RuntimeHealth::Degraded,
+                    capabilities: adapter.capabilities(),
                     detail: Some(error.to_string()),
                 },
                 Err(_) => RuntimeInfo {
                     kind,
                     health: RuntimeHealth::Degraded,
+                    capabilities: adapter.capabilities(),
                     detail: Some("runtime health probe exceeded 3 seconds".into()),
                 },
             };
@@ -65,10 +85,24 @@ mod tests {
             self.kind.clone()
         }
 
+        fn capabilities(&self) -> RuntimeCapabilities {
+            if self.kind == RuntimeKind::Docker {
+                RuntimeCapabilities {
+                    container_lifecycle: true,
+                    resource_limits: true,
+                    isolated_network: true,
+                    read_only_rootfs: true,
+                }
+            } else {
+                RuntimeCapabilities::default()
+            }
+        }
+
         async fn health(&self) -> Result<RuntimeInfo, RuntimeError> {
             Ok(RuntimeInfo {
                 kind: self.kind.clone(),
                 health: self.health.clone(),
+                capabilities: self.capabilities(),
                 detail: Some("mock runtime".into()),
             })
         }
@@ -100,5 +134,59 @@ mod tests {
         assert_eq!(manager.adapters.len(), 2);
         assert_eq!(manager.adapters[0].kind(), RuntimeKind::Docker);
         assert_eq!(manager.adapters[1].kind(), RuntimeKind::Podman);
+    }
+
+    #[test]
+    fn selects_only_healthy_runtimes_with_required_capabilities() {
+        let manager = RuntimeManager::default();
+        let statuses = vec![
+            RuntimeInfo {
+                kind: RuntimeKind::Docker,
+                health: RuntimeHealth::Unavailable,
+                capabilities: manager.adapters[0].capabilities(),
+                detail: None,
+            },
+            RuntimeInfo {
+                kind: RuntimeKind::Podman,
+                health: RuntimeHealth::Available,
+                capabilities: manager.adapters[1].capabilities(),
+                detail: None,
+            },
+        ];
+        let requirements = RuntimeRequirements {
+            container_lifecycle: true,
+            ..RuntimeRequirements::default()
+        };
+        assert_eq!(manager.select(&statuses, requirements), None);
+
+        let mut available = statuses;
+        available[0].health = RuntimeHealth::Available;
+        assert_eq!(
+            manager.select(&available, requirements),
+            Some(RuntimeKind::Docker)
+        );
+    }
+
+    #[test]
+    fn selection_is_deterministic_and_skips_unhealthy_adapters() {
+        let manager = RuntimeManager::default();
+        let statuses = vec![
+            RuntimeInfo {
+                kind: RuntimeKind::Docker,
+                health: RuntimeHealth::Available,
+                capabilities: manager.adapters[0].capabilities(),
+                detail: None,
+            },
+            RuntimeInfo {
+                kind: RuntimeKind::Podman,
+                health: RuntimeHealth::Available,
+                capabilities: manager.adapters[1].capabilities(),
+                detail: None,
+            },
+        ];
+        assert_eq!(
+            manager.select(&statuses, RuntimeRequirements::default()),
+            Some(RuntimeKind::Docker)
+        );
     }
 }
