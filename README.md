@@ -193,15 +193,16 @@ The repository contains an initial technical foundation. Technologies and integr
 | Area | Status |
 |---|---|
 | Vision and overall architecture | Under design |
-| Rust core and local API | Loopback API with read-only registry, host telemetry and runtime health endpoints |
+| Rust core and local API | Loopback API with read-only registry, host telemetry and Docker/Podman runtime discovery |
 | Permission policy | Explicit grants are separate from manifest requests |
 | Docker adapter | Absolute executable path, clean environment, forced local default context, restrictive creation, owner labels and ownership checks on every lifecycle mutation |
 | User interface | Not started |
 | Component registry and manifest | Initial `sic/v1` schema, local discovery and declared dependencies |
 | Component manager | Controlled local installation, listing, dependency ordering and protected uninstall |
-| Runtime abstraction | Runtime-neutral container lifecycle contract implemented for Docker |
+| Runtime abstraction | Runtime manager probes Docker and Podman; container lifecycle contract is implemented for Docker only |
 | Docker orchestration | Initial CLI adapter; hardening and integration tests remain |
-| Podman / native / VM adapters | To be evaluated and implemented incrementally |
+| Podman adapter | Read-only health discovery implemented; container lifecycle and controller integration are not implemented |
+| Native / VM adapters | To be evaluated and implemented incrementally |
 | Model adapters | To be designed |
 | Tool and skill execution | To be specified |
 | Permissions and isolation | Transactional, cross-process-locked grants; uninstall cleanup; bounded random-ID approval queue; hash-chained audit records; internal-only runtime controller; no UI/API/AI-dispatch integration |
@@ -257,7 +258,7 @@ cargo run -p sic-core -- --version
 - `GET /health`: service health.
 - `GET /v1/components`: discovered and validated component manifests.
 - `GET /v1/host/resources`: read-only host CPU topology, memory and disk snapshot.
-- `GET /v1/runtimes`: read-only runtime health status, including Docker Engine availability and version when reachable.
+- `GET /v1/runtimes`: read-only Docker and Podman health status; unavailable runtimes are reported without failing the endpoint.
 
 The read-only API rejects non-loopback Host and Origin values, caps request bodies at 16 KiB, limits concurrency and applies a 10-second handler timeout. It remains unauthenticated because it exposes only read-only local data; do not add mutation routes without local authentication and CSRF/request-origin controls.
 
@@ -273,13 +274,13 @@ The core includes a configurable `ResourceManager` for atomic resource reservati
 
 ## Roadmap
 
-1. Stabilize internal interfaces and data models.
-2. Extend the component manager to verified package sources.
-3. Define runtime configuration and safe container defaults.
-4. Expose management operations through a protected API.
-5. Add an initial model adapter and conversation interface.
+1. Define runtime configuration, capability declarations and deterministic selection rules.
+2. Add Podman container lifecycle support behind the same approval and ownership controls as Docker.
+3. Persist runtime state and reconcile managed workloads and resource leases after restart.
+4. Design authenticated operator sessions and a protected management API.
+5. Add model adapters and the conversation interface.
 6. Implement controlled tool execution and skill resolution.
-7. Add resource management, logs and confirmation flows.
+7. Extend resource telemetry, scheduling, logs and confirmation flows.
 8. Extend runtime and integration support incrementally.
 9. Publish contributor examples, tests and documentation.
 
