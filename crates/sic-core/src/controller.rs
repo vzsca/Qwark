@@ -30,6 +30,8 @@ pub enum ControllerError {
     Resource(#[from] ResourceError),
     #[error("resource lease tracking lock is poisoned")]
     ResourceLeaseLockPoisoned,
+    #[error("inference endpoint tracking lock is poisoned")]
+    InferenceEndpointLockPoisoned,
     #[error("container has no active resource lease tracked by this core instance")]
     ResourceLeaseMissing,
     #[error("audit error: {0}")]
@@ -89,6 +91,7 @@ pub(crate) struct RuntimeController {
     audit: AuditLog,
     resources: Arc<ResourceManager>,
     container_leases: Mutex<BTreeMap<String, String>>,
+    inference_endpoints: Mutex<BTreeMap<String, String>>,
 }
 
 #[allow(dead_code)]
@@ -107,6 +110,7 @@ impl RuntimeController {
             audit,
             resources,
             container_leases: Mutex::new(BTreeMap::new()),
+            inference_endpoints: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -531,20 +535,40 @@ impl RuntimeController {
                     .start_container(container_id, &permissions, component_id)
                     .await
             }
-            LifecycleOperation::Stop => {
-                self.runtime
-                    .stop_container(container_id, &permissions, component_id)
-                    .await
-            }
-            LifecycleOperation::Remove => {
-                self.runtime
-                    .remove_container(container_id, &permissions, component_id)
-                    .await
-            }
+            LifecycleOperation::Stop => self
+                .runtime
+                .stop_container(container_id, &permissions, component_id)
+                .await
+                .map(|()| None),
+            LifecycleOperation::Remove => self
+                .runtime
+                .remove_container(container_id, &permissions, component_id)
+                .await
+                .map(|()| None),
         };
 
         match result {
-            Ok(()) => {
+            Ok(endpoint) => {
+                match self.inference_endpoints.lock() {
+                    Ok(mut endpoints) => match operation {
+                        LifecycleOperation::Start => {
+                            if let Some(endpoint) = endpoint {
+                                endpoints.insert(container_id.to_owned(), endpoint);
+                            } else {
+                                endpoints.remove(container_id);
+                            }
+                        }
+                        LifecycleOperation::Stop | LifecycleOperation::Remove => {
+                            endpoints.remove(container_id);
+                        }
+                    },
+                    Err(_) => {
+                        tracing::error!(
+                            container = %container_id,
+                            "Lifecycle operation succeeded but inference endpoint tracking lock is poisoned"
+                        );
+                    }
+                }
                 let mut warning = None;
                 if matches!(operation, LifecycleOperation::Remove) {
                     match self.container_leases.lock() {
@@ -585,6 +609,20 @@ impl RuntimeController {
                 Err(error.into())
             }
         }
+    }
+
+    /// Return the verified loopback endpoint for a started inference container.
+    /// Endpoints are held only in memory and are cleared on stop or removal.
+    pub(crate) fn inference_endpoint(
+        &self,
+        container_id: &str,
+    ) -> Result<Option<String>, ControllerError> {
+        Ok(self
+            .inference_endpoints
+            .lock()
+            .map_err(|_| ControllerError::InferenceEndpointLockPoisoned)?
+            .get(container_id)
+            .cloned())
     }
 
     fn has_container_lease(&self, container_id: &str) -> Result<bool, ControllerError> {
@@ -810,12 +848,12 @@ mod tests {
             _id: &str,
             permissions: &crate::permission::PermissionSet,
             _component_id: &str,
-        ) -> Result<(), RuntimeError> {
+        ) -> Result<Option<String>, RuntimeError> {
             if !permissions.allows(&Permission::ContainerManagement) {
                 return Err(RuntimeError::PermissionDenied("missing grant".into()));
             }
             self.calls.lock().unwrap().push("start".into());
-            Ok(())
+            Ok(None)
         }
 
         async fn stop_container(
