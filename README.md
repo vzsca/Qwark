@@ -194,6 +194,7 @@ The repository contains an initial technical foundation. Technologies and integr
 |---|---|
 | Vision and overall architecture | Under design |
 | Rust core and local API | Loopback API with a component catalogue refreshed every 2 seconds, host telemetry, cached Docker/Podman health snapshots and background monitoring |
+| Local application state | Per-user data directory, SQLite database with schema migration v1, model metadata catalogue, persistent conversations/messages and JSON settings |
 | Permission policy | Persistent grants are separate from manifest requests; the Core reconciles requests with the live catalogue and removes grants for removed or no-longer-declared permissions |
 | Docker adapter | Absolute executable path, minimal environment allowlist, inspected default context, rejection of remote endpoints, explicit local endpoint pinning, restrictive creation, owner labels and ownership checks on every lifecycle mutation |
 | User interface | Not started |
