@@ -235,7 +235,7 @@ impl AppStorage {
         if !exists {
             return Err(StorageError::InvalidInput("conversation does not exist"));
         }
-        let sequence: u64 = transaction.query_row(
+        let sequence: i64 = transaction.query_row(
             "SELECT COALESCE(MAX(sequence), 0) + 1
              FROM messages WHERE conversation_id = ?1",
             [conversation_id],
@@ -468,7 +468,7 @@ fn map_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
     Ok(Message {
         id: row.get(0)?,
         conversation_id: row.get(1)?,
-        sequence: row.get(2)?,
+        sequence: u64::try_from(row.get::<_, i64>(2)?).unwrap_or_default(),
         role: row.get(3)?,
         content: row.get(4)?,
         created_at: row.get(5)?,
@@ -500,6 +500,7 @@ mod tests {
         let storage = AppStorage::open(&paths).unwrap();
         assert!(storage.list_models().unwrap().is_empty());
         assert!(paths.database.is_file());
+        drop(storage);
         fs::remove_dir_all(paths.root).unwrap();
     }
 
@@ -566,6 +567,7 @@ mod tests {
             created_at: String::new(),
         };
         assert!(storage.upsert_model(&model).is_err());
+        drop(storage);
         fs::remove_dir_all(paths.root).unwrap();
     }
 
@@ -576,6 +578,7 @@ mod tests {
         let value = serde_json::json!({"theme": "dark", "temperature": 0.7});
         storage.set_setting("ui", &value).unwrap();
         assert_eq!(storage.get_setting("ui").unwrap(), Some(value));
+        drop(storage);
         fs::remove_dir_all(paths.root).unwrap();
     }
 }
