@@ -2,7 +2,6 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -25,8 +24,6 @@ pub enum AuditError {
     InvalidLog(String),
     #[error("audit event is invalid: {0}")]
     InvalidEvent(String),
-    #[error("audit log lock is poisoned")]
-    LockPoisoned,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -118,7 +115,6 @@ impl AuditEvent {
 #[derive(Clone)]
 pub struct AuditLog {
     path: PathBuf,
-    lock: Arc<Mutex<()>>,
 }
 
 impl AuditLog {
@@ -144,7 +140,7 @@ impl AuditLog {
             }
             Err(error) => return Err(error.into()),
         }
-        let log = Self { path, lock: Arc::new(Mutex::new(())) };
+        let log = Self { path };
         log.verify_chain()?;
         Ok(log)
     }
@@ -198,7 +194,6 @@ impl AuditLog {
 
     pub fn append(&self, event: &AuditEvent) -> Result<(), AuditError> {
         event.validate()?;
-        let _guard = self.lock.lock().map_err(|_| AuditError::LockPoisoned)?;
         let _file_lock = self.acquire_file_lock()?;
 
         let metadata = fs::symlink_metadata(&self.path)?;
