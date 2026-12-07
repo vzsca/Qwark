@@ -60,7 +60,7 @@ impl AppPaths {
             return Err(StorageError::DataDirectoryUnavailable);
         }
 
-        Self::under(base.join("local-ai-platform"))
+        Self::under(base.join("qwark"))
     }
 
     /// Build the application directory layout under an explicit root.
