@@ -53,7 +53,9 @@ jobs:
         run: |
           cargo run -p sic-core -- --help
           cargo run -p sic-core -- --version
-          cargo run -p sic-core -- components --help
+          SIC_COMPONENTS_DIR=relative-path cargo run -p sic-core -- components --help
+          SIC_COMPONENTS_DIR=relative-path cargo run -p sic-core -- components install --help
+          SIC_COMPONENTS_DIR=relative-path cargo run -p sic-core -- components list --help
           cargo run -p sic-core -- components list
           cargo run -p sic-core -- components install ./examples/hello-skill
           cargo run -p sic-core -- components order
