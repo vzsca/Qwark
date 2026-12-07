@@ -1,7 +1,7 @@
 pub mod api;
 pub mod approval;
-pub mod controller;
 pub mod audit;
+pub mod controller;
 pub mod manager;
 pub mod manifest;
 pub mod permission;
