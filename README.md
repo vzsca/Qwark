@@ -19,7 +19,7 @@ Le projet est pensé pour fonctionner localement, avec un accès Internet et Git
 
 ## Architecture envisagée
 
-\`\`\`text
+```text
                          Interface web locale
                                   |
                                   v
@@ -39,7 +39,7 @@ Le projet est pensé pour fonctionner localement, avec un accès Internet et Git
                                   |                       |
                                   +-----------------------+
                                       outils isolés
-\`\`\`
+```
 
 Ce schéma représente une cible d'architecture, pas un état déjà implémenté.
 
