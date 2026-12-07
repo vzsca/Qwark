@@ -151,6 +151,8 @@ impl ApiState {
                 let permissions = permissions.clone();
                 let refreshed = tokio::task::spawn_blocking(move || {
                     let mut next = Registry::default();
+                    next.register(crate::manifest::inference_component_manifest())
+                        .map_err(|error| error.to_string())?;
                     let issues = next
                         .load_directory(&root)
                         .map_err(|error| error.to_string())?;
