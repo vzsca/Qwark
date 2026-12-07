@@ -34,9 +34,14 @@ effective Docker configuration, labels, resource limits and complete mount
 set, and rejects deviations from the profile. A Docker adapter operation now creates the container in a stopped state,
 recovers uniquely by approval label after a CLI timeout, inspects the effective
 configuration, and removes a rejected container through the ownership-checked
-non-force removal path. This operation is not yet exposed through the
-runtime-controller approval flow or public API, so the application does not
-yet launch inference workloads. The temporary `network=none` setting
+non-force removal path. The typed runtime adapter now exposes this operation to the
+runtime controller. The controller has a dedicated approval request and
+execution path for Inference profiles, checks the exact approved profile,
+rechecks the persistent permission grant, reserves CPU/RAM/PID resources,
+and tracks the resulting container lease until removal. A controller test
+covers approval matching and lease release. This path is not yet exposed by
+the public API or UI, and it still requires a Core-owned model path resolver
+at its call site; the application does not yet launch inference workloads. The temporary `network=none` setting
 intentionally prevents service connectivity until a Core-owned private
 network lifecycle and a cross-platform Core-to-container communication design
 are implemented. There is no memory container,
