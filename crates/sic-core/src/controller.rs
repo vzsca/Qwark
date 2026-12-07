@@ -1103,7 +1103,7 @@ mod tests {
                     "controller-test",
                     &profile,
                     "different-model",
-                    &model_manager,
+                    model_manager.model_file_path(&model.id).unwrap(),
                 )
                 .await,
             Err(ControllerError::ApprovalMismatch)
