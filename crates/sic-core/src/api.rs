@@ -15,14 +15,15 @@ use crate::{
     host_monitor::{HostResourceProvider, HostResourceSnapshot, SystemHostResourceProvider},
     manifest::ComponentManifest,
     registry::Registry,
-    runtime::{DockerRuntime, RuntimeAdapter, RuntimeHealth, RuntimeInfo},
+    runtime::RuntimeInfo,
+    runtime_manager::RuntimeManager,
 };
 
 #[derive(Clone)]
 pub struct ApiState {
     registry: Arc<Registry>,
     host_resources: Arc<dyn HostResourceProvider>,
-    runtime: Arc<dyn RuntimeAdapter>,
+    runtime: Arc<RuntimeManager>,
 }
 
 impl ApiState {
@@ -30,7 +31,7 @@ impl ApiState {
         Self::with_providers(
             registry,
             SystemHostResourceProvider,
-            DockerRuntime::default(),
+            RuntimeManager::default(),
         )
     }
 
@@ -44,7 +45,7 @@ impl ApiState {
     fn with_providers(
         registry: Registry,
         host_resources: impl HostResourceProvider + 'static,
-        runtime: impl RuntimeAdapter + 'static,
+        runtime: RuntimeManager,
     ) -> Self {
         Self {
             registry: Arc::new(registry),
@@ -62,14 +63,7 @@ impl ApiState {
     }
 
     async fn runtimes(&self) -> Vec<RuntimeInfo> {
-        match self.runtime.health().await {
-            Ok(info) => vec![info],
-            Err(error) => vec![RuntimeInfo {
-                kind: self.runtime.kind(),
-                health: RuntimeHealth::Degraded,
-                detail: Some(error.to_string()),
-            }],
-        }
+        self.runtime.health().await
     }
 }
 
@@ -195,12 +189,17 @@ mod tests {
     async fn runtime_status_reports_the_configured_docker_adapter() {
         let state = ApiState::new(Registry::default());
         let runtimes = state.runtimes().await;
-        assert_eq!(runtimes.len(), 1);
+        assert_eq!(runtimes.len(), 2);
         assert_eq!(runtimes[0].kind, crate::runtime::RuntimeKind::Docker);
-        assert!(matches!(
-            runtimes[0].health,
-            RuntimeHealth::Available | RuntimeHealth::Unavailable
-        ));
+        assert_eq!(runtimes[1].kind, crate::runtime::RuntimeKind::Podman);
+        assert!(runtimes.iter().all(|runtime| {
+            matches!(
+                runtime.health,
+                crate::runtime::RuntimeHealth::Available
+                    | crate::runtime::RuntimeHealth::Unavailable
+                    | crate::runtime::RuntimeHealth::Degraded
+            )
+        }));
     }
 
     #[tokio::test]
