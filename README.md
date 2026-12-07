@@ -2,7 +2,7 @@
 
 > Plateforme locale et modulaire pour orchestrer des modèles d'IA, des tools, des skills et des environnements d'exécution.
 
-**Statut :** Core Rust initial publié, avec registre de composants, API locale en lecture seule, politique de permissions et premier adaptateur Docker. L'orchestration complète et l'interface restent en développement.
+**Statut :** Core Rust publié, avec registre de composants, API locale en lecture seule, politique de permissions, adaptateur Docker initial et gestionnaire d'installation locale des composants. L'orchestration complète et l'interface restent en développement.
 
 ## Vision
 
@@ -143,6 +143,7 @@ Le manifeste pourra notamment décrire :
 - ports et interfaces exposés ;
 - tools et skills fournis ;
 - permissions demandées et accès aux données ;
+- dépendances vers d'autres composants, déclarées par identifiant ;
 - contrôles de santé, conditions d'arrêt et paramètres configurables.
 
 Le manifeste est une déclaration, pas une preuve de confiance. Les permissions devront être vérifiées par le noyau et confirmées par l'utilisateur lorsque nécessaire. Les composants tiers devront être considérés comme non fiables par défaut.
@@ -197,7 +198,8 @@ Le dépôt contient désormais un premier socle technique. Les technologies et i
 | Politique de permissions | Grants explicites séparés des permissions demandées par les manifestes |
 | Adaptateur Docker | Détection, liste des conteneurs et start/stop protégés par permission (non exposés par HTTP) |
 | Interface utilisateur | À développer |
-| Registre et manifeste de plugins | Schéma initial `sic/v1` et découverte locale implémentés |
+| Registre et manifeste de plugins | Schéma `sic/v1`, découverte locale et dépendances déclarées |
+| Gestionnaire de composants | Installation locale contrôlée, liste, ordre des dépendances et désinstallation protégée |
 | Abstraction des runtimes | Contrat initial défini |
 | Orchestration Docker | Adaptateur CLI initial ; durcissement et tests d'intégration à venir |
 | Adaptateurs Podman / natif / VM | À étudier et développer progressivement |
@@ -207,16 +209,16 @@ Le dépôt contient désormais un premier socle technique. Les technologies et i
 | Gestion des ressources | À développer |
 | Tests, documentation et exemples | Tests unitaires initiaux, CI, documentation et exemple de skill ajoutés |
 
-Le premier socle peut être compilé avec Rust stable : `cargo check --workspace` puis `cargo test --workspace`. Depuis la racine du dépôt, `cargo run -p sic-core` démarre l'API sur `http://127.0.0.1:4317`. Les manifestes sont découverts dans les sous-dossiers de `./components` (fichier `component.yaml`). Le dossier d'exemple `examples/hello-skill` illustre le format, mais n'est pas chargé automatiquement.
+Le premier socle peut être compilé avec Rust stable : `cargo check --workspace` puis `cargo test --workspace`. Depuis la racine du dépôt, `cargo run -p sic-core` démarre l'API sur `http://127.0.0.1:4317`. Les manifestes sont découverts dans les sous-dossiers de `./components` (fichier `component.yaml`). Le dossier d'exemple `examples/hello-skill` illustre le format, mais n'est pas chargé automatiquement. Le `ComponentManager` peut installer un dossier de package local contenant `component.yaml` ; il vérifie ses dépendances et copie le package sans exécuter son code. Les packages sont limités à 2 048 fichiers et 256 MiB et les liens symboliques sont refusés.
 
 Endpoints initiaux : `GET /health` et `GET /v1/components`. Le module Docker peut détecter le moteur, lister les conteneurs et démarrer/arrêter un conteneur par identifiant. Ces opérations ne sont pas exposées par l'API HTTP à ce stade. Les méthodes de cycle de vie exigent un `PermissionSet` explicitement accordé ; les permissions déclarées dans un manifeste ne sont jamais accordées automatiquement.
 
 ## Feuille de route envisagée
 
 1. Stabiliser les interfaces internes et les modèles de données.
-2. Définir le manifeste des composants et le registre des plugins.
-3. Construire le Core Rust et une API locale minimale.
-4. Implémenter le premier runtime Docker et son cycle de vie.
+2. Étendre le gestionnaire de composants à des sources de paquets vérifiées.
+3. Définir la configuration d'exécution et les valeurs sûres par défaut des conteneurs.
+4. Exposer les opérations de gestion via une API protégée.
 5. Ajouter un premier adaptateur de modèle et une interface de conversation.
 6. Développer l'exécution contrôlée des tools et la résolution des skills.
 7. Ajouter la gestion des ressources, les journaux et les confirmations.
