@@ -6,7 +6,7 @@ use std::{
 
 use thiserror::Error;
 
-use crate::manifest::{ComponentManifest, MAX_MANIFEST_BYTES};
+use crate::manifest::{ComponentManifest, MAX_MANIFEST_BYTES, parse_manifest};
 
 #[derive(Debug, Clone)]
 pub struct LoadIssue {
@@ -116,11 +116,9 @@ impl Registry {
                     message: error.to_string(),
                 })
                 .and_then(|contents| {
-                    serde_yaml::from_str::<ComponentManifest>(&contents).map_err(|error| {
-                        LoadIssue {
-                            path: manifest_path.clone(),
-                            message: error.to_string(),
-                        }
+                    parse_manifest(&contents).map_err(|message| LoadIssue {
+                        path: manifest_path.clone(),
+                        message,
                     })
                 })
                 .and_then(|manifest| {
