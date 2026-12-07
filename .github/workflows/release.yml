@@ -13,8 +13,65 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  validate:
+    name: Validate release commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - name: Install Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Verify the committed lockfile is complete
+        run: |
+          cargo generate-lockfile
+          git diff --exit-code -- Cargo.lock || {
+            echo "::error::Cargo.lock is incomplete or stale. Regenerate and commit it before tagging a public release."
+            exit 1
+          }
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check web UI JavaScript
+        run: node --check ui/app.js
+
+      - name: Run Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --locked --workspace --all-targets
+
+      - name: Build documentation
+        run: cargo doc --locked --workspace --no-deps
+
+      - name: Audit dependencies
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
+      - name: Smoke-test CLI
+        run: |
+          cargo run --locked -p qwark-core -- --help
+          cargo run --locked -p qwark-core -- --version
+          cargo run --locked -p qwark-core -- models --help
+          cargo run --locked -p qwark-core -- components --help
+
   build:
     name: Build (${{ matrix.os }})
+    needs: validate
     strategy:
       fail-fast: false
       matrix:
@@ -36,14 +93,8 @@ jobs:
         with:
           toolchain: stable
 
-      # Keep this in sync with CI while the repository lockfile is being
-      # repaired. A public release must switch to a committed lockfile and
-      # cargo build --locked before the draft is published.
-      - name: Resolve workspace lockfile
-        run: cargo generate-lockfile
-
       - name: Build Qwark Core
-        run: cargo build --release --package qwark-core
+        run: cargo build --locked --release --package qwark-core
 
       - name: Package Linux archive
         if: runner.os == 'Linux'
