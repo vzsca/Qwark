@@ -1,0 +1,47 @@
+# Local account authentication
+
+## Product behavior
+
+Qwark is a single-operator local application for this milestone.
+
+- On first launch, Core exposes only the public shell, health endpoint and account bootstrap endpoints.
+- The first visitor is shown the account creation screen.
+- The owner creates the local account with a username, display name and password.
+- Once the account exists, registration is permanently closed; subsequent visitors see the sign-in screen.
+- The same username and password are used for every later sign-in.
+- No email address, cloud identity provider, telemetry identity or external account is required.
+
+## Security requirements
+
+- Store the password using Argon2id with a unique random salt and explicit parameters. Never store or log plaintext passwords.
+- Normalize and validate usernames; compare login identifiers without leaking whether the account exists.
+- Rate-limit registration/login attempts and use generic invalid-credentials responses.
+- Issue high-entropy opaque sessions. Store only token digests server-side.
+- Persist session expiry and revocation state so a Core restart does not silently invalidate a valid remembered session.
+- Prefer an HttpOnly, SameSite cookie for the session. Keep the CSRF token separate and require it on every state-changing request.
+- Do not put bearer tokens or passwords in localStorage.
+- Provide logout and revoke-all-sessions behavior.
+- Keep the Core bound to loopback and retain Host/Origin validation.
+- Account bootstrap must be atomic: concurrent first-run requests must never create two owners.
+- Password reset is an explicit local recovery operation; there is no email reset flow.
+
+## API contract
+
+- `GET /v1/auth/status`: public; returns whether initial setup is required and, after setup, whether an authenticated session is present.
+- `POST /v1/auth/register`: public only while no account exists; accepts username, display name and password.
+- `POST /v1/auth/login`: public; accepts username and password.
+- `POST /v1/auth/logout`: authenticated and CSRF-protected; revokes the current session.
+- All other API routes remain protected.
+
+## Acceptance tests
+
+- Fresh database requires setup and exposes no protected API operations.
+- First valid registration creates exactly one account.
+- A second registration is rejected, including concurrent attempts.
+- Correct credentials create a session; incorrect credentials do not.
+- Password hashes differ for equal passwords due to unique salts.
+- Sessions survive Core restart until expiry/revocation.
+- Logout invalidates the session.
+- Missing/invalid CSRF is rejected for every state-changing API operation.
+- Login rate limiting is enforced.
+- UI shows sign-up only before setup and sign-in afterwards.
