@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 1;
+use crate::resource_manager::ResourceVector;
+
+const SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -79,6 +81,7 @@ impl AppPaths {
             ));
         }
         let root = fs::canonicalize(root)?;
+        restrict_directory_permissions(&root)?;
 
         let paths = Self {
             database: root.join("state.sqlite3"),
@@ -118,9 +121,29 @@ fn restrict_directory_permissions(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn restrict_file_permissions(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn restrict_file_permissions(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct AppStorage {
     connection: Arc<Mutex<Connection>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ManagedContainerRecord {
+    pub container_id: String,
+    pub component_id: String,
+    pub model_id: Option<String>,
+    pub resources: ResourceVector,
+    pub created_at: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -168,6 +191,7 @@ impl AppStorage {
         }
 
         let connection = Connection::open(&paths.database)?;
+        restrict_file_permissions(&paths.database)?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         connection.execute_batch(
             "PRAGMA foreign_keys = ON;
@@ -449,6 +473,67 @@ impl AppStorage {
         Ok(())
     }
 
+    /// Persist the ownership and resource reservation associated with a managed container.
+    pub fn upsert_managed_container(
+        &self,
+        record: &ManagedContainerRecord,
+    ) -> Result<(), StorageError> {
+        validate_container_id(&record.container_id)?;
+        validate_text(&record.component_id, 128, "component ID")?;
+        if let Some(model_id) = &record.model_id {
+            validate_text(model_id, 128, "model ID")?;
+        }
+        let resources_json = serde_json::to_string(&record.resources)
+            .map_err(|_| StorageError::InvalidInput("container resources cannot be serialized"))?;
+        let connection = self.lock()?;
+        connection.execute(
+            "INSERT INTO managed_containers
+                (container_id, component_id, model_id, resources_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, COALESCE(NULLIF(?5, ''), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))
+             ON CONFLICT(container_id) DO UPDATE SET
+                component_id = excluded.component_id,
+                model_id = excluded.model_id,
+                resources_json = excluded.resources_json",
+            params![record.container_id, record.component_id, record.model_id, resources_json, record.created_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_managed_containers(&self) -> Result<Vec<ManagedContainerRecord>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT container_id, component_id, model_id, resources_json, created_at
+             FROM managed_containers ORDER BY created_at ASC, container_id ASC",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let resources_json: String = row.get(3)?;
+            let resources = serde_json::from_str(&resources_json).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    resources_json.len(),
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?;
+            Ok(ManagedContainerRecord {
+                container_id: row.get(0)?,
+                component_id: row.get(1)?,
+                model_id: row.get(2)?,
+                resources,
+                created_at: row.get(4)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn delete_managed_container(&self, container_id: &str) -> Result<bool, StorageError> {
+        validate_container_id(container_id)?;
+        let connection = self.lock()?;
+        Ok(connection.execute(
+            "DELETE FROM managed_containers WHERE container_id = ?1",
+            [container_id],
+        )? > 0)
+    }
+
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, StorageError> {
         self.connection
             .lock()
@@ -500,8 +585,31 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
                 updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
             );",
         )?;
+        transaction.pragma_update(None, "user_version", 1)?;
+        transaction.commit()?;
+    }
+    if current <= 1 {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(
+            "CREATE TABLE managed_containers (
+                container_id TEXT PRIMARY KEY NOT NULL,
+                component_id TEXT NOT NULL,
+                model_id TEXT,
+                resources_json TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+            );
+            CREATE INDEX managed_containers_component
+                ON managed_containers(component_id);",
+        )?;
         transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         transaction.commit()?;
+    }
+    Ok(())
+}
+
+fn validate_container_id(id: &str) -> Result<(), StorageError> {
+    if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(StorageError::InvalidInput("container ID"));
     }
     Ok(())
 }
@@ -609,6 +717,18 @@ mod tests {
         let storage = AppStorage::open(&paths).unwrap();
         assert!(storage.list_models().unwrap().is_empty());
         assert!(paths.database.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&paths.root).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            assert_eq!(
+                fs::metadata(&paths.database).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
         drop(storage);
         fs::remove_dir_all(paths.root).unwrap();
     }
@@ -731,6 +851,50 @@ mod tests {
         };
         assert!(storage.upsert_model(&model).is_err());
         drop(storage);
+        fs::remove_dir_all(paths.root).unwrap();
+    }
+
+    #[test]
+    fn managed_container_records_survive_reopen_and_validate_ids() {
+        let paths = test_paths();
+        let container_id = "a".repeat(64);
+        let record = ManagedContainerRecord {
+            container_id: container_id.clone(),
+            component_id: "component-test".into(),
+            model_id: Some("model-test".into()),
+            resources: ResourceVector {
+                cpu_millis: 1500,
+                memory_bytes: 1024 * 1024 * 1024,
+                storage_bytes: 0,
+                pids: 128,
+                gpu_memory_bytes: 0,
+            },
+            created_at: String::new(),
+        };
+        {
+            let storage = AppStorage::open(&paths).unwrap();
+            storage.upsert_managed_container(&record).unwrap();
+            assert_eq!(storage.list_managed_containers().unwrap().len(), 1);
+            assert!(
+                storage
+                    .upsert_managed_container(&ManagedContainerRecord {
+                        container_id: "../not-a-container".into(),
+                        ..record.clone()
+                    })
+                    .is_err()
+            );
+        }
+        {
+            let storage = AppStorage::open(&paths).unwrap();
+            let restored = storage.list_managed_containers().unwrap();
+            assert_eq!(restored.len(), 1);
+            assert_eq!(restored[0].container_id, container_id);
+            assert_eq!(restored[0].component_id, "component-test");
+            assert_eq!(restored[0].model_id.as_deref(), Some("model-test"));
+            assert_eq!(restored[0].resources.cpu_millis, 1500);
+            assert!(storage.delete_managed_container(&container_id).unwrap());
+            assert!(!storage.delete_managed_container(&container_id).unwrap());
+        }
         fs::remove_dir_all(paths.root).unwrap();
     }
 

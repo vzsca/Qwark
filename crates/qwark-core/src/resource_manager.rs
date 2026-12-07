@@ -166,6 +166,35 @@ impl ResourceManager {
         Ok(lease)
     }
 
+    /// Restore a reservation for a container that already exists.
+    ///
+    /// Unlike reserve, this deliberately permits the restored total to exceed
+    /// current capacity: existing workloads cannot be made to disappear just
+    /// because host capacity changed while Qwark was offline. The overcommit is
+    /// still accounted for, so subsequent reserve calls remain blocked.
+    pub fn restore(&self, request: ResourceRequest) -> Result<ResourceLease, ResourceError> {
+        if request.component_id.trim().is_empty() || !request.resources.is_valid_request() {
+            return Err(ResourceError::InvalidRequest);
+        }
+
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .map_err(|_| ResourceError::LockPoisoned)?;
+        state.next_id = state
+            .next_id
+            .checked_add(1)
+            .ok_or(ResourceError::AccountingOverflow)?;
+        let lease = ResourceLease {
+            id: format!("lease-{}", state.next_id),
+            component_id: request.component_id,
+            resources: request.resources,
+        };
+        state.leases.insert(lease.id.clone(), lease.clone());
+        Ok(lease)
+    }
+
     /// Releases one reservation. Returns false when the lease is unknown or
     /// has already been released.
     pub fn release(&self, lease_id: &str) -> Result<bool, ResourceError> {
@@ -281,6 +310,23 @@ mod tests {
             Err(ResourceError::CapacityExceeded)
         );
         assert_eq!(manager.snapshot().unwrap().active_leases, 1);
+    }
+
+    #[test]
+    fn restores_existing_overcommitted_workloads_without_blocking_startup() {
+        let manager = ResourceManager::new(capacity()).unwrap();
+        let lease = manager
+            .restore(request("existing-container", 5_000, 10_000))
+            .unwrap();
+        let snapshot = manager.snapshot().unwrap();
+        assert_eq!(snapshot.active_leases, 1);
+        assert_eq!(snapshot.reserved.cpu_millis, 5_000);
+        assert_eq!(snapshot.available.cpu_millis, 0);
+        assert_eq!(
+            manager.reserve(request("new-container", 1, 1)),
+            Err(ResourceError::CapacityExceeded)
+        );
+        assert!(manager.release(&lease.id).unwrap());
     }
 
     #[test]

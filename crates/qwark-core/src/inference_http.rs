@@ -205,6 +205,7 @@ impl InferenceBackend for LocalOpenAiBackend {
 
         let mut response_stream = response.bytes_stream();
         let mut pending = Vec::new();
+        let mut event_data = Vec::new();
         let mut received_bytes = 0usize;
         let mut generated = String::new();
         let mut finished = false;
@@ -220,49 +221,31 @@ impl InferenceBackend for LocalOpenAiBackend {
 
             while let Some(line_end) = pending.iter().position(|byte| *byte == b'\n') {
                 let mut line: Vec<u8> = pending.drain(..=line_end).collect();
-                if line.last() == Some(&b'\n') {
-                    line.pop();
-                }
+                line.pop();
                 if line.last() == Some(&b'\r') {
                     line.pop();
                 }
-                let Some(data) = line.strip_prefix(b"data:") else {
-                    continue;
-                };
-                let data = data.trim_ascii();
-                if data == b"[DONE]" {
-                    finished = true;
-                    break;
-                }
-                if data.is_empty() {
-                    continue;
-                }
-                let payload: Value = serde_json::from_slice(data).map_err(|error| {
-                    format!("local inference stream returned invalid JSON: {error}")
-                })?;
-                if let Some(error) = payload.get("error") {
-                    return Err(format!("local inference server reported an error: {error}"));
-                }
-                let Some(token) = payload
-                    .pointer("/choices/0/delta/content")
-                    .and_then(Value::as_str)
-                else {
-                    continue;
-                };
-                if token.is_empty() {
+                if line.is_empty() {
+                    if !event_data.is_empty() {
+                        finished =
+                            process_sse_data(&event_data, &mut generated, events.as_ref()).await?;
+                        event_data.clear();
+                        if finished {
+                            break;
+                        }
+                    }
                     continue;
                 }
-                if generated.len().saturating_add(token.len()) > MAX_RESPONSE_BYTES {
-                    return Err("generated assistant response exceeded the 1 MiB limit".into());
-                }
-                generated.push_str(token);
-                if let Some(events) = &events {
-                    events
-                        .send(ChatStreamEvent::Token {
-                            content: token.to_owned(),
-                        })
-                        .await
-                        .map_err(|_| "chat stream consumer disconnected".to_owned())?;
+
+                // SSE comments and fields other than data are intentionally ignored.
+                if let Some(data) = line.strip_prefix(b"data:") {
+                    if !event_data.is_empty() {
+                        event_data.push(b'\n');
+                    }
+                    event_data.extend_from_slice(data.strip_prefix(b" ").unwrap_or(data));
+                    if event_data.len() > MAX_RESPONSE_BYTES {
+                        return Err("local inference stream contained an oversized event".into());
+                    }
                 }
             }
 
@@ -274,35 +257,28 @@ impl InferenceBackend for LocalOpenAiBackend {
             }
         }
 
-        // Some compatible servers omit the final newline after [DONE].
-        if !finished && pending.starts_with(b"data:") {
-            let data = pending[5..].trim_ascii();
-            if data != b"[DONE]" && !data.is_empty() {
-                let payload: Value = serde_json::from_slice(data).map_err(|error| {
-                    format!("local inference stream returned invalid JSON: {error}")
-                })?;
-                if let Some(error) = payload.get("error") {
-                    return Err(format!("local inference server reported an error: {error}"));
+        // Dispatch a final event even when the server closes without the
+        // optional blank line after its last data field.
+        if !finished {
+            if !pending.is_empty() {
+                let mut line = std::mem::take(&mut pending);
+                if line.last() == Some(&b'\r') {
+                    line.pop();
                 }
-                if let Some(token) = payload
-                    .pointer("/choices/0/delta/content")
-                    .and_then(Value::as_str)
-                    && !token.is_empty()
-                {
-                    if generated.len().saturating_add(token.len()) > MAX_RESPONSE_BYTES {
-                        return Err("generated assistant response exceeded the 1 MiB limit".into());
+                if let Some(data) = line.strip_prefix(b"data:") {
+                    if !event_data.is_empty() {
+                        event_data.push(b'\n');
                     }
-                    generated.push_str(token);
-                    if let Some(events) = &events {
-                        events
-                            .send(ChatStreamEvent::Token {
-                                content: token.to_owned(),
-                            })
-                            .await
-                            .map_err(|_| "chat stream consumer disconnected".to_owned())?;
-                    }
+                    event_data.extend_from_slice(data.strip_prefix(b" ").unwrap_or(data));
                 }
             }
+            if !event_data.is_empty() {
+                finished = process_sse_data(&event_data, &mut generated, events.as_ref()).await?;
+            }
+        }
+
+        if !finished {
+            return Err("local inference stream ended before the [DONE] terminator".into());
         }
 
         if generated.trim().is_empty() {
@@ -310,6 +286,48 @@ impl InferenceBackend for LocalOpenAiBackend {
         }
         Ok(generated)
     }
+}
+
+async fn process_sse_data(
+    data: &[u8],
+    generated: &mut String,
+    events: Option<&mpsc::Sender<ChatStreamEvent>>,
+) -> Result<bool, String> {
+    let data = data.trim_ascii();
+    if data == b"[DONE]" {
+        return Ok(true);
+    }
+    if data.is_empty() {
+        return Ok(false);
+    }
+
+    let payload: Value = serde_json::from_slice(data)
+        .map_err(|error| format!("local inference stream returned invalid JSON: {error}"))?;
+    if let Some(error) = payload.get("error") {
+        return Err(format!("local inference server reported an error: {error}"));
+    }
+    let Some(token) = payload
+        .pointer("/choices/0/delta/content")
+        .and_then(Value::as_str)
+    else {
+        return Ok(false);
+    };
+    if token.is_empty() {
+        return Ok(false);
+    }
+    if generated.len().saturating_add(token.len()) > MAX_RESPONSE_BYTES {
+        return Err("generated assistant response exceeded the 1 MiB limit".into());
+    }
+    generated.push_str(token);
+    if let Some(events) = events {
+        events
+            .send(ChatStreamEvent::Token {
+                content: token.to_owned(),
+            })
+            .await
+            .map_err(|_| "chat stream consumer disconnected".to_owned())?;
+    }
+    Ok(false)
 }
 
 fn validate_loopback_endpoint(endpoint: &str) -> Result<Url, String> {
@@ -397,7 +415,7 @@ mod tests {
             "\n"
         );
         let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         let endpoint = serve_one_response(response).await;
@@ -423,6 +441,79 @@ mod tests {
 
         let response = backend.generate(&model, &context, None).await.unwrap();
         assert_eq!(response, "Hello from the local model");
+    }
+
+    #[tokio::test]
+    async fn openai_backend_handles_crlf_multiline_events_and_ignored_fields() {
+        let body = concat!(
+            ": keepalive\r\n",
+            "event: message\r\n",
+            "id: 42\r\n",
+            "data: {\"choices\":[{\"delta\":\r\n",
+            "data: {\"content\":\"Hello over CRLF\"}}]}\r\n",
+            "\r\n",
+            "data: [DONE]\r\n",
+            "\r\n"
+        );
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let endpoint = serve_one_response(response).await;
+        let backend = LocalOpenAiBackend::with_timeout(&endpoint, Duration::from_secs(2)).unwrap();
+        let model = ModelRecord {
+            id: "test-model".into(),
+            name: "Test model".into(),
+            format: "gguf".into(),
+            relative_path: "test-model.gguf".into(),
+            size_bytes: 1,
+            sha256: None,
+            license: None,
+            created_at: String::new(),
+        };
+        let context = [Message {
+            id: "message-1".into(),
+            conversation_id: "conversation-1".into(),
+            sequence: 1,
+            role: "user".into(),
+            content: "Hello".into(),
+            created_at: String::new(),
+        }];
+
+        let response = backend.generate(&model, &context, None).await.unwrap();
+        assert_eq!(response, "Hello over CRLF");
+    }
+
+    #[tokio::test]
+    async fn openai_backend_rejects_streams_without_done_terminator() {
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let endpoint = serve_one_response(response).await;
+        let backend = LocalOpenAiBackend::with_timeout(&endpoint, Duration::from_secs(2)).unwrap();
+        let model = ModelRecord {
+            id: "test-model".into(),
+            name: "Test model".into(),
+            format: "gguf".into(),
+            relative_path: "test-model.gguf".into(),
+            size_bytes: 1,
+            sha256: None,
+            license: None,
+            created_at: String::new(),
+        };
+        let context = [Message {
+            id: "message-1".into(),
+            conversation_id: "conversation-1".into(),
+            sequence: 1,
+            role: "user".into(),
+            content: "Hello".into(),
+            created_at: String::new(),
+        }];
+
+        let error = backend.generate(&model, &context, None).await.unwrap_err();
+        assert!(error.contains("[DONE]"));
     }
 
     #[tokio::test]

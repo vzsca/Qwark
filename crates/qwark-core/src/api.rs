@@ -11,16 +11,22 @@ use std::{
 use axum::{
     Json, Router,
     body::Body,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Multipart, Path, State},
     http::{HeaderValue, Request, StatusCode, header},
     middleware::{self, Next},
     response::{
-        IntoResponse, Response,
+        Html, IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
     },
     routing::{get, post},
 };
-use tokio::sync::{RwLock, Semaphore, watch};
+use tokio::{
+    io::AsyncWriteExt,
+    sync::{RwLock, Semaphore, watch},
+};
+use uuid::Uuid;
+
+const MAX_MODEL_UPLOAD_BYTES: usize = 64 * 1024 * 1024 * 1024;
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 
 use crate::{
@@ -29,9 +35,9 @@ use crate::{
     chat::{ChatError, ChatService, ChatStreamEvent},
     controller::{ControllerError, RuntimeController},
     host_monitor::{HostResourceProvider, HostResourceSnapshot, SystemHostResourceProvider},
+    local_auth::{AuthCredentials, AuthError, LocalAuth},
     manifest::{ComponentManifest, INFERENCE_COMPONENT_ID, Permission},
     model_manager::ModelManager,
-    operator_session::{OperatorSessions, SessionError},
     permission_store::PermissionStore,
     registry::Registry,
     resource_manager::{ResourceManager, ResourceVector},
@@ -52,7 +58,7 @@ pub struct ApiState {
     host_resource_monitor_started: Arc<AtomicBool>,
     runtime: Arc<RuntimeManager>,
     storage: Option<AppStorage>,
-    operator_sessions: Option<Arc<OperatorSessions>>,
+    local_auth: Option<Arc<LocalAuth>>,
     controller: Option<Arc<RuntimeController>>,
     model_manager: Option<Arc<ModelManager>>,
     chat: Option<Arc<ChatService>>,
@@ -127,7 +133,7 @@ impl ApiState {
             host_resource_monitor_started: Arc::new(AtomicBool::new(false)),
             runtime: Arc::new(runtime),
             storage: None,
-            operator_sessions: None,
+            local_auth: None,
             controller: None,
             model_manager: None,
             chat: None,
@@ -153,8 +159,8 @@ impl ApiState {
         self
     }
 
-    pub fn with_operator_sessions(mut self, sessions: Arc<OperatorSessions>) -> Self {
-        self.operator_sessions = Some(sessions);
+    pub fn with_local_auth(mut self, auth: Arc<LocalAuth>) -> Self {
+        self.local_auth = Some(auth);
         self
     }
 
@@ -270,14 +276,14 @@ fn ensure_reserved_inference_component(registry: &mut Registry) -> Result<(), St
     }
 }
 
-pub fn router_with_storage(
+pub async fn router_with_storage(
     mut registry: Registry,
     config: RuntimeConfig,
     component_root: PathBuf,
     permissions: Arc<PermissionStore>,
     storage: AppStorage,
     app_paths: AppPaths,
-    operator_sessions: Arc<OperatorSessions>,
+    local_auth: Arc<LocalAuth>,
 ) -> Result<Router, String> {
     ensure_reserved_inference_component(&mut registry)?;
     permissions
@@ -333,13 +339,22 @@ pub fn router_with_storage(
         None => DockerRuntime::default(),
     };
     let runtime: Arc<dyn ContainerRuntimeAdapter> = Arc::new(docker);
-    let controller = Arc::new(RuntimeController::new(
-        runtime,
-        Arc::clone(&permissions),
-        approvals,
-        audit,
-        resources,
-    ));
+    let controller = Arc::new(
+        RuntimeController::new(
+            runtime,
+            Arc::clone(&permissions),
+            approvals,
+            audit,
+            resources,
+        )
+        .with_storage(storage.clone()),
+    );
+    controller
+        .reconcile_managed_containers()
+        .await
+        .map_err(|error| {
+            format!("could not reconcile managed containers after startup: {error}")
+        })?;
     let model_manager = Arc::new(ModelManager::new(app_paths, storage.clone()));
     let chat = Arc::new(ChatService::with_managed_inference(
         storage.clone(),
@@ -353,7 +368,7 @@ pub fn router_with_storage(
         permissions,
     )
     .with_storage(storage)
-    .with_operator_sessions(operator_sessions);
+    .with_local_auth(local_auth);
     state.controller = Some(controller);
     state.model_manager = Some(model_manager);
     state.chat = Some(chat);
@@ -412,13 +427,22 @@ fn router_with_state(state: ApiState) -> Router {
     state.start_registry_monitor();
     state.start_host_resource_monitor();
     Router::new()
+        .route("/", get(ui_index))
+        .route("/assets/app.css", get(ui_css))
+        .route("/assets/app.js", get(ui_js))
         .route("/health", get(health))
-        .route(
-            "/v1/session",
-            post(create_operator_session).delete(revoke_operator_session),
-        )
+        .route("/v1/auth/status", get(auth_status))
+        .route("/v1/auth/register", post(auth_register))
+        .route("/v1/auth/login", post(auth_login))
+        .route("/v1/auth/me", get(auth_me))
+        .route("/v1/auth/logout", post(auth_logout))
         .route("/v1/components", get(list_components))
         .route("/v1/models", get(list_models))
+        .route(
+            "/v1/models/import",
+            post(import_model).layer(DefaultBodyLimit::max(MAX_MODEL_UPLOAD_BYTES)),
+        )
+        .route("/v1/models/{model_id}/container", get(model_container))
         .route("/v1/host/resources", get(host_resources))
         .route("/v1/runtimes", get(runtime_status))
         .route("/v1/inference/requests", post(request_inference_create))
@@ -519,19 +543,18 @@ async fn protect_local_api(
         return StatusCode::FORBIDDEN.into_response();
     }
 
-    let is_health = request.uri().path() == "/health";
-    let is_pairing =
-        request.uri().path() == "/v1/session" && request.method() == axum::http::Method::POST;
-    if !is_health && !is_pairing {
-        let Some(sessions) = &state.operator_sessions else {
+    let path = request.uri().path();
+    let is_public_asset = matches!(path, "/" | "/assets/app.css" | "/assets/app.js");
+    let is_health = path == "/health";
+    let is_public_auth = matches!(
+        path,
+        "/v1/auth/status" | "/v1/auth/register" | "/v1/auth/login"
+    );
+    if !is_public_asset && !is_health && !is_public_auth {
+        let Some(auth) = &state.local_auth else {
             return StatusCode::UNAUTHORIZED.into_response();
         };
-        let token = request
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .unwrap_or_default();
+        let token = session_cookie(request.headers()).unwrap_or_default();
         let is_safe_method = matches!(request.method().as_str(), "GET" | "HEAD" | "OPTIONS");
         let csrf = if is_safe_method {
             None
@@ -541,7 +564,7 @@ async fn protect_local_api(
                 .get("x-qwark-csrf")
                 .and_then(|value| value.to_str().ok())
         };
-        if !validate_api_session(sessions, token, is_safe_method, csrf) {
+        if !auth.validate(token, csrf) || (!is_safe_method && csrf.is_none()) {
             return StatusCode::UNAUTHORIZED.into_response();
         }
     }
@@ -564,60 +587,134 @@ async fn protect_local_api(
 }
 
 #[derive(serde::Deserialize)]
-struct PairingRequest {
-    pairing_code: String,
+#[serde(deny_unknown_fields)]
+struct AccountRequest {
+    username: String,
+    #[serde(default)]
+    display_name: String,
+    password: String,
 }
 
-fn validate_api_session(
-    sessions: &OperatorSessions,
-    token: &str,
-    is_safe_method: bool,
-    csrf: Option<&str>,
-) -> bool {
-    (is_safe_method || csrf.is_some()) && sessions.validate(token, csrf)
+#[derive(serde::Serialize)]
+struct AuthStatus {
+    setup_required: bool,
 }
 
-async fn create_operator_session(
-    State(state): State<ApiState>,
-    Json(request): Json<PairingRequest>,
-) -> Result<
-    (
-        StatusCode,
-        Json<crate::operator_session::SessionCredentials>,
-    ),
-    StatusCode,
-> {
-    let sessions = state
-        .operator_sessions
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    match sessions.create_session(&request.pairing_code) {
-        Ok(credentials) => Ok((StatusCode::CREATED, Json(credentials))),
-        Err(SessionError::RateLimited) => Err(StatusCode::TOO_MANY_REQUESTS),
-        Err(SessionError::InvalidPairingCode) => Err(StatusCode::UNAUTHORIZED),
-        Err(SessionError::InvalidSession | SessionError::Unavailable) => {
-            Err(StatusCode::INTERNAL_SERVER_ERROR)
+#[derive(serde::Serialize)]
+struct AuthResponse {
+    username: String,
+    display_name: String,
+    csrf_token: String,
+    expires_in_seconds: u64,
+}
+
+fn session_cookie(headers: &axum::http::HeaderMap) -> Option<&str> {
+    headers
+        .get(header::COOKIE)?
+        .to_str()
+        .ok()?
+        .split(';')
+        .filter_map(|part| part.trim().split_once('='))
+        .find_map(|(name, value)| (name == "qwark_session").then_some(value))
+}
+
+fn set_session_cookie(response: &mut Response, token: &str, max_age: i64) {
+    if let Ok(value) = HeaderValue::from_str(&format!(
+        "qwark_session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}"
+    )) {
+        response.headers_mut().insert(header::SET_COOKIE, value);
+    }
+}
+
+fn auth_error_status(error: &AuthError) -> StatusCode {
+    match error {
+        AuthError::AlreadyConfigured | AuthError::NotConfigured => StatusCode::CONFLICT,
+        AuthError::InvalidInput => StatusCode::BAD_REQUEST,
+        AuthError::InvalidCredentials => StatusCode::UNAUTHORIZED,
+        AuthError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+        AuthError::Database(_) | AuthError::Random | AuthError::Unavailable => {
+            StatusCode::INTERNAL_SERVER_ERROR
         }
     }
 }
 
-async fn revoke_operator_session(
-    State(state): State<ApiState>,
-    request: Request<Body>,
-) -> StatusCode {
-    let Some(sessions) = state.operator_sessions else {
-        return StatusCode::SERVICE_UNAVAILABLE;
+fn credentials_response(credentials: AuthCredentials, status: StatusCode) -> Response {
+    let payload = AuthResponse {
+        username: credentials.username,
+        display_name: credentials.display_name,
+        csrf_token: credentials.csrf_token,
+        expires_in_seconds: credentials.expires_in_seconds,
     };
-    let token = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .unwrap_or_default();
-    if sessions.revoke(token) {
-        StatusCode::NO_CONTENT
-    } else {
-        StatusCode::UNAUTHORIZED
+    let mut response = (status, Json(payload)).into_response();
+    set_session_cookie(
+        &mut response,
+        &credentials.token,
+        credentials.expires_in_seconds as i64,
+    );
+    response
+}
+
+async fn auth_status(State(state): State<ApiState>) -> Result<Json<AuthStatus>, StatusCode> {
+    let auth = state.local_auth.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    auth.setup_required()
+        .map(|setup_required| Json(AuthStatus { setup_required }))
+        .map_err(|error| auth_error_status(&error))
+}
+
+async fn auth_register(
+    State(state): State<ApiState>,
+    Json(request): Json<AccountRequest>,
+) -> Response {
+    let Some(auth) = state.local_auth else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match auth.register(&request.username, &request.display_name, &request.password) {
+        Ok(credentials) => credentials_response(credentials, StatusCode::CREATED),
+        Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
     }
+}
+
+async fn auth_login(
+    State(state): State<ApiState>,
+    Json(request): Json<AccountRequest>,
+) -> Response {
+    let Some(auth) = state.local_auth else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match auth.login(&request.username, &request.password) {
+        Ok(credentials) => credentials_response(credentials, StatusCode::OK),
+        Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
+    }
+}
+
+async fn auth_me(
+    State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<crate::local_auth::AuthIdentity>, StatusCode> {
+    let auth = state.local_auth.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let token = session_cookie(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
+    auth.identity(token)
+        .map(Json)
+        .map_err(|error| auth_error_status(&error))
+}
+
+async fn auth_logout(State(state): State<ApiState>, headers: axum::http::HeaderMap) -> Response {
+    let Some(auth) = state.local_auth else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let Some(token) = session_cookie(&headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if !auth.revoke(token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    if let Ok(value) =
+        HeaderValue::from_str("qwark_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+    {
+        response.headers_mut().insert(header::SET_COOKIE, value);
+    }
+    response
 }
 
 #[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
@@ -739,16 +836,9 @@ async fn list_approvals(
 }
 
 fn operator_actor(state: &ApiState, headers: &axum::http::HeaderMap) -> Result<String, StatusCode> {
-    let sessions = state
-        .operator_sessions
-        .as_ref()
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-    let token = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or_default();
-    sessions.actor_id(token).ok_or(StatusCode::UNAUTHORIZED)
+    let auth = state.local_auth.as_ref().ok_or(StatusCode::UNAUTHORIZED)?;
+    let token = session_cookie(headers).ok_or(StatusCode::UNAUTHORIZED)?;
+    auth.actor_id(token).ok_or(StatusCode::UNAUTHORIZED)
 }
 
 async fn approve_action(
@@ -1112,6 +1202,24 @@ async fn cancel_chat_request(
     }
 }
 
+async fn ui_index() -> Html<&'static str> {
+    Html(include_str!("../../../ui/index.html"))
+}
+
+async fn ui_css() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        include_str!("../../../ui/app.css"),
+    )
+}
+
+async fn ui_js() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("../../../ui/app.js"),
+    )
+}
+
 async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "status": "ok",
@@ -1123,6 +1231,113 @@ async fn health() -> Json<serde_json::Value> {
 async fn list_components(State(state): State<ApiState>) -> Json<Vec<ComponentManifest>> {
     state.start_registry_monitor();
     Json(state.components().await)
+}
+
+async fn import_model(
+    State(state): State<ApiState>,
+    mut multipart: Multipart,
+) -> Result<(StatusCode, Json<ModelRecord>), StatusCode> {
+    let model_manager = state.model_manager.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let temp_path = std::env::temp_dir().join(format!("qwark-upload-{}.gguf", Uuid::new_v4()));
+    let result = async {
+        let mut display_name: Option<String> = None;
+        let mut license: Option<String> = None;
+        let mut uploaded_name: Option<String> = None;
+        let mut output: Option<tokio::fs::File> = None;
+        let mut total_bytes = 0_u64;
+        while let Some(field) = multipart
+            .next_field()
+            .await
+            .map_err(|_| StatusCode::BAD_REQUEST)?
+        {
+            let field_name = field.name().map(str::to_owned);
+            match field_name.as_deref() {
+                Some("name") => {
+                    display_name = Some(field.text().await.map_err(|_| StatusCode::BAD_REQUEST)?)
+                }
+                Some("license") => {
+                    license = Some(field.text().await.map_err(|_| StatusCode::BAD_REQUEST)?)
+                }
+                Some("file") => {
+                    if output.is_some() {
+                        return Err(StatusCode::BAD_REQUEST);
+                    }
+                    let file_name = field
+                        .file_name()
+                        .map(str::to_owned)
+                        .ok_or(StatusCode::BAD_REQUEST)?;
+                    if !std::path::Path::new(&file_name)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
+                    {
+                        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+                    }
+                    let mut options = tokio::fs::OpenOptions::new();
+                    options.write(true).create_new(true);
+                    #[cfg(unix)]
+                    options.mode(0o600);
+                    let mut file = options
+                        .open(&temp_path)
+                        .await
+                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                    let mut field = field;
+                    while let Some(chunk) =
+                        field.chunk().await.map_err(|_| StatusCode::BAD_REQUEST)?
+                    {
+                        total_bytes = total_bytes
+                            .checked_add(chunk.len() as u64)
+                            .ok_or(StatusCode::PAYLOAD_TOO_LARGE)?;
+                        if total_bytes > MAX_MODEL_UPLOAD_BYTES as u64 {
+                            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+                        }
+                        file.write_all(&chunk)
+                            .await
+                            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                    }
+                    file.sync_all()
+                        .await
+                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                    output = Some(file);
+                    uploaded_name = Some(file_name);
+                }
+                _ => return Err(StatusCode::BAD_REQUEST),
+            }
+        }
+        let file = output.ok_or(StatusCode::BAD_REQUEST)?;
+        drop(file);
+        let file_name = uploaded_name.ok_or(StatusCode::BAD_REQUEST)?;
+        let name = display_name
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| {
+                std::path::Path::new(&file_name)
+                    .file_stem()
+                    .and_then(|v| v.to_str())
+                    .map(str::to_owned)
+            })
+            .ok_or(StatusCode::BAD_REQUEST)?;
+        let import_path = temp_path.clone();
+        let imported = tokio::task::spawn_blocking(move || {
+            model_manager.import_gguf(&import_path, &name, license.as_deref())
+        })
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+        Ok((StatusCode::CREATED, Json(imported)))
+    }
+    .await;
+    let _ = tokio::fs::remove_file(&temp_path).await;
+    result
+}
+
+async fn model_container(
+    State(state): State<ApiState>,
+    Path(model_id): Path<String>,
+) -> Result<Json<Option<String>>, StatusCode> {
+    let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    controller
+        .inference_container_for_model(&model_id)
+        .map(Json)
+        .map_err(|error| controller_status(&error))
 }
 
 async fn list_models(State(state): State<ApiState>) -> Result<Json<Vec<ModelRecord>>, StatusCode> {
@@ -1186,6 +1401,48 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn workspace_shell_and_assets_are_served_without_an_operator_session() {
+        use tower::ServiceExt;
+
+        let app = router(Registry::default());
+        let assets = [
+            ("/", "text/html", "Qwark"),
+            ("/assets/app.css", "text/css", ":root"),
+            ("/assets/app.js", "text/javascript", "auth-form"),
+        ];
+
+        for (path, expected_content_type, expected_marker) in assets {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .header(header::HOST, "127.0.0.1:4317")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(
+                response
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| value.starts_with(expected_content_type))
+            );
+            let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            assert!(
+                String::from_utf8_lossy(&body).contains(expected_marker),
+                "asset {path} did not contain its expected marker"
+            );
+        }
+    }
+
     #[test]
     fn reserved_inference_component_identity_cannot_be_shadowed() {
         let expected = crate::manifest::inference_component_manifest();
@@ -1205,39 +1462,134 @@ mod tests {
         let _router = router(Registry::default());
     }
 
-    #[test]
-    fn operator_api_requires_csrf_for_every_non_safe_method() {
-        let (sessions, pairing_code) = OperatorSessions::new();
-        let credentials = sessions.create_session(&pairing_code).unwrap();
+    #[tokio::test]
+    async fn local_auth_routes_bootstrap_cookie_sessions_and_enforce_csrf() {
+        use tower::ServiceExt;
 
-        assert!(validate_api_session(
-            &sessions,
-            &credentials.token,
-            true,
-            None
+        let root = std::env::temp_dir().join(format!(
+            "qwark-auth-api-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
         ));
-        assert!(!validate_api_session(
-            &sessions,
-            &credentials.token,
-            false,
-            None
-        ));
-        assert!(!validate_api_session(
-            &sessions,
-            &credentials.token,
-            false,
-            Some("wrong-csrf")
-        ));
-        assert!(validate_api_session(
-            &sessions,
-            &credentials.token,
-            false,
-            Some(&credentials.csrf_token)
-        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let database = root.join("auth.sqlite3");
+        let auth = Arc::new(LocalAuth::open(&database).unwrap());
+        let app =
+            router_with_state(ApiState::new(Registry::default()).with_local_auth(auth.clone()));
+
+        let status = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/auth/status")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status.status(), StatusCode::OK);
+        let status_body = axum::body::to_bytes(status.into_body(), 4096)
+            .await
+            .unwrap();
+        let status_json: serde_json::Value = serde_json::from_slice(&status_body).unwrap();
+        assert!(status_json["setup_required"].as_bool().unwrap());
+
+        let registration = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/register")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "username": "test-owner",
+                            "display_name": "Test Owner",
+                            "password": "correct-horse-battery-staple"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(registration.status(), StatusCode::CREATED);
+        let cookie = registration
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let registration_body = axum::body::to_bytes(registration.into_body(), 4096)
+            .await
+            .unwrap();
+        let registration_json: serde_json::Value =
+            serde_json::from_slice(&registration_body).unwrap();
+        let initial_csrf = registration_json["csrf_token"].as_str().unwrap().to_owned();
+
+        let me = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/auth/me")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(me.status(), StatusCode::OK);
+        let me_body = axum::body::to_bytes(me.into_body(), 4096).await.unwrap();
+        let me_json: serde_json::Value = serde_json::from_slice(&me_body).unwrap();
+        assert_eq!(me_json["username"], "test-owner");
+        let refreshed_csrf = me_json["csrf_token"].as_str().unwrap();
+        assert_eq!(initial_csrf, refreshed_csrf);
+
+        let logout = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/logout")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-qwark-csrf", &initial_csrf)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(logout.status(), StatusCode::NO_CONTENT);
+
+        let revoked_session = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/logout")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-qwark-csrf", refreshed_csrf)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(revoked_session.status(), StatusCode::UNAUTHORIZED);
+        drop(app);
+        drop(auth);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
-    async fn router_enforces_pairing_bearer_auth_and_csrf_for_chat_routes() {
+    async fn router_enforces_local_account_cookie_auth_and_csrf_for_chat_routes() {
         use std::fs;
         use tower::ServiceExt;
 
@@ -1291,10 +1643,15 @@ mod tests {
         let conversation = storage.create_conversation("API streaming").unwrap();
         let conversation_id = conversation.id.clone();
         let chat = Arc::new(ChatService::new(storage.clone(), Arc::new(TestBackend)));
-        let (sessions, pairing_code) = OperatorSessions::new();
+        let local_auth = Arc::new(LocalAuth::open(&paths.database).unwrap());
+        let credentials = local_auth
+            .register("test-owner", "Test Owner", "correct-horse-battery-staple")
+            .unwrap();
+        let cookie = format!("qwark_session={}", credentials.token);
+        let csrf_token = credentials.csrf_token;
         let mut state = ApiState::new(Registry::default())
             .with_storage(storage)
-            .with_operator_sessions(Arc::new(sessions));
+            .with_local_auth(local_auth);
         state.chat = Some(chat);
         let generation_slots = Arc::clone(&state.chat_generation_slots);
         let (cancel_tx, cancel_rx) = watch::channel(false);
@@ -1318,38 +1675,13 @@ mod tests {
             .unwrap();
         assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
 
-        let pairing = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/v1/session")
-                    .header(header::HOST, "127.0.0.1:4317")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(
-                        serde_json::json!({"pairing_code": pairing_code}).to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(pairing.status(), StatusCode::CREATED);
-        let credentials: serde_json::Value = serde_json::from_slice(
-            &axum::body::to_bytes(pairing.into_body(), 4096)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        let token = credentials["token"].as_str().unwrap().to_owned();
-        let csrf_token = credentials["csrf_token"].as_str().unwrap().to_owned();
-
         let authenticated = app
             .clone()
             .oneshot(
                 Request::builder()
                     .uri("/v1/conversations")
                     .header(header::HOST, "127.0.0.1:4317")
-                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::COOKIE, &cookie)
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1369,7 +1701,7 @@ mod tests {
                     .method("POST")
                     .uri(format!("/v1/conversations/{conversation_id}/messages"))
                     .header(header::HOST, "127.0.0.1:4317")
-                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::COOKIE, &cookie)
                     .header("x-qwark-csrf", &csrf_token)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
@@ -1393,7 +1725,7 @@ mod tests {
                     .method("POST")
                     .uri(format!("/v1/conversations/{conversation_id}/messages"))
                     .header(header::HOST, "127.0.0.1:4317")
-                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::COOKIE, &cookie)
                     .header("x-qwark-csrf", &csrf_token)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
@@ -1424,7 +1756,7 @@ mod tests {
                     .method("DELETE")
                     .uri("/v1/chat/requests/request-test")
                     .header(header::HOST, "127.0.0.1:4317")
-                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::COOKIE, &cookie)
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1439,7 +1771,7 @@ mod tests {
                     .method("DELETE")
                     .uri("/v1/chat/requests/request-test")
                     .header(header::HOST, "127.0.0.1:4317")
-                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::COOKIE, &cookie)
                     .header("x-qwark-csrf", &csrf_token)
                     .body(Body::empty())
                     .unwrap(),

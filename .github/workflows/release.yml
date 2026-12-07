@@ -1,0 +1,166 @@
+name: Release packages
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify release tag and main ancestry
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]]; then
+            echo "Unsupported release tag: $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+            echo "Refusing to release a commit that is not reachable from main." >&2
+            exit 1
+          }
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - name: Install Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Verify the committed lockfile is complete
+        run: cargo metadata --locked --format-version 1
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check web UI JavaScript
+        run: node --check ui/app.js
+
+      - name: Run Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --locked --workspace --all-targets
+
+      - name: Build documentation
+        run: cargo doc --locked --workspace --no-deps
+
+      - name: Audit dependencies
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
+      - name: Smoke-test CLI
+        run: |
+          cargo run --locked -p qwark-core -- --help
+          cargo run --locked -p qwark-core -- --version
+          cargo run --locked -p qwark-core -- models --help
+          cargo run --locked -p qwark-core -- components --help
+
+  build:
+    name: Build (${{ matrix.os }})
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            package: linux-x86_64
+          - os: windows-latest
+            package: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+
+      - name: Build Qwark Core
+        run: cargo build --locked --release --package qwark-core
+
+      - name: Package Linux archive
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p dist/qwark
+          install -m 0755 target/release/qwark dist/qwark/qwark
+          cp README.md LICENSE SECURITY.md qwark-runtime.example.json docs/beta-quickstart.md docs/inference-image-contract.md dist/qwark/
+          tar -C dist -czf "dist/qwark-${version}-linux-x86_64.tar.gz" qwark
+          rm -rf dist/qwark
+
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          New-Item -ItemType Directory -Force -Path dist/qwark | Out-Null
+          Copy-Item target/release/qwark.exe dist/qwark/qwark.exe
+          Copy-Item README.md, LICENSE, SECURITY.md, qwark-runtime.example.json, docs/beta-quickstart.md, docs/inference-image-contract.md dist/qwark/
+          Compress-Archive -Path dist/qwark/* -DestinationPath "dist/qwark-$version-windows-x86_64.zip"
+          Remove-Item -Recurse -Force dist/qwark
+
+      - name: Upload platform package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: package-${{ matrix.package }}
+          path: dist/qwark-*
+          if-no-files-found: error
+          retention-days: 7
+
+  draft-release:
+    name: Create draft prerelease
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download platform packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: dist
+        run: sha256sum qwark-* > SHA256SUMS.txt
+
+      - name: Create GitHub draft prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --draft \
+            --prerelease \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes

@@ -2,7 +2,7 @@
 
 > A local-first, modular platform for orchestrating AI models, tools, skills and execution environments.
 
-**Project status:** Qwark is an early Rust-core foundation, not yet a finished end-user application. The authenticated loopback API now exposes conversation CRUD, token-streaming chat with explicit cancellation, and an approval-controlled Docker inference lifecycle (create, start, stop and remove). GGUF import, persistent storage, operator sessions, permission grants, audit logging and isolated inference networking are implemented. The desktop/web UI, RAG/Memory service, reference inference image, live Docker integration tests and measured performance benchmarks remain outstanding.
+**Project status:** Qwark is an early Rust-core foundation, not yet a finished end-user application. The authenticated loopback API now exposes conversation CRUD, token-streaming chat with explicit cancellation, and an approval-controlled Docker inference lifecycle (create, start, stop and remove). GGUF import, persistent storage, a single local owner account, persistent revocable sessions, permission grants, audit logging and isolated inference networking are implemented. The local web workspace includes first-run account creation, sign-in, chat, component lists and health/model status. RAG/Memory, multi-user account management, plugin management, a maintained reference inference image, live Docker integration tests and measured performance benchmarks remain outstanding.
 
 ## Vision
 
@@ -192,11 +192,11 @@ The repository contains an initial technical foundation. Technologies and integr
 | Area | Status |
 |---|---|
 | Vision and overall architecture | Under design |
-| Rust core and local API | Loopback API; one-time operator pairing, 12-hour in-memory bearer sessions, CSRF checks for non-safe methods; conversation CRUD and SSE chat; approval-controlled inference create/start/stop/remove; component catalogue, cached host telemetry and runtime status |
-| Local application state | Per-user data directory, SQLite schema migration v1, GGUF model catalogue/import, persistent conversations/messages and JSON settings; authenticated conversation API and streaming chat are wired. SQLite work is offloaded from Tokio workers and history reads are bounded |
+| Rust core and local API | Loopback API; single-owner local signup/sign-in, PBKDF2-HMAC-SHA256 password hashes, 30-day SQLite-backed HttpOnly sessions and CSRF checks for non-safe methods; conversation CRUD and SSE chat; approval-controlled inference create/start/stop/remove; component catalogue, cached host telemetry and runtime status |
+| Local application state | Per-user data directory, SQLite schema migration v2, GGUF model catalogue/import, persistent conversations/messages and JSON settings; authenticated conversation API and streaming chat are wired. SQLite work is offloaded from Tokio workers and history reads are bounded |
 | Permission policy | Persistent grants are separate from manifest requests; the Core reconciles requests with the live catalogue and removes grants for removed or no-longer-declared permissions |
 | Docker adapter | Absolute executable path, minimal environment allowlist, inspected default context, rejection of remote endpoints, explicit local endpoint pinning, restrictive creation, owner labels and ownership checks on every lifecycle mutation |
-| User interface | Not started |
+| User interface | Initial local web workspace with first-run signup/sign-in, chat, component and health views |
 | Component registry and manifest | Initial `qwark/v1` schema, local discovery and declared dependencies |
 | Component manager | Controlled local installation, listing, dependency ordering and protected uninstall |
 | Runtime abstraction | Docker and Podman discovery, persisted executable configuration, 15-second background health monitoring, transition logs and deterministic healthy-runtime selection; Docker lifecycle only |
@@ -221,13 +221,13 @@ cargo check --locked --workspace
 cargo test --locked --workspace
 ```
 
-Start the local API:
+Start Qwark Core and its bundled local web interface:
 
 ```bash
 cargo run --locked -p qwark-core
 ```
 
-The API binds to `http://127.0.0.1:4317` by default; set `QWARK_API_PORT` to choose another local port. Sensitive approval challenges are printed to the Core terminal and must be entered separately by the operator; they are not returned by the approval API. Components are discovered from immediate subdirectories of `./components` relative to the current working directory, or from the absolute path configured by `QWARK_COMPONENTS_DIR`; each contains `component.yaml` or `component.yml`. The catalogue is refreshed in the background every 2 seconds, so successful CLI installs and removals become visible without restarting the Core.
+Open `http://127.0.0.1:4317` in your browser. The interface is served directly by Qwark Core; pair it with the one-time code printed in the terminal. The Models workspace supports GGUF upload, catalogue display, model selection, and approval-gated inference container creation/start/stop. The one-time approval challenge remains displayed in the Core terminal and must be entered in the browser dialog. The API and UI bind to loopback only. The API binds to `http://127.0.0.1:4317` by default; set `QWARK_API_PORT` to choose another local port. Sensitive approval challenges are printed to the Core terminal and must be entered separately by the operator; they are not returned by the approval API. Components are discovered from immediate subdirectories of `./components` relative to the current working directory, or from the absolute path configured by `QWARK_COMPONENTS_DIR`; each contains `component.yaml` or `component.yml`. The catalogue is refreshed in the background every 2 seconds, so successful CLI installs and removals become visible without restarting the Core.
 
 The `examples/hello-skill` directory demonstrates the manifest format but is not installed or loaded automatically.
 
@@ -257,9 +257,18 @@ cargo run --locked -p qwark-core -- --version
 
 ### Local API endpoints
 
+- `GET /`: bundled Qwark web workspace (public static shell; local account authentication required for API access).
+- `GET /assets/app.css` and `GET /assets/app.js`: bundled interface assets.
 - `GET /health`: service health.
+- `GET /v1/auth/status`: reports whether first-run account setup is required.
+- `POST /v1/auth/register`: creates the single local owner account on first launch.
+- `POST /v1/auth/login`: signs in with the local username and password.
+- `GET /v1/auth/me`: validates the HttpOnly session cookie and refreshes the CSRF token.
+- `POST /v1/auth/logout`: revokes the current session.
 - `GET /v1/components`: discovered and validated component manifests.
 - `GET /v1/models`: imported model catalogue (metadata only).
+- `POST /v1/models/import`: authenticated multipart GGUF upload (streamed to a temporary file, validated and copied into managed storage; 64 GiB request limit).
+- `GET /v1/models/{model_id}/container`: current Core-process model-to-container association.
 - `GET /v1/host/resources`: cached host CPU topology, memory and disk snapshot (refreshed in the background approximately every 2 seconds).
 - `GET /v1/runtimes`: read-only Docker and Podman health status plus explicit capability flags.
 - `GET /v1/inference/containers`: containers owned by the Core inference component.
@@ -271,9 +280,9 @@ cargo run --locked -p qwark-core -- --version
 - `POST /v1/inference/containers/{container_id}/remove/requests` and `/remove/execute`: request approval and remove an inference container.
 - `GET /v1/conversations`, `POST /v1/conversations`, `GET /v1/conversations/{id}`, `PUT /v1/conversations/{id}` and `DELETE /v1/conversations/{id}`: persistent conversation management.
 - `POST /v1/conversations/{id}/messages`: send a message and receive Server-Sent Events (`token`, `done`, `error` or `cancelled`); the response includes `X-QWARK-Request-ID`.
-- `DELETE /v1/chat/requests/{request_id}`: cancel an active generation (requires the operator bearer token and CSRF header).
+- `DELETE /v1/chat/requests/{request_id}`: cancel an active generation (requires the local session cookie and CSRF header).
 
-The API rejects non-loopback Host and Origin values, caps request bodies at 16 KiB, limits concurrency and applies a 10-second timeout to ordinary handlers. Chat and inference start have a bounded 5-minute-30-second timeout; other Docker execution routes have a 75-second timeout. `GET /health` is unauthenticated for local supervision. `POST /v1/session` exchanges a one-time pairing code printed by the foreground Core for a 12-hour in-memory bearer session and CSRF token. All other routes require the bearer token; non-safe methods also require `X-QWARK-CSRF`. `DELETE /v1/session` revokes the current session. Pairing is loopback-only and rate-limited. See [Local operator sessions](docs/architecture/operator-sessions.md). This is not remote authentication and does not make LAN, reverse-proxy or tunnel exposure safe.
+The API rejects non-loopback Host and Origin values, caps request bodies at 16 KiB, limits concurrency and applies a 10-second timeout to ordinary handlers. Chat and inference start have a bounded 5-minute-30-second timeout; other Docker execution routes have a 75-second timeout. `GET /health` is unauthenticated for local supervision. `GET /v1/auth/status`, `POST /v1/auth/register` and `POST /v1/auth/login` are the only public authentication routes. Registration is allowed only until the first local owner account is created. Passwords are stored as PBKDF2-HMAC-SHA256 hashes (600,000 iterations, unique random salts). Successful registration/sign-in issues a 30-day opaque session in an HttpOnly, SameSite=Strict cookie; only its SHA-256 digest is stored in SQLite. `GET /v1/auth/me` rotates the CSRF token, and `POST /v1/auth/logout` revokes the current session. All other routes require the session cookie; non-safe methods also require `X-QWARK-CSRF`. Login attempts are rate-limited. See [Local account authentication](docs/architecture/local-authentication.md). This is not remote authentication and does not make LAN, reverse-proxy or tunnel exposure safe.
 
 The Docker adapter checks Engine availability, lists containers owned by the Core inference component, and creates containers from immutable image digests using a restrictive profile. The public API exposes only the inference workload lifecycle; generic component container lifecycle is not exposed. The built-in `qwark-core-inference` component has a scoped `container_management` grant so the Core can manage its own workload, but every create, start, stop and remove action still requires a separate, one-time operator approval. Approval tickets expire within 15 minutes, are bound to the exact operation payload and are consumed once. The queue is capped at 1,024 pending tickets globally and 32 per component, with per-minute request limits.
 
