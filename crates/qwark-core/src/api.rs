@@ -1594,7 +1594,7 @@ mod tests {
                     .method("POST")
                     .uri(format!("/v1/conversations/{conversation_id}/messages"))
                     .header(header::HOST, "127.0.0.1:4317")
-                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::COOKIE, &cookie)
                     .header("x-qwark-csrf", &csrf_token)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
@@ -1618,7 +1618,7 @@ mod tests {
                     .method("POST")
                     .uri(format!("/v1/conversations/{conversation_id}/messages"))
                     .header(header::HOST, "127.0.0.1:4317")
-                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::COOKIE, &cookie)
                     .header("x-qwark-csrf", &csrf_token)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
@@ -1649,7 +1649,7 @@ mod tests {
                     .method("DELETE")
                     .uri("/v1/chat/requests/request-test")
                     .header(header::HOST, "127.0.0.1:4317")
-                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::COOKIE, &cookie)
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1664,7 +1664,7 @@ mod tests {
                     .method("DELETE")
                     .uri("/v1/chat/requests/request-test")
                     .header(header::HOST, "127.0.0.1:4317")
-                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::COOKIE, &cookie)
                     .header("x-qwark-csrf", &csrf_token)
                     .body(Body::empty())
                     .unwrap(),
