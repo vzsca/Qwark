@@ -69,7 +69,7 @@ fn contains_yaml_anchor_or_alias(input: &str) -> bool {
 
     while let Some(character) = chars.next() {
         if comment {
-            if character == '\\n' {
+            if character == '\n' {
                 comment = false;
                 previous = Some(character);
             }
@@ -78,7 +78,7 @@ fn contains_yaml_anchor_or_alias(input: &str) -> bool {
         if double_quoted {
             if escaped {
                 escaped = false;
-            } else if character == '\\\\' {
+            } else if character == '\\' {
                 escaped = true;
             } else if character == '"' {
                 double_quoted = false;
