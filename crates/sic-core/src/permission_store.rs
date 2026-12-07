@@ -105,9 +105,12 @@ impl PermissionStore {
             .data
             .lock()
             .map_err(|_| PermissionStoreError::LockPoisoned)?;
-        let requested = data.requested.entry(manifest.id.clone()).or_default();
+        let mut candidate = data.clone();
+        let requested = candidate.requested.entry(manifest.id.clone()).or_default();
         requested.extend(manifest.permissions.iter().cloned());
-        self.persist(&data)
+        self.persist(&candidate)?;
+        *data = candidate;
+        Ok(())
     }
 
     /// Grants one permission only if the component explicitly requested it.
@@ -130,11 +133,14 @@ impl PermissionStore {
         if !was_requested {
             return Err(PermissionStoreError::PermissionNotRequested);
         }
-        data.granted
+        let mut candidate = data.clone();
+        candidate.granted
             .entry(component_id.to_owned())
             .or_default()
             .insert(permission);
-        self.persist(&data)
+        self.persist(&candidate)?;
+        *data = candidate;
+        Ok(())
     }
 
     pub fn revoke(
@@ -149,12 +155,14 @@ impl PermissionStore {
             .data
             .lock()
             .map_err(|_| PermissionStoreError::LockPoisoned)?;
-        let removed = data
+        let mut candidate = data.clone();
+        let removed = candidate
             .granted
             .get_mut(component_id)
             .is_some_and(|granted| granted.remove(permission));
         if removed {
-            self.persist(&data)?;
+            self.persist(&candidate)?;
+            *data = candidate;
         }
         Ok(removed)
     }
