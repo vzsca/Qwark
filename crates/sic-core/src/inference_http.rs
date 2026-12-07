@@ -392,10 +392,10 @@ mod tests {
     #[tokio::test]
     async fn openai_backend_posts_to_local_chat_completions_and_reads_response() {
         let body = concat!(
-            "data: {\\"choices\\":[{\\"delta\\":{\\"content\\":\\"Hello from the local model\\"}}]}\\n",
-            "\\n",
-            "data: [DONE]\\n",
-            "\\n"
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hello from the local model\"}}]}\n",
+            "\n",
+            "data: [DONE]\n",
+            "\n"
         );
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
