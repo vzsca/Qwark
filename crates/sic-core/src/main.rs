@@ -1,31 +1,99 @@
-use std::{env, error::Error, net::SocketAddr, path::Path};
+use std::{env, error::Error, io, net::SocketAddr, path::Path};
 
 use sic_core::{api, manager::ComponentManager, registry::Registry};
 
-fn component_manager() -> ComponentManager {
-    ComponentManager::new("./components")
+enum CliCommand {
+    Serve,
+    Help,
+    Version,
+    Components(ComponentsCommand),
 }
 
-fn run_component_command(args: &[String]) -> Result<bool, Box<dyn Error>> {
-    if args.first().map(String::as_str) != Some("components") {
-        return Ok(false);
-    }
+enum ComponentsCommand {
+    Help,
+    List,
+    Install(String),
+    Uninstall(String),
+    Order,
+}
 
-    let manager = component_manager();
-    match args.get(1).map(String::as_str) {
-        Some("list") => {
-            for (id, component) in manager.list()? {
-                println!(
-                    "{} {} ({:?})",
-                    id, component.manifest.version, component.manifest.kind
-                );
+fn parse_args(args: &[String]) -> Result<CliCommand, String> {
+    match args.first().map(String::as_str) {
+        None => Ok(CliCommand::Serve),
+        Some("--help" | "-h" | "help") => Ok(CliCommand::Help),
+        Some("--version" | "-V" | "version") if args.len() == 1 => Ok(CliCommand::Version),
+        Some("components") => {
+            let command = match args.get(1).map(String::as_str) {
+                None | Some("--help" | "-h" | "help") if args.len() <= 2 => {
+                    ComponentsCommand::Help
+                }
+                Some("list") if args.len() == 2 => ComponentsCommand::List,
+                Some("install") if args.len() == 3 => {
+                    ComponentsCommand::Install(args[2].clone())
+                }
+                Some("uninstall") if args.len() == 3 => {
+                    ComponentsCommand::Uninstall(args[2].clone())
+                }
+                Some("order") if args.len() == 2 => ComponentsCommand::Order,
+                Some("list" | "install" | "uninstall" | "order") => {
+                    return Err("invalid number of arguments for components command".into());
+                }
+                Some(other) => return Err(format!("unknown components command '{other}'")),
+            };
+            Ok(CliCommand::Components(command))
+        }
+        Some(other) => Err(format!("unknown command '{other}'. Run 'sic-core --help'.")),
+    }
+}
+
+fn print_help() {
+    println!(
+        "Software IA Container
+
+Usage:
+  sic-core                         Start the local core API
+  sic-core components <command>    Manage installed components
+  sic-core --help                  Show this help
+  sic-core --version               Show the version
+
+Component commands:
+  components list
+  components install <package-directory>
+  components uninstall <component-id>
+  components order
+
+The API listens on http://127.0.0.1:4317."
+    );
+}
+
+fn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
+    let manager = ComponentManager::new("./components");
+
+    match command {
+        ComponentsCommand::Help => {
+            println!(
+                "Usage:
+  sic-core components list
+  sic-core components install <package-directory>
+  sic-core components uninstall <component-id>
+  sic-core components order"
+            );
+        }
+        ComponentsCommand::List => {
+            let components = manager.list()?;
+            if components.is_empty() {
+                println!("No components installed.");
+            } else {
+                for (id, component) in components {
+                    println!(
+                        "{id} {} ({:?})",
+                        component.manifest.version, component.manifest.kind
+                    );
+                }
             }
         }
-        Some("install") => {
-            let source = args
-                .get(2)
-                .ok_or("usage: sic-core components install <package-directory>")?;
-            let installed = manager.install(Path::new(source))?;
+        ComponentsCommand::Install(source) => {
+            let installed = manager.install(Path::new(&source))?;
             println!(
                 "Installed {} {} into {}",
                 installed.manifest.id,
@@ -33,56 +101,107 @@ fn run_component_command(args: &[String]) -> Result<bool, Box<dyn Error>> {
                 installed.directory.display()
             );
         }
-        Some("uninstall") => {
-            let id = args
-                .get(2)
-                .ok_or("usage: sic-core components uninstall <component-id>")?;
-            manager.uninstall(id)?;
+        ComponentsCommand::Uninstall(id) => {
+            manager.uninstall(&id)?;
             println!("Uninstalled {id}");
         }
-        Some("order") => {
+        ComponentsCommand::Order => {
             for id in manager.installation_order()? {
                 println!("{id}");
             }
         }
-        _ => {
-            eprintln!("Usage:");
-            eprintln!("  sic-core components list");
-            eprintln!("  sic-core components install <package-directory>");
-            eprintln!("  sic-core components uninstall <component-id>");
-            eprintln!("  sic-core components order");
-        }
     }
 
-    Ok(true)
+    Ok(())
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
-    if run_component_command(&args)? {
-        return Ok(());
+    match parse_args(&args).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))? {
+        CliCommand::Help => print_help(),
+        CliCommand::Version => println!("sic-core {}", env!("CARGO_PKG_VERSION")),
+        CliCommand::Components(command) => run_components(command)?,
+        CliCommand::Serve => {
+            tracing_subscriber::fmt()
+                .with_env_filter(
+                    tracing_subscriber::EnvFilter::try_from_default_env()
+                        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+                )
+                .init();
+
+            let mut registry = Registry::default();
+            let issues = registry.load_directory(Path::new("./components"))?;
+            for issue in issues {
+                tracing::warn!(
+                    path = %issue.path.display(),
+                    error = %issue.message,
+                    "Component manifest skipped"
+                );
+            }
+            tracing::info!(count = registry.len(), "Component registry loaded");
+
+            let address = SocketAddr::from(([127, 0, 0, 1], 4317));
+            let listener = tokio::net::TcpListener::bind(address).await?;
+            tracing::info!(%address, "Software IA Container core listening");
+
+            axum::serve(listener, api::router(registry)).await?;
+        }
     }
 
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
-
-    let mut registry = Registry::default();
-    let issues = registry.load_directory(Path::new("./components"))?;
-    for issue in issues {
-        tracing::warn!(path = %issue.path.display(), error = %issue.message, "Component manifest skipped");
-    }
-    tracing::info!(count = registry.len(), "Component registry loaded");
-
-    // The first development version binds to loopback only.
-    let address = SocketAddr::from(([127, 0, 0, 1], 4317));
-    let listener = tokio::net::TcpListener::bind(address).await?;
-    tracing::info!(%address, "Software IA Container core listening");
-
-    axum::serve(listener, api::router(registry)).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn no_arguments_starts_the_server() {
+        assert!(matches!(parse_args(&args(&[])), Ok(CliCommand::Serve)));
+    }
+
+    #[test]
+    fn parses_component_commands() {
+        assert!(matches!(
+            parse_args(&args(&["components", "list"])),
+            Ok(CliCommand::Components(ComponentsCommand::List))
+        ));
+        assert!(matches!(
+            parse_args(&args(&["components", "install", "./my-plugin"])),
+            Ok(CliCommand::Components(ComponentsCommand::Install(_)))
+        ));
+        assert!(matches!(
+            parse_args(&args(&["components", "uninstall", "my-plugin"])),
+            Ok(CliCommand::Components(ComponentsCommand::Uninstall(_)))
+        ));
+        assert!(matches!(
+            parse_args(&args(&["components", "order"])),
+            Ok(CliCommand::Components(ComponentsCommand::Order))
+        ));
+    }
+
+    #[test]
+    fn rejects_unknown_commands_and_extra_arguments() {
+        assert!(parse_args(&args(&["componets", "list"])).is_err());
+        assert!(parse_args(&args(&["components", "list", "unexpected"])).is_err());
+        assert!(parse_args(&args(&["components", "install"])).is_err());
+    }
+
+    #[test]
+    fn supports_help_and_version() {
+        assert!(matches!(parse_args(&args(&["--help"])), Ok(CliCommand::Help)));
+        assert!(matches!(
+            parse_args(&args(&["components", "--help"])),
+            Ok(CliCommand::Components(ComponentsCommand::Help))
+        ));
+        assert!(matches!(
+            parse_args(&args(&["--version"])),
+            Ok(CliCommand::Version)
+        ));
+    }
 }
