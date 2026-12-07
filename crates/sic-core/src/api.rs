@@ -24,13 +24,12 @@ use crate::{
     chat::{ChatError, ChatService},
     controller::{ControllerError, RuntimeController},
     host_monitor::{HostResourceProvider, HostResourceSnapshot, SystemHostResourceProvider},
-    manifest::{ComponentKind, ComponentManifest, INFERENCE_COMPONENT_ID, Permission, RuntimeKind},
+    manifest::{INFERENCE_COMPONENT_ID, Permission},
     manifest::ComponentManifest,
     operator_session::{OperatorSessions, SessionError},
     permission_store::PermissionStore,
     registry::Registry,
     model_manager::ModelManager,
-    permission::PermissionSet,
     resource_manager::{ResourceManager, ResourceVector},
     runtime::{ContainerRuntimeAdapter, DockerRuntime, RuntimeInfo},
     runtime_config::RuntimeConfig,
@@ -547,6 +546,203 @@ async fn revoke_operator_session(
     } else {
         StatusCode::UNAUTHORIZED
     }
+}
+
+#[derive(serde::Deserialize)]
+struct InferenceCreateRequest {
+    model_id: String,
+    profile: crate::workload::WorkloadProfile,
+}
+
+#[derive(serde::Deserialize)]
+struct InferenceStartRequest {
+    approval_id: String,
+}
+
+#[derive(serde::Deserialize)]
+struct ConversationCreateRequest {
+    title: String,
+}
+
+#[derive(serde::Deserialize)]
+struct SendMessageRequest {
+    model_id: String,
+    content: String,
+}
+
+fn controller_status(error: &ControllerError) -> StatusCode {
+    match error {
+        ControllerError::PermissionNotGranted => StatusCode::FORBIDDEN,
+        ControllerError::ApprovalUnavailable | ControllerError::ApprovalMismatch => {
+            StatusCode::CONFLICT
+        }
+        ControllerError::Resource(_) => StatusCode::INSUFFICIENT_STORAGE,
+        ControllerError::ModelManager(_) => StatusCode::NOT_FOUND,
+        _ => StatusCode::BAD_REQUEST,
+    }
+}
+
+async fn request_inference_create(
+    State(state): State<ApiState>,
+    Json(request): Json<InferenceCreateRequest>,
+) -> Result<Json<crate::approval::PendingApproval>, StatusCode> {
+    let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let model_manager = state.model_manager.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let approval = controller
+        .request_inference_create(
+            INFERENCE_COMPONENT_ID,
+            &request.profile,
+            &request.model_id,
+            &model_manager,
+            5 * 60 * 1000,
+        )
+        .map_err(|error| controller_status(&error))?;
+    Ok(Json(approval))
+}
+
+async fn approve_action(
+    State(state): State<ApiState>,
+    Path(approval_id): Path<String>,
+) -> StatusCode {
+    let Some(controller) = state.controller else {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    };
+    match controller.approve(&approval_id, "local_operator") {
+        Ok(true) => StatusCode::NO_CONTENT,
+        Ok(false) => StatusCode::CONFLICT,
+        Err(error) => controller_status(&error),
+    }
+}
+
+async fn execute_inference_create(
+    State(state): State<ApiState>,
+    Path(approval_id): Path<String>,
+    Json(request): Json<InferenceCreateRequest>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let model_manager = state.model_manager.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let result = controller
+        .execute_inference_create(
+            &approval_id,
+            INFERENCE_COMPONENT_ID,
+            &request.profile,
+            &request.model_id,
+            &model_manager,
+        )
+        .await
+        .map_err(|error| controller_status(&error))?;
+    Ok(Json(serde_json::json!({
+        "container_id": result.value,
+        "audit_warning": result.audit_warning
+    })))
+}
+
+async fn request_inference_start(
+    State(state): State<ApiState>,
+    Path(container_id): Path<String>,
+) -> Result<Json<crate::approval::PendingApproval>, StatusCode> {
+    let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let approval = controller
+        .request_start(INFERENCE_COMPONENT_ID, &container_id, 5 * 60 * 1000)
+        .map_err(|error| controller_status(&error))?;
+    Ok(Json(approval))
+}
+
+async fn execute_inference_start(
+    State(state): State<ApiState>,
+    Path(container_id): Path<String>,
+    Json(request): Json<InferenceStartRequest>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let result = controller
+        .execute_start(
+            &request.approval_id,
+            INFERENCE_COMPONENT_ID,
+            &container_id,
+        )
+        .await
+        .map_err(|error| controller_status(&error))?;
+    Ok(Json(serde_json::json!({
+        "started": true,
+        "audit_warning": result.audit_warning
+    })))
+}
+
+async fn create_conversation(
+    State(state): State<ApiState>,
+    Json(request): Json<ConversationCreateRequest>,
+) -> Result<(StatusCode, Json<Conversation>), StatusCode> {
+    let chat = state.chat.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let conversation = tokio::task::spawn_blocking(move || chat.create_conversation(&request.title))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    Ok((StatusCode::CREATED, Json(conversation)))
+}
+
+async fn list_conversations(
+    State(state): State<ApiState>,
+) -> Result<Json<Vec<Conversation>>, StatusCode> {
+    let chat = state.chat.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let conversations = tokio::task::spawn_blocking(move || chat.list_conversations())
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(conversations))
+}
+
+async fn get_conversation(
+    State(state): State<ApiState>,
+    Path(conversation_id): Path<String>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let chat = state.chat.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let result = tokio::task::spawn_blocking(move || chat.get_conversation(&conversation_id))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    match result {
+        Some((conversation, messages)) => Ok(Json(serde_json::json!({
+            "conversation": conversation,
+            "messages": messages
+        }))),
+        None => Err(StatusCode::NOT_FOUND),
+    }
+}
+
+async fn delete_conversation(
+    State(state): State<ApiState>,
+    Path(conversation_id): Path<String>,
+) -> StatusCode {
+    let Some(chat) = state.chat else {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    };
+    match tokio::task::spawn_blocking(move || chat.delete_conversation(&conversation_id)).await {
+        Ok(Ok(true)) => StatusCode::NO_CONTENT,
+        Ok(Ok(false)) => StatusCode::NOT_FOUND,
+        Ok(Err(_)) | Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+async fn send_message(
+    State(state): State<ApiState>,
+    Path(conversation_id): Path<String>,
+    Json(request): Json<SendMessageRequest>,
+) -> Result<Json<Message>, StatusCode> {
+    if request.content.trim().is_empty() || request.content.len() > 12 * 1024 {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let chat = state.chat.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let message = chat
+        .send_message(&conversation_id, &request.model_id, &request.content)
+        .await
+        .map_err(|error| match error {
+            ChatError::ConversationNotFound(_) | ChatError::ModelNotFound(_) => {
+                StatusCode::NOT_FOUND
+            }
+            ChatError::Backend(_) => StatusCode::SERVICE_UNAVAILABLE,
+            ChatError::Storage(_) | ChatError::Worker(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        })?;
+    Ok(Json(message))
 }
 
 async fn health() -> Json<serde_json::Value> {
