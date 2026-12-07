@@ -854,6 +854,7 @@ impl DockerRuntime {
                 "invalid component or approval identifier".into(),
             ));
         }
+        self.require_secure_inference_engine().await?;
         let args = Self::build_inference_workload_args(
             profile,
             model_directory,
@@ -861,7 +862,7 @@ impl DockerRuntime {
             approval_id,
         )?;
         let network_name = self.ensure_inference_network(component_id, approval_id).await?;
-        let id = match self.run(&args).await {
+        let create_result = match self.run(&args).await {
             Ok(output) => {
                 let id = output.trim();
                 Self::validate_container_id(id)?;
@@ -870,7 +871,7 @@ impl DockerRuntime {
             Err(RuntimeError::Timeout) => {
                 // A daemon may have completed create after the CLI timeout.
                 // Recover only the unique container bearing this one-time ticket.
-                let output = self
+                match self
                     .run(&[
                         "ps".into(),
                         "-aq".into(),
@@ -878,20 +879,29 @@ impl DockerRuntime {
                         "--filter".into(),
                         format!("label=sic.approval={approval_id}"),
                     ])
-                    .await?;
-                let ids: Vec<_> = output
-                    .lines()
-                    .map(str::trim)
-                    .filter(|id| !id.is_empty())
-                    .collect();
-                if ids.len() != 1 {
-                    return Err(RuntimeError::Operation(
-                        "timed-out inference creation could not be recovered uniquely".into(),
-                    ));
+                    .await
+                {
+                    Ok(output) => {
+                        let ids: Vec<_> = output
+                            .lines()
+                            .map(str::trim)
+                            .filter(|id| !id.is_empty())
+                            .collect();
+                        if ids.len() == 1 {
+                            Self::validate_container_id(ids[0]).map(|()| ids[0].to_owned())
+                        } else {
+                            Err(RuntimeError::Operation(
+                                "timed-out inference creation could not be recovered uniquely".into(),
+                            ))
+                        }
+                    }
+                    Err(error) => Err(error),
                 }
-                Self::validate_container_id(ids[0])?;
-                ids[0].to_owned()
             }
+            Err(error) => Err(error),
+        };
+        let id = match create_result {
+            Ok(id) => id,
             Err(error) => {
                 if let Err(cleanup_error) = self
                     .remove_inference_network(component_id, approval_id)
