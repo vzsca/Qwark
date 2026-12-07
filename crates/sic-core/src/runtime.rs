@@ -215,7 +215,7 @@ pub(crate) trait ContainerRuntimeAdapter: RuntimeAdapter {
         id: &str,
         permissions: &PermissionSet,
         component_id: &str,
-    ) -> Result<(), RuntimeError>;
+    ) -> Result<Option<String>, RuntimeError>;
     async fn stop_container(
         &self,
         id: &str,
@@ -1225,7 +1225,7 @@ impl DockerRuntime {
         id: &str,
         permissions: &PermissionSet,
         component_id: &str,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Option<String>, RuntimeError> {
         Self::require_container_permission(permissions)?;
         self.verify_owner(id, component_id).await?;
         let inference_network = self.inference_container_network(id).await?;
@@ -1249,7 +1249,7 @@ impl DockerRuntime {
             }
             return Err(start_error);
         }
-        if let Some((_, network_name)) = inference_network {
+        let endpoint = if let Some((_, network_name)) = inference_network {
             let verification = match self
                 .run(&["inspect".into(), "--type=container".into(), id.into()])
                 .await
@@ -1258,7 +1258,7 @@ impl DockerRuntime {
                     &inspect,
                     &network_name,
                 )
-                .map(|_| ())
+                .map(Some)
                 .map_err(|error| {
                     RuntimeError::InvalidContainerSpec(format!(
                         "started inference container failed endpoint verification: {error}"
@@ -1266,21 +1266,26 @@ impl DockerRuntime {
                 }),
                 Err(error) => Err(error),
             };
-            if let Err(error) = verification {
-                if let Err(stop_error) = self
-                    .run(&["stop".into(), "--time".into(), "10".into(), id.into()])
-                    .await
-                {
-                    tracing::error!(
-                        container = %id,
-                        error = %stop_error,
-                        "Failed to stop inference container after endpoint verification failed"
-                    );
+            match verification {
+                Ok(endpoint) => endpoint,
+                Err(error) => {
+                    if let Err(stop_error) = self
+                        .run(&["stop".into(), "--time".into(), "10".into(), id.into()])
+                        .await
+                    {
+                        tracing::error!(
+                            container = %id,
+                            error = %stop_error,
+                            "Failed to stop inference container after endpoint verification failed"
+                        );
+                    }
+                    return Err(error);
                 }
-                return Err(error);
             }
-        }
-        Ok(())
+        } else {
+            None
+        };
+        Ok(endpoint)
     }
 
     pub(crate) async fn stop_container(
@@ -1385,7 +1390,7 @@ impl ContainerRuntimeAdapter for DockerRuntime {
         id: &str,
         permissions: &PermissionSet,
         component_id: &str,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Option<String>, RuntimeError> {
         DockerRuntime::start_container(self, id, permissions, component_id).await
     }
 
