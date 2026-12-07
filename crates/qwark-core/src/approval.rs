@@ -193,7 +193,7 @@ impl ApprovalQueue {
     }
 
     #[cfg(test)]
-    fn confirmation_code_for_test(&self, id: &str) -> Option<String> {
+    pub(crate) fn confirmation_code_for_test(&self, id: &str) -> Option<String> {
         self.pending.lock().ok()?.get(id).map(|record| record.confirmation_code.clone())
     }
 
