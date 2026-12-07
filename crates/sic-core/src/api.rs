@@ -945,10 +945,16 @@ mod tests {
 
         let components = state.components().await;
         assert_eq!(components.len(), 2);
-        assert!(components.iter().any(|component| component.id == "sample-skill"));
-        assert!(components
-            .iter()
-            .any(|component| component.id == INFERENCE_COMPONENT_ID));
+        assert!(
+            components
+                .iter()
+                .any(|component| component.id == "sample-skill")
+        );
+        assert!(
+            components
+                .iter()
+                .any(|component| component.id == INFERENCE_COMPONENT_ID)
+        );
         permissions
             .approve("sample-skill", Permission::Network)
             .unwrap();
