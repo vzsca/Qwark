@@ -273,8 +273,19 @@ impl RuntimeController {
             .map_err(Into::into)
     }
 
-    pub(crate) fn approve(&self, approval_id: &str, actor: &str) -> Result<bool, ControllerError> {
-        Ok(self.approvals.approve(approval_id, actor)?)
+    pub(crate) fn approve(
+        &self,
+        approval_id: &str,
+        actor: &str,
+        confirmation_code: &str,
+    ) -> Result<bool, ControllerError> {
+        Ok(self
+            .approvals
+            .approve(approval_id, actor, confirmation_code)?)
+    }
+
+    pub(crate) fn list_pending_approvals(&self) -> Result<Vec<PendingApproval>, ControllerError> {
+        Ok(self.approvals.list_pending()?)
     }
 
     pub(crate) fn deny(&self, approval_id: &str, actor: &str) -> Result<bool, ControllerError> {
@@ -810,6 +821,16 @@ mod tests {
         ))
     }
 
+    fn approve_for_test(controller: &RuntimeController, approval_id: &str) -> bool {
+        let code = controller
+            .approvals
+            .confirmation_code_for_test(approval_id)
+            .expect("test approval should have a confirmation code");
+        controller
+            .approve(approval_id, "local_operator", &code)
+            .expect("test approval should succeed")
+    }
+
     fn manifest() -> ComponentManifest {
         ComponentManifest {
             api_version: MANIFEST_API_VERSION.into(),
@@ -1019,7 +1040,7 @@ mod tests {
                 .await,
             Err(ControllerError::ApprovalUnavailable)
         ));
-        assert!(controller.approve(&request.id, "local_operator").unwrap());
+        assert!(approve_for_test(&controller, &request.id));
         assert!(matches!(
             controller
                 .execute_create(
@@ -1066,11 +1087,7 @@ mod tests {
                 60_000,
             )
             .unwrap();
-        assert!(
-            controller
-                .approve(&mismatch_request.id, "local_operator")
-                .unwrap()
-        );
+        assert!(approve_for_test(&controller, &mismatch_request.id));
         assert!(matches!(
             controller
                 .execute_inference_create(
@@ -1096,11 +1113,7 @@ mod tests {
                 60_000,
             )
             .unwrap();
-        assert!(
-            controller
-                .approve(&model_mismatch_request.id, "local_operator")
-                .unwrap()
-        );
+        assert!(approve_for_test(&controller, &model_mismatch_request.id));
         assert!(matches!(
             controller
                 .execute_inference_create(
@@ -1124,7 +1137,7 @@ mod tests {
                 60_000,
             )
             .unwrap();
-        assert!(controller.approve(&request.id, "local_operator").unwrap());
+        assert!(approve_for_test(&controller, &request.id));
         let container_id = controller
             .execute_inference_create(
                 &request.id,
@@ -1147,7 +1160,7 @@ mod tests {
         let start = controller
             .request_start("controller-test", &container_id, 60_000)
             .unwrap();
-        assert!(controller.approve(&start.id, "local_operator").unwrap());
+        assert!(approve_for_test(&controller, &start.id));
         controller
             .execute_start(&start.id, "controller-test", &container_id)
             .await
@@ -1167,7 +1180,7 @@ mod tests {
         let remove = controller
             .request_remove("controller-test", &container_id, 60_000)
             .unwrap();
-        assert!(controller.approve(&remove.id, "local_operator").unwrap());
+        assert!(approve_for_test(&controller, &remove.id));
         controller
             .execute_remove(&remove.id, "controller-test", &container_id)
             .await
@@ -1191,7 +1204,7 @@ mod tests {
         let create = controller
             .request_create("controller-test", &spec(), 60_000)
             .unwrap();
-        assert!(controller.approve(&create.id, "local_operator").unwrap());
+        assert!(approve_for_test(&controller, &create.id));
         let container_id = controller
             .execute_create(&create.id, "controller-test", &spec())
             .await
@@ -1205,7 +1218,7 @@ mod tests {
         let remove = controller
             .request_remove("controller-test", &container_id, 60_000)
             .unwrap();
-        assert!(controller.approve(&remove.id, "local_operator").unwrap());
+        assert!(approve_for_test(&controller, &remove.id));
         controller
             .execute_remove(&remove.id, "controller-test", &container_id)
             .await
@@ -1241,7 +1254,7 @@ mod tests {
                 60_000,
             )
             .unwrap();
-        assert!(controller.approve(&request.id, "local_operator").unwrap());
+        assert!(approve_for_test(&controller, &request.id));
         controller
             .execute_start(
                 &request.id,
@@ -1287,7 +1300,7 @@ mod tests {
                 60_000,
             )
             .unwrap();
-        assert!(controller.approve(&request.id, "local_operator").unwrap());
+        assert!(approve_for_test(&controller, &request.id));
         permissions
             .revoke("controller-test", &Permission::ContainerManagement)
             .unwrap();

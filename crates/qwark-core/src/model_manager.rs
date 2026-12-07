@@ -100,6 +100,16 @@ impl ModelManager {
         let id = Uuid::new_v4().to_string();
         let filename = format!("{id}.gguf");
         let destination = self.paths.models.join(&filename);
+        let available = fs2::available_space(&self.paths.models)?;
+        if available < expected_size {
+            return Err(ModelManagerError::Io(io::Error::new(
+                io::ErrorKind::StorageFull,
+                format!(
+                    "insufficient free space: need {expected_size} bytes, have {available} bytes"
+                ),
+            )));
+        }
+
         let mut output_options = OpenOptions::new();
         output_options.write(true).create_new(true);
         configure_no_follow(&mut output_options);
@@ -166,8 +176,34 @@ impl ModelManager {
         let mut options = OpenOptions::new();
         options.read(true);
         configure_no_follow(&mut options);
-        let file = options.open(&path)?;
-        validate_regular_file(&file)?;
+        let mut file = options.open(&path)?;
+        let metadata = validate_regular_file(&file)?;
+        if metadata.len() != model.size_bytes {
+            return Err(ModelManagerError::InvalidInput(
+                "model file size no longer matches its catalogue record",
+            ));
+        }
+        let expected_hash = model
+            .sha256
+            .as_deref()
+            .ok_or(ModelManagerError::InvalidInput(
+                "model catalogue record has no SHA-256 digest",
+            ))?;
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
+        loop {
+            let read = file.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+        let actual_hash = format!("{:x}", hasher.finalize());
+        if actual_hash != expected_hash {
+            return Err(ModelManagerError::InvalidInput(
+                "model file SHA-256 no longer matches its catalogue record",
+            ));
+        }
         let canonical = fs::canonicalize(&path)?;
         if canonical.parent() != Some(root.as_path()) {
             return Err(ModelManagerError::InvalidInput(
@@ -292,7 +328,10 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        env::temp_dir().join(format!("qwark-model-manager-{}-{nonce}", std::process::id()))
+        env::temp_dir().join(format!(
+            "qwark-model-manager-{}-{nonce}",
+            std::process::id()
+        ))
     }
 
     #[test]

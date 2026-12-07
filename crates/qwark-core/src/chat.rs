@@ -9,6 +9,7 @@ use thiserror::Error;
 use crate::storage::{AppStorage, Conversation, Message, ModelRecord, StorageError};
 
 const MAX_CONTEXT_MESSAGES: usize = 64;
+const MAX_CONTEXT_TOKENS_ESTIMATE: usize = 32 * 1024;
 const MAX_CONTEXT_BYTES: usize = 2 * 1024 * 1024;
 
 /// A provider that generates one assistant response from a managed model and
@@ -210,14 +211,22 @@ async fn wait_for_cancellation(cancellation: &mut watch::Receiver<bool>) {
 fn bounded_context(history: &[Message]) -> Vec<Message> {
     let mut selected = Vec::new();
     let mut bytes = 0usize;
+    let mut estimated_tokens = 0usize;
 
     for message in history.iter().rev().take(MAX_CONTEXT_MESSAGES) {
         let message_bytes = message.content.len();
-        if !selected.is_empty() && bytes.saturating_add(message_bytes) > MAX_CONTEXT_BYTES {
+        // Conservative heuristic (roughly four UTF-8 bytes per token); the
+        // backend still enforces the model's actual n_ctx limit.
+        let message_tokens = message.content.chars().count().saturating_add(3) / 4;
+        if !selected.is_empty()
+            && (bytes.saturating_add(message_bytes) > MAX_CONTEXT_BYTES
+                || estimated_tokens.saturating_add(message_tokens) > MAX_CONTEXT_TOKENS_ESTIMATE)
+        {
             break;
         }
         selected.push(message.clone());
         bytes = bytes.saturating_add(message_bytes);
+        estimated_tokens = estimated_tokens.saturating_add(message_tokens);
     }
 
     selected.reverse();
@@ -500,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn context_is_bounded_by_count_and_bytes() {
+    fn context_is_bounded_by_count_bytes_and_estimated_tokens() {
         let messages: Vec<Message> = (0..70)
             .map(|index| Message {
                 id: index.to_string(),

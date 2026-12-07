@@ -201,7 +201,7 @@ Runtime configuration:
   Default: ./qwark-runtime.json (missing file uses built-in executable discovery)
   Override: QWARK_RUNTIME_CONFIG (must be an absolute path)
 
-The API listens on http://127.0.0.1:4317."
+The API listens on http://127.0.0.1:4317 by default. Override with QWARK_API_PORT."
     );
 }
 
@@ -407,7 +407,19 @@ async fn run() -> Result<(), Box<dyn Error>> {
             println!("Local operator pairing code (one-time; keep it private): {pairing_code}");
             let operator_sessions = Arc::new(operator_sessions);
 
-            let address = SocketAddr::from(([127, 0, 0, 1], 4317));
+            let port = env::var("QWARK_API_PORT")
+                .ok()
+                .map(|value| value.parse::<u16>())
+                .transpose()?
+                .unwrap_or(4317);
+            if port == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "QWARK_API_PORT must be between 1 and 65535",
+                )
+                .into());
+            }
+            let address = SocketAddr::from(([127, 0, 0, 1], port));
             let listener = tokio::net::TcpListener::bind(address).await?;
             tracing::info!(%address, "Qwark core listening");
 

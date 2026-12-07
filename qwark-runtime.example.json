@@ -1,4 +1,5 @@
 {
   "docker_executable": "/usr/bin/docker",
-  "podman_executable": "/usr/bin/podman"
+  "podman_executable": "/usr/bin/podman",
+  "inference_image": "ghcr.io/qwark/inference@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 }

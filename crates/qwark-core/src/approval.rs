@@ -5,6 +5,7 @@ use std::{
 };
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::{
     audit::{AuditEvent, AuditLog},
@@ -51,6 +52,9 @@ struct ApprovalRecord {
     approval: PendingApproval,
     payload: Value,
     approved_by: Option<String>,
+    confirmation_hash: [u8; 32],
+    #[cfg(test)]
+    confirmation_code: String,
     processing: bool,
     expires_at: Instant,
 }
@@ -119,6 +123,8 @@ impl ApprovalQueue {
         let now = now_ms();
         let expiry = now_instant + Duration::from_millis(ttl_ms);
         let id = format!("ap-{}", uuid::Uuid::new_v4().simple());
+        let confirmation_code = uuid::Uuid::new_v4().simple().to_string();
+        let confirmation_hash: [u8; 32] = Sha256::digest(confirmation_code.as_bytes()).into();
         let approval = PendingApproval {
             id: id.clone(),
             component_id: component_id.to_owned(),
@@ -148,6 +154,9 @@ impl ApprovalQueue {
                     approval: approval.clone(),
                     payload: payload.clone(),
                     approved_by: None,
+                    confirmation_hash,
+                    #[cfg(test)]
+                    confirmation_code: confirmation_code.clone(),
                     processing: true,
                     expires_at: expiry,
                 },
@@ -179,15 +188,34 @@ impl ApprovalQueue {
         if let Some(record) = pending.get_mut(&id) {
             record.processing = false;
         }
+        tracing::warn!(approval_id = %id, component = %component_id, confirmation_code = %confirmation_code, "OUT-OF-BAND APPROVAL REQUIRED — enter this code in the local Qwark operator interface");
         Ok(approval)
     }
 
-    pub(crate) fn approve(&self, id: &str, actor: &str) -> Result<bool, ApprovalError> {
+    #[cfg(test)]
+    pub(crate) fn confirmation_code_for_test(&self, id: &str) -> Option<String> {
+        self.pending
+            .lock()
+            .ok()?
+            .get(id)
+            .map(|record| record.confirmation_code.clone())
+    }
+
+    pub(crate) fn approve(
+        &self,
+        id: &str,
+        actor: &str,
+        confirmation_code: &str,
+    ) -> Result<bool, ApprovalError> {
         if actor.trim().is_empty() || actor.len() > 128 {
             return Err(ApprovalError::InvalidRequest(
                 "invalid approval actor".into(),
             ));
         }
+        if confirmation_code.is_empty() || confirmation_code.len() > 64 {
+            return Ok(false);
+        }
+        let supplied_hash: [u8; 32] = Sha256::digest(confirmation_code.as_bytes()).into();
         let (component_id, payload, expired) = {
             let mut pending = self
                 .pending
@@ -196,7 +224,10 @@ impl ApprovalQueue {
             let Some(record) = pending.get_mut(id) else {
                 return Ok(false);
             };
-            if record.processing || record.approved_by.is_some() {
+            if record.processing
+                || record.approved_by.is_some()
+                || !constant_time_eq(&supplied_hash, &record.confirmation_hash)
+            {
                 return Ok(false);
             }
             if Instant::now() >= record.expires_at {
@@ -428,6 +459,13 @@ impl ApprovalQueue {
     }
 }
 
+fn constant_time_eq(left: &[u8; 32], right: &[u8; 32]) -> bool {
+    left.iter()
+        .zip(right)
+        .fold(0_u8, |diff, (a, b)| diff | (a ^ b))
+        == 0
+}
+
 fn now_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -470,7 +508,20 @@ mod tests {
             .unwrap();
 
         assert!(queue.take_approved(&request.id).unwrap().is_none());
-        assert!(queue.approve(&request.id, "local_user").unwrap());
+        assert!(
+            !queue
+                .approve(&request.id, "local_user", "incorrect-code")
+                .unwrap()
+        );
+        assert!(
+            queue
+                .approve(
+                    &request.id,
+                    "local_user",
+                    &queue.confirmation_code_for_test(&request.id).unwrap()
+                )
+                .unwrap()
+        );
         let approved = queue.take_approved(&request.id).unwrap().unwrap();
         assert_eq!(approved.payload["path"], "report.txt");
         assert!(queue.take_approved(&request.id).unwrap().is_none());

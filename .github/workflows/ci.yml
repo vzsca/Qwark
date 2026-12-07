@@ -2,7 +2,7 @@ name: Rust CI
 
 on:
   push:
-    branches: ["**"]
+    branches: [main, "fix/main-review-findings"]
   pull_request:
     branches: [main]
 
@@ -14,6 +14,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  msrv:
+    name: Minimum supported Rust version
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.89.0
+      - name: Regenerate the incomplete lockfile for validation
+        run: cargo generate-lockfile
+      - name: Check workspace at MSRV
+        run: cargo check --workspace --all-targets
+
   check:
     name: Rust checks (${{ matrix.os }})
     permissions:
@@ -33,25 +49,20 @@ jobs:
           toolchain: stable
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - name: Resolve dependencies and update lockfile
+      - name: Regenerate the incomplete lockfile for validation
+        run: cargo generate-lockfile
+      - name: Validate dependency metadata
         run: cargo metadata --format-version 1
-      - name: Upload generated lockfile
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: cargo-lockfile-${{ matrix.os }}
-          path: Cargo.lock
-          if-no-files-found: error
-          retention-days: 1
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Check workspace
-        run: cargo check --locked --workspace --all-targets
+        run: cargo check --workspace --all-targets
       - name: Run tests
-        run: cargo test --locked --workspace --all-targets
+        run: cargo test --workspace --all-targets
       - name: Build documentation
-        run: cargo doc --locked --workspace --no-deps
+        run: cargo doc --workspace --no-deps
       - name: Audit dependencies
         if: runner.os == 'Linux'
         run: |
@@ -60,7 +71,7 @@ jobs:
       - name: Smoke-test CLI
         if: runner.os == 'Linux'
         run: |
-          cargo run --locked -p qwark-core -- --help
+          cargo run -p qwark-core -- --help
           cargo run --locked -p qwark-core -- --version
           QWARK_COMPONENTS_DIR=relative-path cargo run --locked -p qwark-core -- components --help
           QWARK_COMPONENTS_DIR=relative-path cargo run --locked -p qwark-core -- components install --help
