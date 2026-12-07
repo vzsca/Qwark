@@ -39,10 +39,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.89.0
-      - name: Regenerate the incomplete lockfile for validation
-        run: cargo generate-lockfile
+      - name: Validate committed lockfile
+        run: cargo metadata --locked --format-version 1
       - name: Check workspace at MSRV
-        run: cargo check --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets
 
   check:
     name: Rust checks (${{ matrix.os }})
@@ -63,22 +63,22 @@ jobs:
           toolchain: stable
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - name: Regenerate the incomplete lockfile for validation
-        run: cargo generate-lockfile
+      - name: Validate committed lockfile
+        run: cargo metadata --locked --format-version 1
       - name: Validate dependency metadata
-        run: cargo metadata --format-version 1
+        run: cargo metadata --locked --format-version 1
       - name: Validate workspace JavaScript
         run: node --check ui/app.js
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Check workspace
-        run: cargo check --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets
       - name: Run tests
-        run: cargo test --workspace --all-targets
+        run: cargo test --locked --workspace --all-targets
       - name: Build documentation
-        run: cargo doc --workspace --no-deps
+        run: cargo doc --locked --workspace --no-deps
       - name: Audit dependencies
         if: runner.os == 'Linux'
         run: |
@@ -87,7 +87,7 @@ jobs:
       - name: Smoke-test CLI
         if: runner.os == 'Linux'
         run: |
-          cargo run -p qwark-core -- --help
+          cargo run --locked -p qwark-core -- --help
           cargo run --locked -p qwark-core -- --version
           QWARK_COMPONENTS_DIR=relative-path cargo run --locked -p qwark-core -- components --help
           QWARK_COMPONENTS_DIR=relative-path cargo run --locked -p qwark-core -- components install --help
