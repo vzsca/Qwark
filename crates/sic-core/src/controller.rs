@@ -321,18 +321,23 @@ impl RuntimeController {
 
         match result {
             Ok(()) => {
+                let mut warning = None;
                 if matches!(operation, LifecycleOperation::Remove) {
-                    let lease_id = self
-                        .container_leases
-                        .lock()
-                        .map_err(|_| ControllerError::ResourceLeaseLockPoisoned)?
-                        .remove(container_id);
-                    if let Some(lease_id) = lease_id {
-                        self.resources.release(&lease_id)?;
+                    match self.container_leases.lock() {
+                        Ok(mut leases) => {
+                            if let Some(lease_id) = leases.remove(container_id) {
+                                if let Err(error) = self.resources.release(&lease_id) {
+                                    warning = Some(format!("container was removed but its resource lease could not be released: {error}"));
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            warning = Some("container was removed but resource lease tracking is unavailable because its lock is poisoned".into());
+                        }
                     }
                 }
                 let audit_warning = self.audit_execution_result(&approved, operation.as_str(), "success").await;
-                Ok(ExecutionResult { value: (), audit_warning })
+                Ok(ExecutionResult { value: (), audit_warning: audit_warning.or(warning) })
             }
             Err(error) => {
                 let _audit_warning = self.audit_execution_result(&approved, operation.as_str(), "failure").await;
