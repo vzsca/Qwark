@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     audit::{AuditEvent, AuditLog},
+    file_security::{configure_no_follow, validate_regular_file},
     manifest::{ComponentManifest, Permission, valid_id},
     permission::PermissionSet,
 };
@@ -92,10 +93,11 @@ impl PermissionStore {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+            options.mode(0o600);
         }
+        configure_no_follow(&mut options);
         let file = options.open(&lock_path)?;
-        let metadata = file.metadata()?;
+        let metadata = validate_regular_file(&file)?;
         if !metadata.is_file() {
             return Err(PermissionStoreError::InvalidStore(
                 "permission lock path is not a regular file".into(),
@@ -141,13 +143,24 @@ impl PermissionStore {
         }
         let mut options = OpenOptions::new();
         options.read(true);
+        configure_no_follow(&mut options);
+        let file = options.open(path)?;
+        let opened_metadata = validate_regular_file(&file)?;
+        if opened_metadata.len() > MAX_STORE_BYTES {
+            return Err(PermissionStoreError::InvalidStore(
+                "store exceeds the 1 MiB size limit".into(),
+            ));
+        }
         #[cfg(unix)]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NOFOLLOW);
+            use std::os::unix::fs::PermissionsExt;
+            if opened_metadata.permissions().mode() & 0o077 != 0 {
+                return Err(PermissionStoreError::InvalidStore(
+                    "store permissions are too broad; expected owner-only access".into(),
+                ));
+            }
         }
-        let file = options.open(path)?;
-        let mut bytes = Vec::with_capacity(metadata.len() as usize);
+        let mut bytes = Vec::with_capacity(opened_metadata.len() as usize);
         file.take(MAX_STORE_BYTES + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_STORE_BYTES {
             return Err(PermissionStoreError::InvalidStore(
