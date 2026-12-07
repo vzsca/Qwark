@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use crate::runtime::{
     DockerRuntime, PodmanRuntime, RuntimeAdapter, RuntimeHealth, RuntimeInfo, RuntimeKind,
-    RuntimeRequirements,
+    RuntimeRequirements, runtime_diagnostic,
 };
 use crate::runtime_config::RuntimeConfig;
 
@@ -62,7 +62,7 @@ impl RuntimeManager {
                     health: RuntimeHealth::Degraded,
                     capabilities: adapter.capabilities(),
                     detail: Some(error.to_string()),
-                    diagnostic: Some("runtime_probe_failed".into()),
+                    diagnostic: Some(runtime_diagnostic(&error).into()),
                 },
                 Err(_) => RuntimeInfo {
                     kind,
