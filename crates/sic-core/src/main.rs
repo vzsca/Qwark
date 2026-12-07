@@ -11,11 +11,11 @@ use std::{
 use sic_core::{
     api,
     manager::ComponentManager,
+    model_manager::ModelManager,
     permission_store::PermissionStore,
     registry::Registry,
     runtime_config::RuntimeConfig,
     storage::{AppPaths, AppStorage},
-    model_manager::ModelManager,
 };
 
 enum CliCommand {
@@ -29,7 +29,11 @@ enum CliCommand {
 enum ModelsCommand {
     Help,
     List,
-    Import { source: String, name: String, license: Option<String> },
+    Import {
+        source: String,
+        name: String,
+        license: Option<String>,
+    },
     Remove(String),
 }
 
@@ -54,9 +58,21 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
                 None | Some("--help" | "-h" | "help") if args.len() <= 2 => ModelsCommand::Help,
                 Some("list") if args.len() == 2 => ModelsCommand::List,
                 Some("remove") if args.len() == 3 => ModelsCommand::Remove(args[2].clone()),
-                Some("import") if args.len() == 4 => ModelsCommand::Import { source: args[2].clone(), name: args[3].clone(), license: None },
-                Some("import") if args.len() == 6 && args[4] == "--license" => ModelsCommand::Import { source: args[2].clone(), name: args[3].clone(), license: Some(args[5].clone()) },
-                Some("list" | "remove" | "import") => return Err("invalid arguments for models command".into()),
+                Some("import") if args.len() == 4 => ModelsCommand::Import {
+                    source: args[2].clone(),
+                    name: args[3].clone(),
+                    license: None,
+                },
+                Some("import") if args.len() == 6 && args[4] == "--license" => {
+                    ModelsCommand::Import {
+                        source: args[2].clone(),
+                        name: args[3].clone(),
+                        license: Some(args[5].clone()),
+                    }
+                }
+                Some("list" | "remove" | "import") => {
+                    return Err("invalid arguments for models command".into());
+                }
                 Some(other) => return Err(format!("unknown models command '{other}'")),
             };
             Ok(CliCommand::Models(command))
@@ -168,20 +184,45 @@ fn run_models(command: ModelsCommand) -> Result<(), Box<dyn Error>> {
     let storage = AppStorage::open(&paths)?;
     let manager = ModelManager::new(paths, storage);
     match command {
-        ModelsCommand::Help => println!("Usage:\
+        ModelsCommand::Help => println!(
+            "Usage:\
   sic-core models list\
   sic-core models import <file.gguf> <display-name> [--license <license>]\
-  sic-core models remove <model-id>"),
+  sic-core models remove <model-id>"
+        ),
         ModelsCommand::List => {
             let models = manager.list()?;
-            if models.is_empty() { println!("No models imported."); }
-            for model in models { println!("{}  {}  {:.2} GiB  {}", model.id, model.name, model.size_bytes as f64 / 1_073_741_824.0, model.sha256.as_deref().unwrap_or("hash unavailable")); }
+            if models.is_empty() {
+                println!("No models imported.");
+            }
+            for model in models {
+                println!(
+                    "{}  {}  {:.2} GiB  {}",
+                    model.id,
+                    model.name,
+                    model.size_bytes as f64 / 1_073_741_824.0,
+                    model.sha256.as_deref().unwrap_or("hash unavailable")
+                );
+            }
         }
-        ModelsCommand::Import { source, name, license } => {
+        ModelsCommand::Import {
+            source,
+            name,
+            license,
+        } => {
             let model = manager.import_gguf(Path::new(&source), &name, license.as_deref())?;
-            println!("Imported {} ({}) — {} bytes — SHA-256 {}", model.name, model.id, model.size_bytes, model.sha256.as_deref().unwrap_or("unavailable"));
+            println!(
+                "Imported {} ({}) — {} bytes — SHA-256 {}",
+                model.name,
+                model.id,
+                model.size_bytes,
+                model.sha256.as_deref().unwrap_or("unavailable")
+            );
         }
-        ModelsCommand::Remove(id) => { manager.remove(&id)?; println!("Removed model {id}"); }
+        ModelsCommand::Remove(id) => {
+            manager.remove(&id)?;
+            println!("Removed model {id}");
+        }
     }
     Ok(())
 }
