@@ -14,7 +14,7 @@ use axum::{
     http::{Request, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{delete, get, post},
 };
 use tokio::sync::{RwLock, Semaphore};
 
@@ -26,6 +26,7 @@ use crate::{
     runtime::RuntimeInfo,
     runtime_config::RuntimeConfig,
     runtime_manager::RuntimeManager,
+    operator_session::{OperatorSessions, SessionError},
     storage::{AppStorage, ModelRecord},
 };
 
@@ -38,6 +39,7 @@ pub struct ApiState {
     host_resources: Arc<dyn HostResourceProvider>,
     runtime: Arc<RuntimeManager>,
     storage: Option<AppStorage>,
+    operator_sessions: Option<Arc<OperatorSessions>>,
 }
 
 impl ApiState {
@@ -103,11 +105,17 @@ impl ApiState {
             host_resources: Arc::new(host_resources),
             runtime: Arc::new(runtime),
             storage: None,
+            operator_sessions: None,
         }
     }
 
     pub fn with_storage(mut self, storage: AppStorage) -> Self {
         self.storage = Some(storage);
+        self
+    }
+
+    pub fn with_operator_sessions(mut self, sessions: Arc<OperatorSessions>) -> Self {
+        self.operator_sessions = Some(sessions);
         self
     }
 
@@ -191,6 +199,7 @@ pub fn router_with_storage(
     component_root: PathBuf,
     permissions: Arc<PermissionStore>,
     storage: AppStorage,
+    operator_sessions: Arc<OperatorSessions>,
 ) -> Router {
     let state = ApiState::with_runtime_config_and_component_root_and_permissions(
         registry,
@@ -198,7 +207,8 @@ pub fn router_with_storage(
         component_root,
         permissions,
     )
-    .with_storage(storage);
+    .with_storage(storage)
+    .with_operator_sessions(operator_sessions);
     router_with_state(state)
 }
 
@@ -243,16 +253,21 @@ fn router_with_state(state: ApiState) -> Router {
     state.start_registry_monitor();
     Router::new()
         .route("/health", get(health))
+        .route("/v1/session", post(create_operator_session).delete(revoke_operator_session))
         .route("/v1/components", get(list_components))
         .route("/v1/models", get(list_models))
         .route("/v1/host/resources", get(host_resources))
         .route("/v1/runtimes", get(runtime_status))
         .layer(DefaultBodyLimit::max(16 * 1024))
-        .layer(middleware::from_fn(protect_local_api))
+        .layer(middleware::from_fn_with_state(state.clone(), protect_local_api))
         .with_state(state)
 }
 
-async fn protect_local_api(request: Request<Body>, next: Next) -> Response {
+async fn protect_local_api(
+    State(state): State<ApiState>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
     let host_is_local = request
         .headers()
         .get(header::HOST)
@@ -282,12 +297,83 @@ async fn protect_local_api(request: Request<Body>, next: Next) -> Response {
     if !host_is_local || !origin_is_local {
         return StatusCode::FORBIDDEN.into_response();
     }
+
+    let is_health = request.uri().path() == "/health";
+    let is_pairing = request.uri().path() == "/v1/session"
+        && request.method() == axum::http::Method::POST;
+    if !is_health && !is_pairing
+        && let Some(sessions) = &state.operator_sessions
+    {
+        let token = request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .unwrap_or_default();
+        let csrf = if matches!(
+            *request.method(),
+            axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
+        ) {
+            None
+        } else {
+            request
+                .headers()
+                .get("x-sic-csrf")
+                .and_then(|value| value.to_str().ok())
+        };
+        if !sessions.validate(token, csrf) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+    }
+
     let Ok(_permit) = API_CONCURRENCY.try_acquire() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     match tokio::time::timeout(Duration::from_secs(10), next.run(request)).await {
         Ok(response) => response,
         Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct PairingRequest {
+    pairing_code: String,
+}
+
+async fn create_operator_session(
+    State(state): State<ApiState>,
+    Json(request): Json<PairingRequest>,
+) -> Result<(StatusCode, Json<crate::operator_session::SessionCredentials>), StatusCode> {
+    let sessions = state
+        .operator_sessions
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    match sessions.create_session(&request.pairing_code) {
+        Ok(credentials) => Ok((StatusCode::CREATED, Json(credentials))),
+        Err(SessionError::RateLimited) => Err(StatusCode::TOO_MANY_REQUESTS),
+        Err(SessionError::InvalidPairingCode) => Err(StatusCode::UNAUTHORIZED),
+        Err(SessionError::InvalidSession | SessionError::Unavailable) => {
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    }
+}
+
+async fn revoke_operator_session(
+    State(state): State<ApiState>,
+    request: Request<Body>,
+) -> StatusCode {
+    let Some(sessions) = state.operator_sessions else {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    };
+    let token = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .unwrap_or_default();
+    if sessions.revoke(token) {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::UNAUTHORIZED
     }
 }
 
