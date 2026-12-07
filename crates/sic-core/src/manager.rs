@@ -199,10 +199,10 @@ impl ComponentManager {
         let staged_text = read_bounded_file(&staged_manifest_path, MAX_MANIFEST_BYTES)?;
         let staged_parsed =
             parse_manifest(&staged_text).map_err(ComponentManagerError::InvalidManifest)?;
-        if staged_parsed.id != manifest.id {
+        if staged_parsed != manifest {
             let _ = fs::remove_dir_all(&staging);
             return Err(ComponentManagerError::InvalidManifest(
-                "staged manifest identity changed during installation".into(),
+                "staged manifest changed after package validation".into(),
             ));
         }
 
