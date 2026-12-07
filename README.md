@@ -193,7 +193,7 @@ The repository contains an initial technical foundation. Technologies and integr
 |---|---|
 | Vision and overall architecture | Under design |
 | Rust core and local API | Loopback API; single-owner local signup/sign-in, PBKDF2-HMAC-SHA256 password hashes, 30-day SQLite-backed HttpOnly sessions and CSRF checks for non-safe methods; conversation CRUD and SSE chat; approval-controlled inference create/start/stop/remove; component catalogue, cached host telemetry and runtime status |
-| Local application state | Per-user data directory, SQLite schema migration v1, GGUF model catalogue/import, persistent conversations/messages and JSON settings; authenticated conversation API and streaming chat are wired. SQLite work is offloaded from Tokio workers and history reads are bounded |
+| Local application state | Per-user data directory, SQLite schema migration v2, GGUF model catalogue/import, persistent conversations/messages and JSON settings; authenticated conversation API and streaming chat are wired. SQLite work is offloaded from Tokio workers and history reads are bounded |
 | Permission policy | Persistent grants are separate from manifest requests; the Core reconciles requests with the live catalogue and removes grants for removed or no-longer-declared permissions |
 | Docker adapter | Absolute executable path, minimal environment allowlist, inspected default context, rejection of remote endpoints, explicit local endpoint pinning, restrictive creation, owner labels and ownership checks on every lifecycle mutation |
 | User interface | Initial local web workspace with first-run signup/sign-in, chat, component and health views |
