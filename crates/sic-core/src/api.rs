@@ -192,6 +192,14 @@ mod tests {
         assert_eq!(runtimes.len(), 2);
         assert_eq!(runtimes[0].kind, crate::runtime::RuntimeKind::Docker);
         assert_eq!(runtimes[1].kind, crate::runtime::RuntimeKind::Podman);
+        assert!(runtimes[0].capabilities.container_lifecycle);
+        assert!(runtimes[0].capabilities.resource_limits);
+        assert!(runtimes[0].capabilities.isolated_network);
+        assert!(runtimes[0].capabilities.read_only_rootfs);
+        assert_eq!(
+            runtimes[1].capabilities,
+            crate::runtime::RuntimeCapabilities::default()
+        );
         assert!(runtimes.iter().all(|runtime| {
             matches!(
                 runtime.health,
