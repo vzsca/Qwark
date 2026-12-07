@@ -442,7 +442,7 @@ fn validate_content(value: &str, max_bytes: usize) -> Result<&str, StorageError>
         || value.len() > max_bytes
         || value
             .chars()
-            .any(|character| character.is_control() && !matches!(character, '\\n' | '\\r' | '\\t'))
+            .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
     {
         return Err(StorageError::InvalidInput("message content"));
     }
@@ -536,7 +536,7 @@ mod tests {
             let conversation = storage.create_conversation("First chat").unwrap();
             conversation_id = conversation.id.clone();
             let first = storage
-                .append_message(&conversation_id, "user", "Hello\\nsecond line")
+                .append_message(&conversation_id, "user", "Hello\nsecond line")
                 .unwrap();
             let second = storage
                 .append_message(&conversation_id, "assistant", "Hi there")
@@ -550,7 +550,7 @@ mod tests {
                 storage.get_conversation(&conversation_id).unwrap().unwrap();
             assert_eq!(conversation.title, "First chat");
             assert_eq!(messages.len(), 2);
-            assert_eq!(messages[0].content, "Hello\\nsecond line");
+            assert_eq!(messages[0].content, "Hello\nsecond line");
             assert_eq!(messages[1].role, "assistant");
         }
         fs::remove_dir_all(paths.root).unwrap();
