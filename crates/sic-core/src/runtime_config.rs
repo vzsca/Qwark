@@ -1,5 +1,6 @@
 use std::{
-    fs, io,
+    fs::OpenOptions,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -18,15 +19,44 @@ pub struct RuntimeConfig {
 impl RuntimeConfig {
     /// Loads a strict JSON configuration. A missing file means built-in discovery.
     pub fn load(path: &Path) -> Result<Self, io::Error> {
-        let metadata = match fs::symlink_metadata(path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+        let mut options = OpenOptions::new();
+        options.read(true);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        }
+
+        #[cfg(windows)]
+        {
+            let metadata = match std::fs::symlink_metadata(path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(Self::default());
+                }
+                Err(error) => return Err(error),
+            };
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "runtime configuration must be a regular, non-symlink file",
+                ));
+            }
+        }
+
+        let mut file = match options.open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
             Err(error) => return Err(error),
         };
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "runtime configuration must be a regular, non-symlink file",
+                "runtime configuration must be a regular file",
             ));
         }
         if metadata.len() > MAX_CONFIG_SIZE {
@@ -36,13 +66,15 @@ impl RuntimeConfig {
             ));
         }
 
-        let bytes = fs::read(path)?;
+        let mut bytes = Vec::with_capacity(metadata.len() as usize);
+        file.take(MAX_CONFIG_SIZE + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_CONFIG_SIZE {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "runtime configuration exceeds the 16 KiB limit",
             ));
         }
+
         let config: Self = serde_json::from_slice(&bytes)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         for (name, executable) in [
