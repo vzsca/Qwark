@@ -7,7 +7,10 @@ use std::{
 
 use thiserror::Error;
 
-use crate::manifest::{ComponentManifest, MAX_MANIFEST_BYTES, parse_manifest};
+use crate::{
+    file_security::{configure_no_follow, validate_regular_file},
+    manifest::{ComponentManifest, MAX_MANIFEST_BYTES, parse_manifest},
+};
 
 #[derive(Debug, Clone)]
 pub struct LoadIssue {
@@ -157,13 +160,14 @@ fn read_manifest_text(path: &Path) -> Result<String, String> {
     }
     let mut options = fs::OpenOptions::new();
     options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
+    configure_no_follow(&mut options);
     let file = options.open(path).map_err(|error| error.to_string())?;
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    let opened_metadata =
+        validate_regular_file(&file).map_err(|error| error.to_string())?;
+    if opened_metadata.len() > MAX_MANIFEST_BYTES {
+        return Err("manifest exceeds the 1 MiB size limit".into());
+    }
+    let mut bytes = Vec::with_capacity(opened_metadata.len() as usize);
     file.take(MAX_MANIFEST_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
