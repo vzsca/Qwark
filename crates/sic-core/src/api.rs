@@ -1049,8 +1049,22 @@ mod tests {
                 &self,
                 _model: &ModelRecord,
                 _context: &[crate::storage::Message],
-                _events: Option<tokio::sync::mpsc::Sender<ChatStreamEvent>>,
+                events: Option<tokio::sync::mpsc::Sender<ChatStreamEvent>>,
             ) -> Result<String, String> {
+                if let Some(events) = events {
+                    events
+                        .send(ChatStreamEvent::Token {
+                            content: "test ".into(),
+                        })
+                        .await
+                        .map_err(|_| "test stream disconnected".to_owned())?;
+                    events
+                        .send(ChatStreamEvent::Token {
+                            content: "response".into(),
+                        })
+                        .await
+                        .map_err(|_| "test stream disconnected".to_owned())?;
+                }
                 Ok("test response".into())
             }
         }
@@ -1062,6 +1076,20 @@ mod tests {
         ));
         let paths = AppPaths::under(root.join("app")).unwrap();
         let storage = AppStorage::open(&paths).unwrap();
+        storage
+            .upsert_model(&ModelRecord {
+                id: "api-test-model".into(),
+                name: "API test model".into(),
+                format: "gguf".into(),
+                relative_path: "api-test-model.gguf".into(),
+                size_bytes: 32,
+                sha256: Some("b".repeat(64)),
+                license: None,
+                created_at: String::new(),
+            })
+            .unwrap();
+        let conversation = storage.create_conversation("API streaming").unwrap();
+        let conversation_id = conversation.id.clone();
         let chat = Arc::new(ChatService::new(storage.clone(), Arc::new(TestBackend)));
         let (sessions, pairing_code) = OperatorSessions::new();
         let mut state = ApiState::new(Registry::default())
@@ -1127,6 +1155,40 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(authenticated.status(), StatusCode::OK);
+
+        let streamed = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/v1/conversations/{conversation_id}/messages"))
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .header(
+                        header::AUTHORIZATION,
+                        format!("Bearer {}", credentials.token),
+                    )
+                    .header("x-sic-csrf", &credentials.csrf_token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "model_id": "api-test-model",
+                            "content": "hello"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(streamed.status(), StatusCode::OK);
+        assert!(streamed.headers().contains_key("x-sic-request-id"));
+        let stream_body = axum::body::to_bytes(streamed.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let stream_text = String::from_utf8(stream_body.to_vec()).unwrap();
+        assert!(stream_text.contains("\\"type\\":\\"token\\""));
+        assert!(stream_text.contains("\\"type\\":\\"done\\""));
+        assert!(stream_text.contains("test response"));
 
         let missing_csrf = app
             .clone()
