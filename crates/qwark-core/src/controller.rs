@@ -669,7 +669,12 @@ impl RuntimeController {
         &self,
         model_id: &str,
     ) -> Result<Option<String>, ControllerError> {
-        Ok(self.model_containers.lock().map_err(|_| ControllerError::InferenceEndpointLockPoisoned)?.get(model_id).cloned())
+        Ok(self
+            .model_containers
+            .lock()
+            .map_err(|_| ControllerError::InferenceEndpointLockPoisoned)?
+            .get(model_id)
+            .cloned())
     }
 
     pub(crate) fn inference_endpoint_for_model(

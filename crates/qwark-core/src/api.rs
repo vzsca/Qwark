@@ -1166,7 +1166,8 @@ async fn import_model(
         let mut output: Option<tokio::fs::File> = None;
         let mut total_bytes = 0_u64;
         while let Some(field) = multipart.next_field().await.map_err(|_| StatusCode::BAD_REQUEST)? {
-            match field.name() {
+            let field_name = field.name().map(str::to_owned);
+            match field_name.as_deref() {
                 Some("name") => display_name = Some(field.text().await.map_err(|_| StatusCode::BAD_REQUEST)?),
                 Some("license") => license = Some(field.text().await.map_err(|_| StatusCode::BAD_REQUEST)?),
                 Some("file") => {
@@ -1193,7 +1194,8 @@ async fn import_model(
         drop(file);
         let file_name = uploaded_name.ok_or(StatusCode::BAD_REQUEST)?;
         let name = display_name.filter(|v| !v.trim().is_empty()).or_else(|| std::path::Path::new(&file_name).file_stem().and_then(|v| v.to_str()).map(str::to_owned)).ok_or(StatusCode::BAD_REQUEST)?;
-        let imported = tokio::task::spawn_blocking(move || model_manager.import_gguf(&temp_path, &name, license.as_deref()))
+        let import_path = temp_path.clone();
+        let imported = tokio::task::spawn_blocking(move || model_manager.import_gguf(&import_path, &name, license.as_deref()))
             .await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
             .map_err(|_| StatusCode::BAD_REQUEST)?;
         Ok((StatusCode::CREATED, Json(imported)))
