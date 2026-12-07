@@ -363,10 +363,12 @@ impl PermissionStore {
         let file_name = path.file_name().ok_or_else(|| {
             PermissionStoreError::InvalidStore("store path must name a file".into())
         })?;
+        // A unique staging name avoids a stale file from a crashed process
+        // permanently blocking subsequent permission-store updates.
         let temporary = parent.join(format!(
             ".{}.{}.tmp",
             file_name.to_string_lossy(),
-            std::process::id()
+            uuid::Uuid::new_v4().simple()
         ));
 
         let mut options = OpenOptions::new();
