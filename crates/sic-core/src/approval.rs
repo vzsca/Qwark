@@ -448,7 +448,7 @@ mod tests {
 
     fn audit_log() -> (AuditLog, PathBuf) {
         let path = std::env::temp_dir().join(format!(
-            "sic-approval-{}-{}.jsonl",
+            "qwark-approval-{}-{}.jsonl",
             std::process::id(),
             NEXT_PATH.fetch_add(1, Ordering::Relaxed)
         ));
