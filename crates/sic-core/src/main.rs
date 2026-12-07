@@ -24,13 +24,9 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
         Some("--version" | "-V" | "version") if args.len() == 1 => Ok(CliCommand::Version),
         Some("components") => {
             let command = match args.get(1).map(String::as_str) {
-                None | Some("--help" | "-h" | "help") if args.len() <= 2 => {
-                    ComponentsCommand::Help
-                }
+                None | Some("--help" | "-h" | "help") if args.len() <= 2 => ComponentsCommand::Help,
                 Some("list") if args.len() == 2 => ComponentsCommand::List,
-                Some("install") if args.len() == 3 => {
-                    ComponentsCommand::Install(args[2].clone())
-                }
+                Some("install") if args.len() == 3 => ComponentsCommand::Install(args[2].clone()),
                 Some("uninstall") if args.len() == 3 => {
                     ComponentsCommand::Uninstall(args[2].clone())
                 }
@@ -194,7 +190,10 @@ mod tests {
 
     #[test]
     fn supports_help_and_version() {
-        assert!(matches!(parse_args(&args(&["--help"])), Ok(CliCommand::Help)));
+        assert!(matches!(
+            parse_args(&args(&["--help"])),
+            Ok(CliCommand::Help)
+        ));
         assert!(matches!(
             parse_args(&args(&["components", "--help"])),
             Ok(CliCommand::Components(ComponentsCommand::Help))
