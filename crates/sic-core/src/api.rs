@@ -435,7 +435,10 @@ fn router_with_state(state: ApiState) -> Router {
             "/v1/conversations/{conversation_id}/messages",
             post(send_message),
         )
-        .route("/v1/chat/requests/{request_id}", axum::routing::delete(cancel_chat_request))
+        .route(
+            "/v1/chat/requests/{request_id}",
+            axum::routing::delete(cancel_chat_request),
+        )
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -903,7 +906,9 @@ async fn send_message(
         let payload = serde_json::to_string(&event).unwrap_or_else(|_| "{}".into());
         Ok::<_, std::convert::Infallible>(Event::default().data(payload))
     });
-    let mut response = Sse::new(stream).keep_alive(KeepAlive::default()).into_response();
+    let mut response = Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response();
     response.headers_mut().insert(
         "x-sic-request-id",
         HeaderValue::from_str(&request_id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
@@ -1133,11 +1138,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(pairing.status(), StatusCode::CREATED);
-        let credentials: crate::operator_session::SessionCredentials =
-            serde_json::from_slice(
-                &axum::body::to_bytes(pairing.into_body(), 4096).await.unwrap(),
-            )
-            .unwrap();
+        let credentials: crate::operator_session::SessionCredentials = serde_json::from_slice(
+            &axum::body::to_bytes(pairing.into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
 
         let authenticated = app
             .clone()
