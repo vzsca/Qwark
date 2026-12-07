@@ -101,10 +101,14 @@ impl ChatService {
         // SQLite is synchronous. Keep database work off Tokio's async workers,
         // and fetch only the recent bounded context instead of the full history.
         let (model, context) = tokio::task::spawn_blocking(move || {
-            let conversation = storage
+            if storage
                 .get_conversation_metadata(&conversation_id_owned)?
-                .ok_or_else(|| ChatError::ConversationNotFound(conversation_id_owned.clone()))?;
-            let _ = conversation;
+                .is_none()
+            {
+                return Err(ChatError::ConversationNotFound(
+                    conversation_id_owned.clone(),
+                ));
+            }
             let model = storage
                 .get_model(&model_id_owned)?
                 .ok_or_else(|| ChatError::ModelNotFound(model_id_owned.clone()))?;
