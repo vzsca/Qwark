@@ -483,6 +483,11 @@ impl AppStorage {
         if let Some(model_id) = &record.model_id {
             validate_text(model_id, 128, "model ID")?;
         }
+        if !record.resources.is_valid_request() {
+            return Err(StorageError::InvalidInput(
+                "container resources are outside the supported limits",
+            ));
+        }
         let resources_json = serde_json::to_string(&record.resources)
             .map_err(|_| StorageError::InvalidInput("container resources cannot be serialized"))?;
         let connection = self.lock()?;
@@ -882,6 +887,15 @@ mod tests {
                         ..record.clone()
                     })
                     .is_err()
+            );
+            assert!(
+                storage
+                    .upsert_managed_container(&ManagedContainerRecord {
+                        resources: ResourceVector::default(),
+                        ..record.clone()
+                    })
+                    .is_err(),
+                "invalid resource reservations must never enter the durable registry"
             );
         }
         {
