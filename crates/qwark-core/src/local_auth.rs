@@ -10,7 +10,7 @@ use ring::{
     pbkdf2,
     rand::{SecureRandom, SystemRandom},
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -121,6 +121,18 @@ impl LocalAuth {
         {
             return Err(AuthError::InvalidInput);
         }
+        {
+            let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+            let exists: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM local_account WHERE singleton=1)",
+                [],
+                |row| row.get(0),
+            )?;
+            if exists {
+                return Err(AuthError::AlreadyConfigured);
+            }
+        }
+
         let mut salt = [0u8; PASSWORD_SALT_BYTES];
         SystemRandom::new()
             .fill(&mut salt)
@@ -128,7 +140,8 @@ impl LocalAuth {
         let password_hash = hash_password(password, &salt);
         {
             let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
-            let transaction = connection.transaction()?;
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let exists: bool = transaction.query_row(
                 "SELECT EXISTS(SELECT 1 FROM local_account WHERE singleton=1)",
                 [],
