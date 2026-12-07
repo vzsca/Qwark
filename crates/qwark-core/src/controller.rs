@@ -160,6 +160,12 @@ impl RuntimeController {
             }
         }
 
+        // A model must resolve to exactly one managed container. Older or
+        // manually edited registries may contain duplicate model ownership;
+        // keep every container's resource lease, but leave that model offline
+        // rather than selecting an arbitrary container based on row order.
+        let mut model_candidates: BTreeMap<String, Option<String>> = BTreeMap::new();
+
         for record in records {
             let exists = match containers_by_component.get(&record.component_id) {
                 Some(Some(ids)) => ids.contains(&record.container_id),
@@ -182,10 +188,29 @@ impl RuntimeController {
                 .map_err(|_| ControllerError::ResourceLeaseLockPoisoned)?
                 .insert(record.container_id.clone(), lease.id);
             if let Some(model_id) = record.model_id {
-                self.model_containers
-                    .lock()
-                    .map_err(|_| ControllerError::InferenceEndpointLockPoisoned)?
-                    .insert(model_id, record.container_id);
+                match model_candidates.entry(model_id) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(Some(record.container_id));
+                    }
+                    std::collections::btree_map::Entry::Occupied(mut entry) => {
+                        entry.insert(None);
+                    }
+                }
+            }
+        }
+
+        let mut model_containers = self
+            .model_containers
+            .lock()
+            .map_err(|_| ControllerError::InferenceEndpointLockPoisoned)?;
+        for (model_id, candidate) in model_candidates {
+            if let Some(container_id) = candidate {
+                model_containers.insert(model_id, container_id);
+            } else {
+                tracing::warn!(
+                    model = %model_id,
+                    "Multiple managed containers claim the same model; leaving model unavailable until ownership is repaired"
+                );
             }
         }
         Ok(())
@@ -1264,6 +1289,69 @@ mod tests {
         let records = storage.list_managed_containers().unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].container_id, "a".repeat(64));
+
+        drop(controller);
+        drop(storage);
+        std::fs::remove_dir_all(paths.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn startup_reconciliation_does_not_guess_between_duplicate_model_owners() {
+        let (controller, runtime, _permissions, _permission_path, _audit_path) = setup();
+        let first_id = "d".repeat(64);
+        let second_id = "e".repeat(64);
+        runtime.containers.lock().unwrap().extend([
+            ContainerSummary {
+                id: first_id.clone(),
+                name: "qwark-inference-first".into(),
+                state: "running".into(),
+                status: "Up".into(),
+            },
+            ContainerSummary {
+                id: second_id.clone(),
+                name: "qwark-inference-second".into(),
+                state: "running".into(),
+                status: "Up".into(),
+            },
+        ]);
+
+        let paths = crate::storage::AppPaths::under(
+            path("duplicate-model-reconcile").with_extension("data"),
+        )
+        .unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let resources = crate::resource_manager::ResourceVector {
+            cpu_millis: 1_000,
+            memory_bytes: 1024 * 1024 * 1024,
+            storage_bytes: 0,
+            pids: 128,
+            gpu_memory_bytes: 0,
+        };
+        for container_id in [&first_id, &second_id] {
+            storage
+                .upsert_managed_container(&ManagedContainerRecord {
+                    container_id: container_id.clone(),
+                    component_id: "controller-test".into(),
+                    model_id: Some("shared-model".into()),
+                    resources,
+                    created_at: String::new(),
+                })
+                .unwrap();
+        }
+
+        let controller = controller.with_storage(storage.clone());
+        controller.reconcile_managed_containers().await.unwrap();
+
+        assert!(controller.has_container_lease(&first_id).unwrap());
+        assert!(controller.has_container_lease(&second_id).unwrap());
+        assert_eq!(
+            controller
+                .inference_container_for_model("shared-model")
+                .unwrap(),
+            None,
+            "ambiguous model ownership must not select an arbitrary container"
+        );
+        assert_eq!(storage.list_managed_containers().unwrap().len(), 2);
 
         drop(controller);
         drop(storage);
