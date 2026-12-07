@@ -228,7 +228,11 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
             axum::serve(
                 listener,
-                api::router_with_runtime_config(registry, runtime_config),
+                api::router_with_runtime_config_and_component_root(
+                    registry,
+                    runtime_config,
+                    components_directory,
+                ),
             )
             .await?;
         }
