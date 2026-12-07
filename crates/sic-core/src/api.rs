@@ -596,6 +596,12 @@ fn controller_status(error: &ControllerError) -> StatusCode {
         }
         ControllerError::Resource(_) => StatusCode::INSUFFICIENT_STORAGE,
         ControllerError::ModelManager(_) => StatusCode::NOT_FOUND,
+        ControllerError::ModelManagerTask(_)
+        | ControllerError::AuditTask(_)
+        | ControllerError::Audit(_)
+        | ControllerError::PermissionStore(_)
+        | ControllerError::ResourceLeaseLockPoisoned
+        | ControllerError::InferenceEndpointLockPoisoned => StatusCode::INTERNAL_SERVER_ERROR,
         _ => StatusCode::BAD_REQUEST,
     }
 }
