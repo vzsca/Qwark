@@ -223,9 +223,13 @@ async fn run() -> Result<(), Box<dyn Error>> {
                 .parent()
                 .ok_or_else(|| io::Error::other("component directory has no parent"))?;
             std::fs::create_dir_all(data_directory)?;
-            let permissions = Arc::new(PermissionStore::open(data_directory.join("permissions.json"))?);
+            let permissions = Arc::new(PermissionStore::open(
+                data_directory.join("permissions.json"),
+            )?);
             permissions.reconcile_components(&registry.list())?;
-            tracing::info!("Persistent component permissions reconciled with the installed catalogue");
+            tracing::info!(
+                "Persistent component permissions reconciled with the installed catalogue"
+            );
 
             let runtime_path = runtime_config_path()?;
             let runtime_config = RuntimeConfig::load(&runtime_path)?;
