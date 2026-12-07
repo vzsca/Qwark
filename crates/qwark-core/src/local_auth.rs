@@ -518,7 +518,7 @@ fn decrypt_totp_secret(
     password: &str,
     salt: &[u8],
 ) -> Result<Vec<u8>, AuthError> {
-    if ciphertext.len() < 12 + aead::AES_256_GCM.tag_len() {
+    if ciphertext.len() < 12 + 16 {
         return Err(AuthError::Crypto);
     }
     let nonce_bytes: [u8; 12] = ciphertext[..12].try_into().map_err(|_| AuthError::Crypto)?;
