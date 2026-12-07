@@ -566,9 +566,9 @@ impl DockerRuntime {
                 "ps".into(),
                 "-a".into(),
                 "--filter".into(),
-                "label=sic.managed=true".into(),
+                "label=qwark.managed=true".into(),
                 "--filter".into(),
-                format!("label=sic.component={component_id}"),
+                format!("label=qwark.component={component_id}"),
                 "--no-trunc".into(),
                 "--format".into(),
                 "{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Status}}".into(),
@@ -631,7 +631,7 @@ impl DockerRuntime {
                             "-aq".into(),
                             "--no-trunc".into(),
                             "--filter".into(),
-                            format!("label=sic.approval={approval_id}"),
+                            format!("label=qwark.approval={approval_id}"),
                         ]),
                     )
                     .await;
@@ -697,9 +697,9 @@ impl DockerRuntime {
             "create".into(),
             "--pull=never".into(),
             format!("--name={}", spec.name),
-            "--label=sic.managed=true".into(),
-            format!("--label=sic.component={component_id}"),
-            format!("--label=sic.approval={approval_id}"),
+            "--label=qwark.managed=true".into(),
+            format!("--label=qwark.component={component_id}"),
+            format!("--label=qwark.approval={approval_id}"),
             "--network=none".into(),
             "--read-only".into(),
             "--cap-drop=ALL".into(),
@@ -806,13 +806,13 @@ impl DockerRuntime {
         let args = vec![
             "create".into(),
             "--pull=never".into(),
-            "--name=sic-inference".into(),
-            "--label=sic.managed=true".into(),
-            format!("--label=sic.component={component_id}"),
-            format!("--label=sic.approval={approval_id}"),
-            "--label=sic.workload=inference".into(),
-            format!("--label=sic.source={}", model_mount.source_id),
-            format!("--label=sic.network={network_name}"),
+            "--name=qwark-inference".into(),
+            "--label=qwark.managed=true".into(),
+            format!("--label=qwark.component={component_id}"),
+            format!("--label=qwark.approval={approval_id}"),
+            "--label=qwark.workload=inference".into(),
+            format!("--label=qwark.source={}", model_mount.source_id),
+            format!("--label=qwark.network={network_name}"),
             format!("--network={network_name}"),
             "--publish=127.0.0.1::8080/tcp".into(),
             "--read-only".into(),
@@ -830,7 +830,7 @@ impl DockerRuntime {
             "--log-opt=max-size=10m".into(),
             "--log-opt=max-file=3".into(),
             "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m".into(),
-            "--env=SIC_MODEL_PATH=/model.gguf".into(),
+            "--env=QWARK_MODEL_PATH=/model.gguf".into(),
             format!("--mount=type=bind,source={source},target=/model.gguf,readonly"),
             "--".into(),
             profile.image.clone(),
@@ -878,7 +878,7 @@ impl DockerRuntime {
                         "-aq".into(),
                         "--no-trunc".into(),
                         "--filter".into(),
-                        format!("label=sic.approval={approval_id}"),
+                        format!("label=qwark.approval={approval_id}"),
                     ])
                     .await
                 {
@@ -1050,12 +1050,12 @@ impl DockerRuntime {
             .is_some_and(|networks| networks.len() == 1 && networks.contains_key(network_name));
 
         let valid = profile.kind == crate::workload::WorkloadKind::Inference
-            && label_matches("sic.managed", "true")
-            && label_matches("sic.component", component_id)
-            && label_matches("sic.approval", approval_id)
-            && label_matches("sic.workload", "inference")
-            && label_matches("sic.source", profile.mounts[0].source_id.as_str())
-            && label_matches("sic.network", network_name)
+            && label_matches("qwark.managed", "true")
+            && label_matches("qwark.component", component_id)
+            && label_matches("qwark.approval", approval_id)
+            && label_matches("qwark.workload", "inference")
+            && label_matches("qwark.source", profile.mounts[0].source_id.as_str())
+            && label_matches("qwark.network", network_name)
             && config.get("Image").and_then(serde_json::Value::as_str)
                 == Some(profile.image.as_str())
             && host.get("NetworkMode").and_then(serde_json::Value::as_str) == Some(network_name)
@@ -1147,7 +1147,7 @@ impl DockerRuntime {
                 "invalid component ID".into(),
             ));
         }
-        let template = r#"{{ index .Config.Labels "sic.managed" }}|{{ index .Config.Labels "sic.component" }}"#;
+        let template = r#"{{ index .Config.Labels "qwark.managed" }}|{{ index .Config.Labels "qwark.component" }}"#;
         let output = self
             .run(&[
                 "inspect".into(),
@@ -1181,13 +1181,13 @@ impl DockerRuntime {
         }
         let labels = documents[0].pointer("/Config/Labels");
         let workload = labels
-            .and_then(|value| value.get("sic.workload"))
+            .and_then(|value| value.get("qwark.workload"))
             .and_then(serde_json::Value::as_str);
         if workload != Some("inference") {
             return Ok(None);
         }
         let approval_id = labels
-            .and_then(|value| value.get("sic.approval"))
+            .and_then(|value| value.get("qwark.approval"))
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| {
                 RuntimeError::InvalidContainerSpec(
@@ -1197,7 +1197,7 @@ impl DockerRuntime {
         let expected_name = crate::inference_network::network_name(approval_id)
             .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
         let network_label = labels
-            .and_then(|value| value.get("sic.network"))
+            .and_then(|value| value.get("qwark.network"))
             .and_then(serde_json::Value::as_str);
         if network_label != Some(expected_name.as_str()) {
             return Err(RuntimeError::InvalidContainerSpec(
@@ -1604,7 +1604,7 @@ mod tests {
 
     fn spec() -> ContainerCreateSpec {
         ContainerCreateSpec {
-            name: "sic-demo".into(),
+            name: "qwark-demo".into(),
             image: format!("example/image@sha256:{}", "a".repeat(64)),
             command: vec!["/app/start".into(), "--safe-mode".into()],
             resources: default_container_resources(),
@@ -1638,7 +1638,7 @@ mod tests {
         static NEXT: AtomicU64 = AtomicU64::new(0);
 
         let directory = std::env::temp_dir().join(format!(
-            "sic-inference-models-{}-{}",
+            "qwark-inference-models-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -1655,8 +1655,8 @@ mod tests {
         .unwrap();
 
         for expected in [
-            "--name=sic-inference",
-            "--network=sic-inf-ap-0123456789abcdef0123456789abcdef",
+            "--name=qwark-inference",
+            "--network=qwark-inf-ap-0123456789abcdef0123456789abcdef",
             "--publish=127.0.0.1::8080/tcp",
             "--read-only",
             "--cap-drop=ALL",
@@ -1676,7 +1676,7 @@ mod tests {
         assert!(mount.contains(canonical.to_str().unwrap()));
         assert!(
             args.iter()
-                .any(|argument| argument == "--env=SIC_MODEL_PATH=/model.gguf")
+                .any(|argument| argument == "--env=QWARK_MODEL_PATH=/model.gguf")
         );
         assert_eq!(args.last().unwrap(), &inference_profile().image);
         assert!(
@@ -1691,7 +1691,7 @@ mod tests {
     #[test]
     fn verifies_effective_inference_container_security_configuration() {
         let directory =
-            std::env::temp_dir().join(format!("sic-inference-inspect-{}", std::process::id()));
+            std::env::temp_dir().join(format!("qwark-inference-inspect-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let model_path = directory.join("selected.gguf");
         std::fs::write(&model_path, b"GGUF model fixture").unwrap();
@@ -1705,16 +1705,16 @@ mod tests {
                 "Image": profile.image,
                 "User": "65532:65532",
                 "Labels": {
-                    "sic.managed": "true",
-                    "sic.component": "test-component",
-                    "sic.approval": "ap-0123456789abcdef0123456789abcdef",
-                    "sic.workload": "inference",
-                    "sic.source": "managed-models",
-                    "sic.network": "sic-inf-ap-0123456789abcdef0123456789abcdef"
+                    "qwark.managed": "true",
+                    "qwark.component": "test-component",
+                    "qwark.approval": "ap-0123456789abcdef0123456789abcdef",
+                    "qwark.workload": "inference",
+                    "qwark.source": "managed-models",
+                    "qwark.network": "qwark-inf-ap-0123456789abcdef0123456789abcdef"
                 }
             },
             "HostConfig": {
-                "NetworkMode": "sic-inf-ap-0123456789abcdef0123456789abcdef",
+                "NetworkMode": "qwark-inf-ap-0123456789abcdef0123456789abcdef",
                 "ReadonlyRootfs": true,
                 "Privileged": false,
                 "CapDrop": ["ALL"],
@@ -1729,7 +1729,7 @@ mod tests {
             },
             "NetworkSettings": {
                 "Networks": {
-                    "sic-inf-ap-0123456789abcdef0123456789abcdef": {}
+                    "qwark-inf-ap-0123456789abcdef0123456789abcdef": {}
                 }
             },
             "Mounts": [
@@ -1745,7 +1745,7 @@ mod tests {
                 &canonical,
                 "test-component",
                 "ap-0123456789abcdef0123456789abcdef",
-                "sic-inf-ap-0123456789abcdef0123456789abcdef",
+                "qwark-inf-ap-0123456789abcdef0123456789abcdef",
             )
             .is_ok()
         );
@@ -1758,7 +1758,7 @@ mod tests {
                 &canonical,
                 "test-component",
                 "ap-0123456789abcdef0123456789abcdef",
-                "sic-inf-ap-0123456789abcdef0123456789abcdef",
+                "qwark-inf-ap-0123456789abcdef0123456789abcdef",
             )
             .is_err()
         );
@@ -1794,7 +1794,7 @@ mod tests {
         static NEXT: AtomicU64 = AtomicU64::new(0);
 
         let root = std::env::temp_dir().join(format!(
-            "sic-inference-symlink-{}-{}",
+            "qwark-inference-symlink-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -2007,14 +2007,14 @@ mod tests {
             "ap-0123456789abcdef0123456789abcdef",
         )
         .unwrap();
-        assert!(args.iter().any(|arg| arg == "--label=sic.managed=true"));
+        assert!(args.iter().any(|arg| arg == "--label=qwark.managed=true"));
         assert!(
             args.iter()
-                .any(|arg| arg == "--label=sic.component=component-a")
+                .any(|arg| arg == "--label=qwark.component=component-a")
         );
         assert!(
             args.iter()
-                .any(|arg| arg == "--label=sic.approval=ap-0123456789abcdef0123456789abcdef")
+                .any(|arg| arg == "--label=qwark.approval=ap-0123456789abcdef0123456789abcdef")
         );
         let separator = args.iter().position(|arg| arg == "--").unwrap();
         assert!(args[separator + 1].starts_with("example/image@sha256:"));
