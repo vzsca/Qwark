@@ -212,9 +212,10 @@ The repository contains an initial technical foundation. Technologies and integr
 
 ## Building and running
 
-Install a stable Rust toolchain, then run these commands from the repository root:
+Install Rust 1.89 or newer, then run these commands from the repository root. Regenerate and commit `Cargo.lock` whenever workspace dependencies change:
 
 ```bash
+cargo generate-lockfile
 cargo fmt --all -- --check
 cargo check --locked --workspace
 cargo test --locked --workspace
