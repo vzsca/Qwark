@@ -60,7 +60,7 @@ impl HostResourceProvider for SystemHostResourceProvider {
 
         HostResourceSnapshot {
             cpu_logical_threads: system.cpus().len(),
-            cpu_physical_cores: System::physical_core_count(),
+            cpu_physical_cores: system.physical_core_count(),
             memory_total_bytes: system.total_memory(),
             memory_used_bytes: system.used_memory(),
             memory_available_bytes: system.available_memory(),

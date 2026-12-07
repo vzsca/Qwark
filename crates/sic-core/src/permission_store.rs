@@ -9,6 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    audit::{AuditEvent, AuditLog},
     manifest::{ComponentManifest, Permission, valid_id},
     permission::PermissionSet,
 };
@@ -29,6 +30,8 @@ pub enum PermissionStoreError {
     PermissionNotRequested,
     #[error("permission store lock is poisoned")]
     LockPoisoned,
+    #[error("permission audit failed: {0}")]
+    Audit(#[from] crate::audit::AuditError),
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -43,6 +46,7 @@ struct StoreData {
 pub struct PermissionStore {
     path: PathBuf,
     data: Mutex<StoreData>,
+    audit: AuditLog,
 }
 
 impl PermissionStore {
@@ -50,50 +54,112 @@ impl PermissionStore {
     /// small, non-symlink files. On Unix, the database must not be accessible
     /// by group or other users.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, PermissionStoreError> {
-        let path = path.into();
-        let data = match fs::symlink_metadata(&path) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink() || !metadata.is_file() {
-                    return Err(PermissionStoreError::InvalidStore(
-                        "store path must be a regular file, not a symlink".into(),
-                    ));
-                }
-                if metadata.len() > MAX_STORE_BYTES {
-                    return Err(PermissionStoreError::InvalidStore(
-                        "store exceeds the 1 MiB size limit".into(),
-                    ));
-                }
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if metadata.permissions().mode() & 0o077 != 0 {
-                        return Err(PermissionStoreError::InvalidStore(
-                            "store permissions are too broad; expected owner-only access".into(),
-                        ));
-                    }
-                }
-                let file = File::open(&path)?;
-                let mut bytes = Vec::with_capacity(metadata.len() as usize);
-                file.take(MAX_STORE_BYTES + 1).read_to_end(&mut bytes)?;
-                if bytes.len() as u64 > MAX_STORE_BYTES {
-                    return Err(PermissionStoreError::InvalidStore(
-                        "store exceeds the 1 MiB size limit".into(),
-                    ));
-                }
-                serde_json::from_slice(&bytes)?
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        let path = Self::resolve_store_path(path.into())?;
+        let audit_path = path.with_extension("audit.jsonl");
+        let audit = AuditLog::open(audit_path)?;
+        let _file_lock = Self::acquire_file_lock(&path)?;
+        let data = match Self::read_store(&path)? {
+            Some(data) => data,
+            None => {
                 let initial = StoreData::default();
                 Self::write_atomic(&path, &initial)?;
                 initial
             }
-            Err(error) => return Err(error.into()),
         };
-
         Ok(Self {
             path,
             data: Mutex::new(data),
+            audit,
         })
+    }
+
+    fn resolve_store_path(path: PathBuf) -> Result<PathBuf, PermissionStoreError> {
+        let file_name = path.file_name().ok_or_else(|| {
+            PermissionStoreError::InvalidStore("permission store path must name a file".into())
+        })?;
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        Ok(parent.canonicalize()?.join(file_name))
+    }
+
+    fn acquire_file_lock(path: &Path) -> Result<File, PermissionStoreError> {
+        use fs2::FileExt;
+        let lock_path = path.with_extension("lock");
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = options.open(&lock_path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(PermissionStoreError::InvalidStore(
+                "permission lock path is not a regular file".into(),
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o077 != 0 {
+                return Err(PermissionStoreError::InvalidStore(
+                    "permission lock file must be owner-only".into(),
+                ));
+            }
+        }
+        FileExt::lock_exclusive(&file)?;
+        Ok(file)
+    }
+
+    fn read_store(path: &Path) -> Result<Option<StoreData>, PermissionStoreError> {
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(PermissionStoreError::InvalidStore(
+                "store path must be a regular file, not a symlink".into(),
+            ));
+        }
+        if metadata.len() > MAX_STORE_BYTES {
+            return Err(PermissionStoreError::InvalidStore(
+                "store exceeds the 1 MiB size limit".into(),
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o077 != 0 {
+                return Err(PermissionStoreError::InvalidStore(
+                    "store permissions are too broad; expected owner-only access".into(),
+                ));
+            }
+        }
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = options.open(path)?;
+        let mut bytes = Vec::with_capacity(metadata.len() as usize);
+        file.take(MAX_STORE_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_STORE_BYTES {
+            return Err(PermissionStoreError::InvalidStore(
+                "store exceeds the 1 MiB size limit".into(),
+            ));
+        }
+        Ok(Some(serde_json::from_slice(&bytes)?))
+    }
+
+    fn reload_locked(&self, data: &mut StoreData) -> Result<(), PermissionStoreError> {
+        *data = Self::read_store(&self.path)?.unwrap_or_default();
+        Ok(())
     }
 
     /// Records a component's requested permissions. This never grants them.
@@ -101,17 +167,32 @@ impl PermissionStore {
         if !valid_id(&manifest.id) {
             return Err(PermissionStoreError::InvalidComponentId);
         }
+        let _file_lock = Self::acquire_file_lock(&self.path)?;
         let mut data = self
             .data
             .lock()
             .map_err(|_| PermissionStoreError::LockPoisoned)?;
-        let requested = data.requested.entry(manifest.id.clone()).or_default();
+        self.reload_locked(&mut data)?;
+        let mut candidate = data.clone();
+        let requested = candidate.requested.entry(manifest.id.clone()).or_default();
         requested.extend(manifest.permissions.iter().cloned());
-        self.persist(&data)
+        self.audit.append(&AuditEvent::new(
+            "permission_request_attempted",
+            Some(manifest.id.clone()),
+            "permission_request",
+            "requested",
+            "component",
+            None,
+            "Component permission declaration recorded as a request; no grant was created",
+        )?)?;
+        self.persist(&candidate)?;
+        *data = candidate;
+        Ok(())
     }
 
     /// Grants one permission only if the component explicitly requested it.
-    pub fn approve(
+    #[allow(dead_code)]
+    pub(crate) fn approve(
         &self,
         component_id: &str,
         permission: Permission,
@@ -119,10 +200,12 @@ impl PermissionStore {
         if !valid_id(component_id) {
             return Err(PermissionStoreError::InvalidComponentId);
         }
+        let _file_lock = Self::acquire_file_lock(&self.path)?;
         let mut data = self
             .data
             .lock()
             .map_err(|_| PermissionStoreError::LockPoisoned)?;
+        self.reload_locked(&mut data)?;
         let was_requested = data
             .requested
             .get(component_id)
@@ -130,14 +213,28 @@ impl PermissionStore {
         if !was_requested {
             return Err(PermissionStoreError::PermissionNotRequested);
         }
-        data.granted
+        let mut candidate = data.clone();
+        candidate
+            .granted
             .entry(component_id.to_owned())
             .or_default()
             .insert(permission);
-        self.persist(&data)
+        self.audit.append(&AuditEvent::new(
+            "permission_grant_attempted",
+            Some(component_id.to_owned()),
+            "permission_grant",
+            "operator_approved",
+            "local_operator",
+            None,
+            "Operator grant was durably requested for a previously declared permission",
+        )?)?;
+        self.persist(&candidate)?;
+        *data = candidate;
+        Ok(())
     }
 
-    pub fn revoke(
+    #[allow(dead_code)]
+    pub(crate) fn revoke(
         &self,
         component_id: &str,
         permission: &Permission,
@@ -145,18 +242,64 @@ impl PermissionStore {
         if !valid_id(component_id) {
             return Err(PermissionStoreError::InvalidComponentId);
         }
+        let _file_lock = Self::acquire_file_lock(&self.path)?;
         let mut data = self
             .data
             .lock()
             .map_err(|_| PermissionStoreError::LockPoisoned)?;
-        let removed = data
+        self.reload_locked(&mut data)?;
+        let mut candidate = data.clone();
+        let removed = candidate
             .granted
             .get_mut(component_id)
             .is_some_and(|granted| granted.remove(permission));
         if removed {
-            self.persist(&data)?;
+            self.audit.append(&AuditEvent::new(
+                "permission_revocation_attempted",
+                Some(component_id.to_owned()),
+                "permission_revoke",
+                "operator_revoked",
+                "local_operator",
+                None,
+                "Operator revocation was durably requested",
+            )?)?;
+            self.persist(&candidate)?;
+            *data = candidate;
         }
         Ok(removed)
+    }
+
+    /// Removes every permission declaration and grant for an uninstalled component.
+    /// Call before deleting the package directory so a failed filesystem removal
+    /// cannot leave an installed package without its permissions.
+    pub(crate) fn forget_component(&self, component_id: &str) -> Result<(), PermissionStoreError> {
+        if !valid_id(component_id) {
+            return Err(PermissionStoreError::InvalidComponentId);
+        }
+        let _file_lock = Self::acquire_file_lock(&self.path)?;
+        let mut data = self
+            .data
+            .lock()
+            .map_err(|_| PermissionStoreError::LockPoisoned)?;
+        self.reload_locked(&mut data)?;
+        let mut candidate = data.clone();
+        let existed = candidate.requested.remove(component_id).is_some()
+            | candidate.granted.remove(component_id).is_some();
+        if !existed {
+            return Ok(());
+        }
+        self.audit.append(&AuditEvent::new(
+            "permission_component_removed",
+            Some(component_id.to_owned()),
+            "permission_cleanup",
+            "revoked",
+            "local_operator",
+            None,
+            "All stored permission requests and grants were removed before component uninstall",
+        )?)?;
+        self.persist(&candidate)?;
+        *data = candidate;
+        Ok(())
     }
 
     pub fn permission_set_for(
@@ -166,10 +309,12 @@ impl PermissionStore {
         if !valid_id(component_id) {
             return Err(PermissionStoreError::InvalidComponentId);
         }
-        let data = self
+        let _file_lock = Self::acquire_file_lock(&self.path)?;
+        let mut data = self
             .data
             .lock()
             .map_err(|_| PermissionStoreError::LockPoisoned)?;
+        self.reload_locked(&mut data)?;
         let mut set = PermissionSet::default();
         if let Some(granted) = data.granted.get(component_id) {
             for permission in granted {
@@ -182,10 +327,12 @@ impl PermissionStore {
     pub fn pending_requests(
         &self,
     ) -> Result<BTreeMap<String, Vec<Permission>>, PermissionStoreError> {
-        let data = self
+        let _file_lock = Self::acquire_file_lock(&self.path)?;
+        let mut data = self
             .data
             .lock()
             .map_err(|_| PermissionStoreError::LockPoisoned)?;
+        self.reload_locked(&mut data)?;
         let mut pending = BTreeMap::new();
         for (component_id, requested) in &data.requested {
             let granted = data.granted.get(component_id);
@@ -316,6 +463,30 @@ mod tests {
         assert_eq!(
             reopened.pending_requests().unwrap()["demo-tool"],
             vec![Permission::ContainerManagement]
+        );
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn uninstall_cleanup_removes_requests_and_grants() {
+        let path = test_path();
+        let store = PermissionStore::open(&path).unwrap();
+        store.request(&manifest()).unwrap();
+        store.approve("demo-tool", Permission::Network).unwrap();
+        store.forget_component("demo-tool").unwrap();
+        assert!(
+            !store
+                .permission_set_for("demo-tool")
+                .unwrap()
+                .allows(&Permission::Network)
+        );
+        assert!(!store.pending_requests().unwrap().contains_key("demo-tool"));
+        let reopened = PermissionStore::open(&path).unwrap();
+        assert!(
+            !reopened
+                .permission_set_for("demo-tool")
+                .unwrap()
+                .allows(&Permission::Network)
         );
         let _ = fs::remove_file(path);
     }

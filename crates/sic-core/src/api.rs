@@ -1,6 +1,15 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
-use axum::{Json, Router, extract::State, routing::get};
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{DefaultBodyLimit, State},
+    http::{Request, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use tokio::sync::Semaphore;
 
 use crate::{
     host_monitor::{HostResourceProvider, HostResourceSnapshot, SystemHostResourceProvider},
@@ -38,13 +47,56 @@ impl ApiState {
     }
 }
 
+static API_CONCURRENCY: Semaphore = Semaphore::const_new(32);
+
 pub fn router(registry: Registry) -> Router {
     let state = ApiState::new(registry);
     Router::new()
         .route("/health", get(health))
         .route("/v1/components", get(list_components))
         .route("/v1/host/resources", get(host_resources))
+        .layer(DefaultBodyLimit::max(16 * 1024))
+        .layer(middleware::from_fn(protect_local_api))
         .with_state(state)
+}
+
+async fn protect_local_api(request: Request<Body>, next: Next) -> Response {
+    let host_is_local = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|host| {
+            matches!(
+                host.to_ascii_lowercase().as_str(),
+                "localhost"
+                    | "localhost:4317"
+                    | "127.0.0.1"
+                    | "127.0.0.1:4317"
+                    | "[::1]"
+                    | "[::1]:4317"
+            )
+        });
+    let origin_is_local = request
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .is_none_or(|origin| {
+            matches!(
+                origin.to_ascii_lowercase().as_str(),
+                "http://localhost:4317" | "http://127.0.0.1:4317" | "http://[::1]:4317"
+            )
+        });
+
+    if !host_is_local || !origin_is_local {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(_permit) = API_CONCURRENCY.try_acquire() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match tokio::time::timeout(Duration::from_secs(10), next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
 }
 
 async fn health() -> Json<serde_json::Value> {

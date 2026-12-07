@@ -8,7 +8,7 @@ use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 use crate::{manifest::Permission, permission::PermissionSet, resource_manager::ResourceVector};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_COMMAND_OUTPUT: usize = 64 * 1024;
+const MAX_COMMAND_OUTPUT: usize = 1024 * 1024;
 const MAX_COMMAND_ARGUMENTS: usize = 64;
 const MAX_ARGUMENT_LENGTH: usize = 4096;
 const MAX_TOTAL_ARGUMENT_LENGTH: usize = 16 * 1024;
@@ -77,6 +77,8 @@ pub enum RuntimeError {
     PermissionDenied(String),
     #[error("invalid container identifier")]
     InvalidContainerId,
+    #[error("container is not managed by the requesting component")]
+    NotOwned,
     #[error("invalid container specification: {0}")]
     InvalidContainerSpec(String),
     #[error("runtime command timed out")]
@@ -85,6 +87,12 @@ pub enum RuntimeError {
     OutputTooLarge,
     #[error("runtime operation failed: {0}")]
     Operation(String),
+}
+
+fn valid_approval_id(id: &str) -> bool {
+    id.strip_prefix("ap-").is_some_and(|value| {
+        value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
 }
 
 async fn read_bounded<R>(reader: R) -> Result<Vec<u8>, RuntimeError>
@@ -106,33 +114,42 @@ where
 }
 
 #[async_trait]
-pub trait RuntimeAdapter: Send + Sync {
+#[allow(dead_code)]
+pub(crate) trait RuntimeAdapter: Send + Sync {
     fn kind(&self) -> RuntimeKind;
     async fn health(&self) -> Result<RuntimeInfo, RuntimeError>;
 }
 
 #[async_trait]
-pub trait ContainerRuntimeAdapter: RuntimeAdapter {
-    async fn list_containers(&self) -> Result<Vec<ContainerSummary>, RuntimeError>;
+pub(crate) trait ContainerRuntimeAdapter: RuntimeAdapter {
+    async fn list_containers(
+        &self,
+        component_id: &str,
+    ) -> Result<Vec<ContainerSummary>, RuntimeError>;
     async fn create_container(
         &self,
         spec: &ContainerCreateSpec,
         permissions: &PermissionSet,
+        component_id: &str,
+        approval_id: &str,
     ) -> Result<String, RuntimeError>;
     async fn start_container(
         &self,
         id: &str,
         permissions: &PermissionSet,
+        component_id: &str,
     ) -> Result<(), RuntimeError>;
     async fn stop_container(
         &self,
         id: &str,
         permissions: &PermissionSet,
+        component_id: &str,
     ) -> Result<(), RuntimeError>;
     async fn remove_container(
         &self,
         id: &str,
         permissions: &PermissionSet,
+        component_id: &str,
     ) -> Result<(), RuntimeError>;
 }
 
@@ -146,7 +163,18 @@ pub struct DockerRuntime {
 
 impl Default for DockerRuntime {
     fn default() -> Self {
-        Self::new("docker")
+        #[cfg(windows)]
+        let candidates = [r"C:\Program Files\Docker\Docker\resources\bin\docker.exe"];
+        #[cfg(target_os = "macos")]
+        let candidates = ["/opt/homebrew/bin/docker", "/usr/local/bin/docker"];
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let candidates = ["/usr/bin/docker", "/usr/local/bin/docker"];
+        let executable = candidates
+            .iter()
+            .find(|path| std::path::Path::new(path).is_file())
+            .copied()
+            .unwrap_or(candidates[0]);
+        Self::new(executable)
     }
 }
 
@@ -158,7 +186,15 @@ impl DockerRuntime {
     }
 
     async fn run(&self, args: &[String]) -> Result<String, RuntimeError> {
+        if !std::path::Path::new(&self.executable).is_absolute() {
+            return Err(RuntimeError::Operation(
+                "Docker executable must be configured with an absolute path".into(),
+            ));
+        }
         let mut child = Command::new(&self.executable)
+            .env_clear()
+            .stdin(Stdio::null())
+            .arg("--context=default")
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -199,11 +235,23 @@ impl DockerRuntime {
         })
     }
 
-    pub async fn list_containers(&self) -> Result<Vec<ContainerSummary>, RuntimeError> {
+    pub(crate) async fn list_containers(
+        &self,
+        component_id: &str,
+    ) -> Result<Vec<ContainerSummary>, RuntimeError> {
+        if !crate::manifest::valid_id(component_id) {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "invalid component ID".into(),
+            ));
+        }
         let output = self
             .run(&[
                 "ps".into(),
                 "-a".into(),
+                "--filter".into(),
+                "label=sic.managed=true".into(),
+                "--filter".into(),
+                format!("label=sic.component={component_id}"),
                 "--no-trunc".into(),
                 "--format".into(),
                 "{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Status}}".into(),
@@ -232,28 +280,92 @@ impl DockerRuntime {
 
     /// Create a container with fixed resource and isolation settings.
     /// The image must already exist locally and be referenced by digest.
-    pub async fn create_container(
+    pub(crate) async fn create_container(
         &self,
         spec: &ContainerCreateSpec,
         permissions: &PermissionSet,
+        component_id: &str,
+        approval_id: &str,
     ) -> Result<String, RuntimeError> {
         Self::require_container_permission(permissions)?;
-        let args = Self::build_create_args(spec)?;
-        let output = self.run(&args).await?;
+        if !crate::manifest::valid_id(component_id) {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "invalid component ID".into(),
+            ));
+        }
+        if !valid_approval_id(approval_id) {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "invalid approval ID".into(),
+            ));
+        }
+        let args = Self::build_create_args(spec, component_id, approval_id)?;
+        let output = match self.run(&args).await {
+            Ok(output) => output,
+            Err(RuntimeError::Timeout) => {
+                // The Docker daemon may have completed creation after the CLI was killed.
+                // A unique approval label makes the result safely discoverable.
+                let mut recovered = None;
+                for _ in 0..20 {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    let query = tokio::time::timeout(
+                        Duration::from_millis(250),
+                        self.run(&[
+                            "ps".into(),
+                            "-aq".into(),
+                            "--no-trunc".into(),
+                            "--filter".into(),
+                            format!("label=sic.approval={approval_id}"),
+                        ]),
+                    )
+                    .await;
+                    if let Ok(Ok(output)) = query {
+                        let candidate = output.trim();
+                        if !candidate.is_empty() && Self::validate_container_id(candidate).is_ok() {
+                            recovered = Some(candidate.to_owned());
+                            break;
+                        }
+                    }
+                }
+                if let Some(id) = recovered {
+                    return Ok(id);
+                }
+                return Err(RuntimeError::Timeout);
+            }
+            Err(error) => return Err(error),
+        };
         let id = output.trim();
         Self::validate_container_id(id)?;
         Ok(id.to_owned())
     }
 
-    fn build_create_args(spec: &ContainerCreateSpec) -> Result<Vec<String>, RuntimeError> {
+    pub fn validate_create_spec(
+        spec: &ContainerCreateSpec,
+        component_id: &str,
+    ) -> Result<(), RuntimeError> {
+        Self::build_create_args(spec, component_id, "ap-0123456789abcdef0123456789abcdef")
+            .map(|_| ())
+    }
+
+    fn build_create_args(
+        spec: &ContainerCreateSpec,
+        component_id: &str,
+        approval_id: &str,
+    ) -> Result<Vec<String>, RuntimeError> {
         Self::validate_container_name(&spec.name)?;
         Self::validate_image_digest(&spec.image)?;
+        if !crate::manifest::valid_id(component_id) {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "invalid component ID".into(),
+            ));
+        }
+        if !valid_approval_id(approval_id) {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "invalid approval ID".into(),
+            ));
+        }
         Self::validate_command(&spec.command)?;
 
-        if spec.resources.cpu_millis == 0
-            || spec.resources.memory_bytes == 0
-            || spec.resources.pids == 0
-        {
+        if !spec.resources.is_valid_request() {
             return Err(RuntimeError::InvalidContainerSpec(
                 "CPU, memory and PID limits must be non-zero".into(),
             ));
@@ -268,6 +380,9 @@ impl DockerRuntime {
             "create".into(),
             "--pull=never".into(),
             format!("--name={}", spec.name),
+            "--label=sic.managed=true".into(),
+            format!("--label=sic.component={component_id}"),
+            format!("--label=sic.approval={approval_id}"),
             "--network=none".into(),
             "--read-only".into(),
             "--cap-drop=ALL".into(),
@@ -284,6 +399,7 @@ impl DockerRuntime {
             "--log-opt=max-size=10m".into(),
             "--log-opt=max-file=3".into(),
             "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m".into(),
+            "--".into(),
             spec.image.clone(),
         ];
         args.extend(spec.command.iter().cloned());
@@ -313,6 +429,7 @@ impl DockerRuntime {
             ));
         };
         let valid_repository = !repository.is_empty()
+            && repository.as_bytes()[0].is_ascii_alphanumeric()
             && repository.len() <= 255
             && repository.bytes().all(|byte| {
                 byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._/-:".contains(&byte)
@@ -344,36 +461,61 @@ impl DockerRuntime {
         Ok(())
     }
 
-    pub async fn start_container(
+    async fn verify_owner(&self, id: &str, component_id: &str) -> Result<(), RuntimeError> {
+        Self::validate_container_id(id)?;
+        if !crate::manifest::valid_id(component_id) {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "invalid component ID".into(),
+            ));
+        }
+        let template = r#"{{ index .Config.Labels "sic.managed" }}|{{ index .Config.Labels "sic.component" }}"#;
+        let output = self
+            .run(&[
+                "inspect".into(),
+                "--format".into(),
+                template.into(),
+                id.into(),
+            ])
+            .await?;
+        if output.trim() != format!("true|{component_id}") {
+            return Err(RuntimeError::NotOwned);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn start_container(
         &self,
         id: &str,
         permissions: &PermissionSet,
+        component_id: &str,
     ) -> Result<(), RuntimeError> {
         Self::require_container_permission(permissions)?;
-        Self::validate_container_id(id)?;
+        self.verify_owner(id, component_id).await?;
         self.run(&["start".into(), id.into()]).await?;
         Ok(())
     }
 
-    pub async fn stop_container(
+    pub(crate) async fn stop_container(
         &self,
         id: &str,
         permissions: &PermissionSet,
+        component_id: &str,
     ) -> Result<(), RuntimeError> {
         Self::require_container_permission(permissions)?;
-        Self::validate_container_id(id)?;
+        self.verify_owner(id, component_id).await?;
         self.run(&["stop".into(), "--time".into(), "10".into(), id.into()])
             .await?;
         Ok(())
     }
 
-    pub async fn remove_container(
+    pub(crate) async fn remove_container(
         &self,
         id: &str,
         permissions: &PermissionSet,
+        component_id: &str,
     ) -> Result<(), RuntimeError> {
         Self::require_container_permission(permissions)?;
-        Self::validate_container_id(id)?;
+        self.verify_owner(id, component_id).await?;
         // Deliberately omit --force and --volumes: removal must not silently
         // terminate a running workload or delete data stored in anonymous volumes.
         self.run(&["rm".into(), id.into()]).await?;
@@ -390,8 +532,8 @@ impl DockerRuntime {
         }
     }
 
-    fn validate_container_id(id: &str) -> Result<(), RuntimeError> {
-        if (12..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    pub fn validate_container_id(id: &str) -> Result<(), RuntimeError> {
+        if id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             Ok(())
         } else {
             Err(RuntimeError::InvalidContainerId)
@@ -401,40 +543,48 @@ impl DockerRuntime {
 
 #[async_trait]
 impl ContainerRuntimeAdapter for DockerRuntime {
-    async fn list_containers(&self) -> Result<Vec<ContainerSummary>, RuntimeError> {
-        DockerRuntime::list_containers(self).await
+    async fn list_containers(
+        &self,
+        component_id: &str,
+    ) -> Result<Vec<ContainerSummary>, RuntimeError> {
+        DockerRuntime::list_containers(self, component_id).await
     }
 
     async fn create_container(
         &self,
         spec: &ContainerCreateSpec,
         permissions: &PermissionSet,
+        component_id: &str,
+        approval_id: &str,
     ) -> Result<String, RuntimeError> {
-        DockerRuntime::create_container(self, spec, permissions).await
+        DockerRuntime::create_container(self, spec, permissions, component_id, approval_id).await
     }
 
     async fn start_container(
         &self,
         id: &str,
         permissions: &PermissionSet,
+        component_id: &str,
     ) -> Result<(), RuntimeError> {
-        DockerRuntime::start_container(self, id, permissions).await
+        DockerRuntime::start_container(self, id, permissions, component_id).await
     }
 
     async fn stop_container(
         &self,
         id: &str,
         permissions: &PermissionSet,
+        component_id: &str,
     ) -> Result<(), RuntimeError> {
-        DockerRuntime::stop_container(self, id, permissions).await
+        DockerRuntime::stop_container(self, id, permissions, component_id).await
     }
 
     async fn remove_container(
         &self,
         id: &str,
         permissions: &PermissionSet,
+        component_id: &str,
     ) -> Result<(), RuntimeError> {
-        DockerRuntime::remove_container(self, id, permissions).await
+        DockerRuntime::remove_container(self, id, permissions, component_id).await
     }
 }
 
@@ -501,7 +651,12 @@ mod tests {
 
     #[test]
     fn container_creation_uses_restrictive_defaults() {
-        let args = DockerRuntime::build_create_args(&spec()).unwrap();
+        let args = DockerRuntime::build_create_args(
+            &spec(),
+            "test-component",
+            "ap-0123456789abcdef0123456789abcdef",
+        )
+        .unwrap();
         for required in [
             "--pull=never",
             "--network=none",
@@ -538,7 +693,12 @@ mod tests {
         value.resources.cpu_millis = 2_500;
         value.resources.memory_bytes = 1024 * 1024 * 1024;
         value.resources.pids = 64;
-        let args = DockerRuntime::build_create_args(&value).unwrap();
+        let args = DockerRuntime::build_create_args(
+            &value,
+            "test-component",
+            "ap-0123456789abcdef0123456789abcdef",
+        )
+        .unwrap();
         for required in [
             "--pids-limit=64",
             "--memory=1073741824",
@@ -553,7 +713,12 @@ mod tests {
     fn rejects_gpu_memory_limits_until_the_runtime_can_enforce_them() {
         let mut value = spec();
         value.resources.gpu_memory_bytes = 1024;
-        let error = DockerRuntime::build_create_args(&value).unwrap_err();
+        let error = DockerRuntime::build_create_args(
+            &value,
+            "test-component",
+            "ap-0123456789abcdef0123456789abcdef",
+        )
+        .unwrap_err();
         assert!(
             error
                 .to_string()
@@ -562,21 +727,84 @@ mod tests {
     }
 
     #[test]
+    fn scopes_containers_to_component_and_approval_labels() {
+        let args = DockerRuntime::build_create_args(
+            &spec(),
+            "component-a",
+            "ap-0123456789abcdef0123456789abcdef",
+        )
+        .unwrap();
+        assert!(args.iter().any(|arg| arg == "--label=sic.managed=true"));
+        assert!(
+            args.iter()
+                .any(|arg| arg == "--label=sic.component=component-a")
+        );
+        assert!(
+            args.iter()
+                .any(|arg| arg == "--label=sic.approval=ap-0123456789abcdef0123456789abcdef")
+        );
+        let separator = args.iter().position(|arg| arg == "--").unwrap();
+        assert!(args[separator + 1].starts_with("example/image@sha256:"));
+    }
+
+    #[test]
+    fn rejects_image_repositories_starting_with_a_dash() {
+        let mut value = spec();
+        value.image = format!("-w/@sha256:{}", "a".repeat(64));
+        assert!(
+            DockerRuntime::build_create_args(
+                &value,
+                "component-a",
+                "ap-0123456789abcdef0123456789abcdef",
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn rejects_mutable_or_malformed_image_references() {
         let mut value = spec();
         value.image = "example/image:latest".into();
-        assert!(DockerRuntime::build_create_args(&value).is_err());
+        assert!(
+            DockerRuntime::build_create_args(
+                &value,
+                "test-component",
+                "ap-0123456789abcdef0123456789abcdef"
+            )
+            .is_err()
+        );
         value.image = format!("example/image@sha256:{}", "z".repeat(64));
-        assert!(DockerRuntime::build_create_args(&value).is_err());
+        assert!(
+            DockerRuntime::build_create_args(
+                &value,
+                "test-component",
+                "ap-0123456789abcdef0123456789abcdef"
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn rejects_invalid_names_and_oversized_commands() {
         let mut value = spec();
         value.name = "../host".into();
-        assert!(DockerRuntime::build_create_args(&value).is_err());
+        assert!(
+            DockerRuntime::build_create_args(
+                &value,
+                "test-component",
+                "ap-0123456789abcdef0123456789abcdef"
+            )
+            .is_err()
+        );
         value = spec();
         value.command = vec!["x".repeat(MAX_ARGUMENT_LENGTH + 1)];
-        assert!(DockerRuntime::build_create_args(&value).is_err());
+        assert!(
+            DockerRuntime::build_create_args(
+                &value,
+                "test-component",
+                "ap-0123456789abcdef0123456789abcdef"
+            )
+            .is_err()
+        );
     }
 }

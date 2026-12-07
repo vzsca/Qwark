@@ -1,6 +1,15 @@
-use std::{env, error::Error, io, net::SocketAddr, path::Path};
+use std::{
+    env,
+    error::Error,
+    io,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
-use sic_core::{api, manager::ComponentManager, registry::Registry};
+use sic_core::{
+    api, manager::ComponentManager, permission_store::PermissionStore, registry::Registry,
+};
 
 enum CliCommand {
     Serve,
@@ -22,14 +31,33 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
         None => Ok(CliCommand::Serve),
         Some("--help" | "-h" | "help") => Ok(CliCommand::Help),
         Some("--version" | "-V" | "version") if args.len() == 1 => Ok(CliCommand::Version),
+        Some("--version" | "-V" | "version") => {
+            Err("version does not accept additional arguments".into())
+        }
         Some("components") => {
             let command = match args.get(1).map(String::as_str) {
                 None => ComponentsCommand::Help,
                 Some("--help" | "-h" | "help") if args.len() == 2 => ComponentsCommand::Help,
+                Some("list") if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") => {
+                    ComponentsCommand::Help
+                }
                 Some("list") if args.len() == 2 => ComponentsCommand::List,
+                Some("install")
+                    if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") =>
+                {
+                    ComponentsCommand::Help
+                }
                 Some("install") if args.len() == 3 => ComponentsCommand::Install(args[2].clone()),
+                Some("uninstall")
+                    if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") =>
+                {
+                    ComponentsCommand::Help
+                }
                 Some("uninstall") if args.len() == 3 => {
                     ComponentsCommand::Uninstall(args[2].clone())
+                }
+                Some("order") if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") => {
+                    ComponentsCommand::Help
                 }
                 Some("order") if args.len() == 2 => ComponentsCommand::Order,
                 Some("list" | "install" | "uninstall" | "order") => {
@@ -62,13 +90,35 @@ Component commands:
   components uninstall <component-id>
   components order
 
+Component storage:
+  Default: ./components (relative to the current working directory)
+  Override: SIC_COMPONENTS_DIR (must be an absolute path)
+
 The API listens on http://127.0.0.1:4317."
     );
 }
 
-fn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
-    let manager = ComponentManager::new("./components");
+fn component_root_from(
+    configured: Option<PathBuf>,
+    current_directory: &Path,
+) -> Result<PathBuf, io::Error> {
+    let path = configured.unwrap_or_else(|| current_directory.join("components"));
+    if !path.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "SIC_COMPONENTS_DIR must be an absolute path",
+        ));
+    }
+    Ok(path)
+}
 
+fn component_root() -> Result<PathBuf, Box<dyn Error>> {
+    let configured = env::var_os("SIC_COMPONENTS_DIR").map(PathBuf::from);
+    let current_directory = env::current_dir()?;
+    Ok(component_root_from(configured, &current_directory)?)
+}
+
+fn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
     match command {
         ComponentsCommand::Help => {
             println!(
@@ -80,6 +130,7 @@ fn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
             );
         }
         ComponentsCommand::List => {
+            let manager = ComponentManager::new(component_root()?);
             let components = manager.list()?;
             if components.is_empty() {
                 println!("No components installed.");
@@ -93,6 +144,7 @@ fn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
             }
         }
         ComponentsCommand::Install(source) => {
+            let manager = ComponentManager::new(component_root()?);
             let installed = manager.install(Path::new(&source))?;
             println!(
                 "Installed {} {} into {}",
@@ -102,10 +154,17 @@ fn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
             );
         }
         ComponentsCommand::Uninstall(id) => {
-            manager.uninstall(&id)?;
-            println!("Uninstalled {id}");
+            let root = component_root()?;
+            let data_directory = root
+                .parent()
+                .ok_or_else(|| io::Error::other("component directory has no parent"))?;
+            let permissions = PermissionStore::open(data_directory.join("permissions.json"))?;
+            let manager = ComponentManager::new(root);
+            manager.uninstall_with_permission_store(&id, &permissions)?;
+            println!("Uninstalled {id} and revoked its stored permissions");
         }
         ComponentsCommand::Order => {
+            let manager = ComponentManager::new(component_root()?);
             for id in manager.installation_order()? {
                 println!("{id}");
             }
@@ -115,8 +174,7 @@ fn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+async fn run() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     match parse_args(&args).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))? {
         CliCommand::Help => print_help(),
@@ -131,7 +189,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 .init();
 
             let mut registry = Registry::default();
-            let issues = registry.load_directory(Path::new("./components"))?;
+            let components_directory = component_root()?;
+            let issues = registry.load_directory(&components_directory)?;
             for issue in issues {
                 tracing::warn!(
                     path = %issue.path.display(),
@@ -139,7 +198,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     "Component manifest skipped"
                 );
             }
-            tracing::info!(count = registry.len(), "Component registry loaded");
+            tracing::info!(count = registry.len(), path = %components_directory.display(), "Component registry loaded");
 
             let address = SocketAddr::from(([127, 0, 0, 1], 4317));
             let listener = tokio::net::TcpListener::bind(address).await?;
@@ -152,12 +211,36 @@ async fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+#[tokio::main]
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("sic-core: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn component_root_uses_working_directory_and_requires_absolute_override() {
+        let cwd = std::env::temp_dir().join("sic-cli-test");
+        let expected_default = cwd.join("components");
+        let override_path = std::env::temp_dir().join("sic-cli-override/components");
+        assert_eq!(component_root_from(None, &cwd).unwrap(), expected_default);
+        assert_eq!(
+            component_root_from(Some(override_path.clone()), &cwd).unwrap(),
+            override_path
+        );
+        assert!(component_root_from(Some(PathBuf::from("relative/components")), &cwd).is_err());
     }
 
     #[test]
@@ -207,6 +290,23 @@ mod tests {
             Ok(CliCommand::Components(ComponentsCommand::Help))
         ));
         assert!(parse_args(&args(&["components", "--help", "extra"])).is_err());
+        assert!(matches!(
+            parse_args(&args(&["components", "install", "--help"])),
+            Ok(CliCommand::Components(ComponentsCommand::Help))
+        ));
+        assert!(matches!(
+            parse_args(&args(&["components", "uninstall", "-h"])),
+            Ok(CliCommand::Components(ComponentsCommand::Help))
+        ));
+        assert!(matches!(
+            parse_args(&args(&["components", "list", "--help"])),
+            Ok(CliCommand::Components(ComponentsCommand::Help))
+        ));
+        assert!(matches!(
+            parse_args(&args(&["components", "order", "-h"])),
+            Ok(CliCommand::Components(ComponentsCommand::Help))
+        ));
+        assert!(parse_args(&args(&["--version", "extra"])).is_err());
         assert!(matches!(
             parse_args(&args(&["--version"])),
             Ok(CliCommand::Version)

@@ -34,8 +34,15 @@ impl ResourceVector {
             && self.gpu_memory_bytes <= capacity.gpu_memory_bytes
     }
 
-    fn is_valid_request(self) -> bool {
-        self.cpu_millis > 0 && self.memory_bytes > 0 && self.pids > 0
+    pub(crate) fn is_valid_request(self) -> bool {
+        self.cpu_millis > 0
+            && self.cpu_millis <= 1_000_000
+            && self.memory_bytes > 0
+            && self.memory_bytes <= (1_u64 << 50)
+            && self.storage_bytes <= (1_u64 << 60)
+            && self.pids > 0
+            && self.pids <= 1_000_000
+            && self.gpu_memory_bytes <= (1_u64 << 50)
     }
 
     fn saturating_sub(self, other: Self) -> Self {
@@ -75,7 +82,7 @@ pub enum ResourceError {
     #[error("resource capacity must provide non-zero CPU, memory, storage and PID budgets")]
     InvalidCapacity,
     #[error(
-        "resource request must include a component ID and non-zero CPU, memory, storage and PID values"
+        "resource request must include a component ID and non-zero CPU, memory and PID values; storage and GPU memory are optional"
     )]
     InvalidRequest,
     #[error("requested resources exceed the configured capacity")]
@@ -109,9 +116,14 @@ pub struct ResourceManager {
 impl ResourceManager {
     pub fn new(capacity: ResourceVector) -> Result<Self, ResourceError> {
         if capacity.cpu_millis == 0
+            || capacity.cpu_millis > 1_000_000
             || capacity.memory_bytes == 0
+            || capacity.memory_bytes > (1_u64 << 50)
             || capacity.storage_bytes == 0
+            || capacity.storage_bytes > (1_u64 << 60)
             || capacity.pids == 0
+            || capacity.pids > 1_000_000
+            || capacity.gpu_memory_bytes > (1_u64 << 50)
         {
             return Err(ResourceError::InvalidCapacity);
         }
