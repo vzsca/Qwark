@@ -432,11 +432,24 @@ mod tests {
         ));
         assert!(matches!(
             parse_args(&args(&["models", "import", "model.gguf", "My model"])),
-            Ok(CliCommand::Models(ModelsCommand::Import { license: None, .. }))
+            Ok(CliCommand::Models(ModelsCommand::Import {
+                license: None,
+                ..
+            }))
         ));
         assert!(matches!(
-            parse_args(&args(&["models", "import", "model.gguf", "My model", "--license", "MIT"])),
-            Ok(CliCommand::Models(ModelsCommand::Import { license: Some(_), .. }))
+            parse_args(&args(&[
+                "models",
+                "import",
+                "model.gguf",
+                "My model",
+                "--license",
+                "MIT"
+            ])),
+            Ok(CliCommand::Models(ModelsCommand::Import {
+                license: Some(_),
+                ..
+            }))
         ));
         assert!(matches!(
             parse_args(&args(&["models", "remove", "model-id"])),
