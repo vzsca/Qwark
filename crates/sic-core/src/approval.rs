@@ -112,7 +112,7 @@ impl ApprovalQueue {
             "component",
             Some(id.clone()),
             "A sensitive action is awaiting explicit operator approval",
-        )?)?;
+        )?.with_payload(&payload)?)?;
 
         pending.insert(
                 id,
@@ -233,7 +233,7 @@ impl ApprovalQueue {
             actor,
             Some(id.to_owned()),
             "Approved action ticket consumed once by the caller",
-        )?)?;
+        )?.with_payload(&record.payload)?)?;
         let Some(record) = pending.remove(id) else { return Ok(None) };
         let Some(approved_by) = record.approved_by else { return Ok(None) };
         Ok(Some(ApprovedAction {
