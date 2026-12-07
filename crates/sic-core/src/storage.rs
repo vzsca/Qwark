@@ -1,0 +1,581 @@
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use uuid::Uuid;
+
+const SCHEMA_VERSION: i64 = 1;
+
+#[derive(Debug, Error)]
+pub enum StorageError {
+    #[error("storage I/O failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("SQLite operation failed: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("unsupported database schema version {found}; maximum supported version is {supported}")]
+    UnsupportedSchema { found: i64, supported: i64 },
+    #[error("storage connection lock is poisoned")]
+    LockPoisoned,
+    #[error("invalid storage input: {0}")]
+    InvalidInput(&'static str),
+    #[error("no supported per-user data directory could be resolved")]
+    DataDirectoryUnavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppPaths {
+    pub root: PathBuf,
+    pub database: PathBuf,
+    pub models: PathBuf,
+    pub logs: PathBuf,
+    pub cache: PathBuf,
+}
+
+impl AppPaths {
+    /// Resolve a stable per-user data directory without depending on the
+    /// process working directory.
+    pub fn resolve() -> Result<Self, StorageError> {
+        let base = if cfg!(target_os = "windows") {
+            env::var_os("LOCALAPPDATA").map(PathBuf::from)
+        } else if cfg!(target_os = "macos") {
+            env::var_os("HOME").map(|home| {
+                PathBuf::from(home)
+                    .join("Library")
+                    .join("Application Support")
+            })
+        } else {
+            env::var_os("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    env::var_os("HOME")
+                        .map(|home| PathBuf::from(home).join(".local").join("share"))
+                })
+        }
+        .ok_or(StorageError::DataDirectoryUnavailable)?;
+
+        Self::under(base.join("local-ai-platform"))
+    }
+
+    /// Build the application directory layout under an explicit root.
+    /// This is useful for tests and portable deployments.
+    pub fn under(root: impl Into<PathBuf>) -> Result<Self, StorageError> {
+        let root = root.into();
+        fs::create_dir_all(&root)?;
+        restrict_directory_permissions(&root)?;
+
+        let paths = Self {
+            database: root.join("state.sqlite3"),
+            models: root.join("models"),
+            logs: root.join("logs"),
+            cache: root.join("cache"),
+            root,
+        };
+        for directory in [&paths.models, &paths.logs, &paths.cache] {
+            fs::create_dir_all(directory)?;
+            restrict_directory_permissions(directory)?;
+        }
+        Ok(paths)
+    }
+}
+
+#[cfg(unix)]
+fn restrict_directory_permissions(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+fn restrict_directory_permissions(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[derive(Clone)]
+pub struct AppStorage {
+    connection: Arc<Mutex<Connection>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModelRecord {
+    pub id: String,
+    pub name: String,
+    pub format: String,
+    /// Relative to the managed models directory, never an arbitrary host path.
+    pub relative_path: String,
+    pub size_bytes: u64,
+    pub sha256: Option<String>,
+    pub license: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Conversation {
+    pub id: String,
+    pub title: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Message {
+    pub id: String,
+    pub conversation_id: String,
+    pub sequence: u64,
+    pub role: String,
+    pub content: String,
+    pub created_at: String,
+}
+
+impl AppStorage {
+    pub fn open(paths: &AppPaths) -> Result<Self, StorageError> {
+        // The application directory is private on Unix. Reject a pre-existing
+        // database symlink before SQLite opens it; model-file operations will
+        // apply stricter canonical-root checks when that subsystem is added.
+        if let Ok(metadata) = fs::symlink_metadata(&paths.database) {
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(StorageError::InvalidInput(
+                    "database path must be a regular file, not a symlink or special file",
+                ));
+            }
+        }
+
+        let connection = Connection::open(&paths.database)?;
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        connection.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = FULL;",
+        )?;
+        migrate(&connection)?;
+
+        Ok(Self {
+            connection: Arc::new(Mutex::new(connection)),
+        })
+    }
+
+    pub fn create_conversation(&self, title: &str) -> Result<Conversation, StorageError> {
+        let title = validate_text(title, 256, "conversation title")?;
+        let id = Uuid::new_v4().to_string();
+        let connection = self.lock()?;
+        connection.execute(
+            "INSERT INTO conversations (id, title) VALUES (?1, ?2)",
+            params![id, title],
+        )?;
+        get_conversation(&connection, &id)?.ok_or(StorageError::InvalidInput(
+            "created conversation could not be read back",
+        ))
+    }
+
+    pub fn list_conversations(&self) -> Result<Vec<Conversation>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, title, created_at, updated_at
+             FROM conversations ORDER BY updated_at DESC, id ASC",
+        )?;
+        let rows = statement.query_map([], map_conversation)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn get_conversation(
+        &self,
+        id: &str,
+    ) -> Result<Option<(Conversation, Vec<Message>)>, StorageError> {
+        let connection = self.lock()?;
+        let Some(conversation) = get_conversation(&connection, id)? else {
+            return Ok(None);
+        };
+        let mut statement = connection.prepare(
+            "SELECT id, conversation_id, sequence, role, content, created_at
+             FROM messages WHERE conversation_id = ?1 ORDER BY sequence ASC",
+        )?;
+        let rows = statement.query_map([id], map_message)?;
+        let messages = rows.collect::<Result<Vec<_>, _>>()?;
+        Ok(Some((conversation, messages)))
+    }
+
+    pub fn rename_conversation(&self, id: &str, title: &str) -> Result<bool, StorageError> {
+        let title = validate_text(title, 256, "conversation title")?;
+        let connection = self.lock()?;
+        let changed = connection.execute(
+            "UPDATE conversations
+             SET title = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE id = ?1",
+            params![id, title],
+        )?;
+        Ok(changed == 1)
+    }
+
+    pub fn delete_conversation(&self, id: &str) -> Result<bool, StorageError> {
+        let connection = self.lock()?;
+        let changed = connection.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
+        Ok(changed == 1)
+    }
+
+    pub fn append_message(
+        &self,
+        conversation_id: &str,
+        role: &str,
+        content: &str,
+    ) -> Result<Message, StorageError> {
+        if !matches!(role, "system" | "user" | "assistant") {
+            return Err(StorageError::InvalidInput("unsupported message role"));
+        }
+        let content = validate_text(content, 1_000_000, "message content")?;
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction()?;
+        let exists: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?1)",
+            [conversation_id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(StorageError::InvalidInput("conversation does not exist"));
+        }
+        let sequence: u64 = transaction.query_row(
+            "SELECT COALESCE(MAX(sequence), 0) + 1
+             FROM messages WHERE conversation_id = ?1",
+            [conversation_id],
+            |row| row.get(0),
+        )?;
+        let id = Uuid::new_v4().to_string();
+        transaction.execute(
+            "INSERT INTO messages (id, conversation_id, sequence, role, content)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, conversation_id, sequence, role, content],
+        )?;
+        transaction.execute(
+            "UPDATE conversations
+             SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE id = ?1",
+            [conversation_id],
+        )?;
+        let message = transaction.query_row(
+            "SELECT id, conversation_id, sequence, role, content, created_at
+             FROM messages WHERE id = ?1",
+            [&id],
+            map_message,
+        )?;
+        transaction.commit()?;
+        Ok(message)
+    }
+
+    pub fn upsert_model(&self, model: &ModelRecord) -> Result<(), StorageError> {
+        validate_text(&model.id, 128, "model id")?;
+        validate_text(&model.name, 256, "model name")?;
+        validate_text(&model.format, 32, "model format")?;
+        validate_relative_model_path(&model.relative_path)?;
+        let size = i64::try_from(model.size_bytes)
+            .map_err(|_| StorageError::InvalidInput("model size exceeds SQLite integer range"))?;
+        let connection = self.lock()?;
+        connection.execute(
+            "INSERT INTO models
+                (id, name, format, relative_path, size_bytes, sha256, license)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                format = excluded.format,
+                relative_path = excluded.relative_path,
+                size_bytes = excluded.size_bytes,
+                sha256 = excluded.sha256,
+                license = excluded.license",
+            params![
+                model.id,
+                model.name,
+                model.format,
+                model.relative_path,
+                size,
+                model.sha256,
+                model.license
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_models(&self) -> Result<Vec<ModelRecord>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, name, format, relative_path, size_bytes, sha256, license, created_at
+             FROM models ORDER BY name COLLATE NOCASE ASC, id ASC",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let size: i64 = row.get(4)?;
+            Ok(ModelRecord {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                format: row.get(2)?,
+                relative_path: row.get(3)?,
+                size_bytes: u64::try_from(size).unwrap_or_default(),
+                sha256: row.get(5)?,
+                license: row.get(6)?,
+                created_at: row.get(7)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn delete_model(&self, id: &str) -> Result<bool, StorageError> {
+        let connection = self.lock()?;
+        let changed = connection.execute("DELETE FROM models WHERE id = ?1", [id])?;
+        Ok(changed == 1)
+    }
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>, StorageError> {
+        let connection = self.lock()?;
+        let value: Option<String> = connection
+            .query_row("SELECT value_json FROM settings WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        value
+            .map(|json| serde_json::from_str(&json).map_err(|_| {
+                StorageError::InvalidInput("stored setting contains invalid JSON")
+            }))
+            .transpose()
+    }
+
+    pub fn set_setting(
+        &self,
+        key: &str,
+        value: &serde_json::Value,
+    ) -> Result<(), StorageError> {
+        validate_text(key, 128, "setting key")?;
+        let json = serde_json::to_string(value)
+            .map_err(|_| StorageError::InvalidInput("setting value cannot be serialized"))?;
+        if json.len() > 64 * 1024 {
+            return Err(StorageError::InvalidInput("setting value exceeds 64 KiB"));
+        }
+        let connection = self.lock()?;
+        connection.execute(
+            "INSERT INTO settings (key, value_json) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET
+                value_json = excluded.value_json,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+            params![key, json],
+        )?;
+        Ok(())
+    }
+
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, StorageError> {
+        self.connection.lock().map_err(|_| StorageError::LockPoisoned)
+    }
+}
+
+fn migrate(connection: &Connection) -> Result<(), StorageError> {
+    let current: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if current > SCHEMA_VERSION {
+        return Err(StorageError::UnsupportedSchema {
+            found: current,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    if current == 0 {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(
+            "CREATE TABLE models (
+                id TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL,
+                format TEXT NOT NULL,
+                relative_path TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL CHECK(size_bytes >= 0),
+                sha256 TEXT,
+                license TEXT,
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+            );
+            CREATE TABLE conversations (
+                id TEXT PRIMARY KEY NOT NULL,
+                title TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+            );
+            CREATE TABLE messages (
+                id TEXT PRIMARY KEY NOT NULL,
+                conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                sequence INTEGER NOT NULL CHECK(sequence > 0),
+                role TEXT NOT NULL CHECK(role IN ('system', 'user', 'assistant')),
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                UNIQUE(conversation_id, sequence)
+            );
+            CREATE INDEX messages_conversation_sequence
+                ON messages(conversation_id, sequence);
+            CREATE TABLE settings (
+                key TEXT PRIMARY KEY NOT NULL,
+                value_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+            );",
+        )?;
+        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        transaction.commit()?;
+    }
+    Ok(())
+}
+
+fn validate_text<'a>(
+    value: &'a str,
+    max_bytes: usize,
+    field: &'static str,
+) -> Result<&'a str, StorageError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > max_bytes || trimmed.chars().any(char::is_control) {
+        return Err(StorageError::InvalidInput(field));
+    }
+    Ok(trimmed)
+}
+
+fn validate_relative_model_path(path: &str) -> Result<(), StorageError> {
+    let candidate = Path::new(path);
+    if candidate.as_os_str().is_empty()
+        || candidate.is_absolute()
+        || candidate.components().any(|component| {
+            !matches!(component, std::path::Component::Normal(_))
+        })
+        || path.contains('\\')
+    {
+        return Err(StorageError::InvalidInput(
+            "model path must be a normalized relative path under the managed model directory",
+        ));
+    }
+    Ok(())
+}
+
+fn map_conversation(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversation> {
+    Ok(Conversation {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        created_at: row.get(2)?,
+        updated_at: row.get(3)?,
+    })
+}
+
+fn get_conversation(
+    connection: &Connection,
+    id: &str,
+) -> Result<Option<Conversation>, rusqlite::Error> {
+    connection
+        .query_row(
+            "SELECT id, title, created_at, updated_at FROM conversations WHERE id = ?1",
+            [id],
+            map_conversation,
+        )
+        .optional()
+}
+
+fn map_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
+    Ok(Message {
+        id: row.get(0)?,
+        conversation_id: row.get(1)?,
+        sequence: row.get(2)?,
+        role: row.get(3)?,
+        content: row.get(4)?,
+        created_at: row.get(5)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn test_paths() -> AppPaths {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        AppPaths::under(
+            env::temp_dir().join(format!("local-ai-storage-{}-{unique}", std::process::id())),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn creates_private_application_layout_and_database() {
+        let paths = test_paths();
+        assert!(paths.models.is_dir());
+        assert!(paths.logs.is_dir());
+        assert!(paths.cache.is_dir());
+        let storage = AppStorage::open(&paths).unwrap();
+        assert!(storage.list_models().unwrap().is_empty());
+        assert!(paths.database.is_file());
+        fs::remove_dir_all(paths.root).unwrap();
+    }
+
+    #[test]
+    fn persists_conversations_and_messages_across_reopen() {
+        let paths = test_paths();
+        let conversation_id;
+        {
+            let storage = AppStorage::open(&paths).unwrap();
+            let conversation = storage.create_conversation("First chat").unwrap();
+            conversation_id = conversation.id.clone();
+            let first = storage
+                .append_message(&conversation_id, "user", "Hello")
+                .unwrap();
+            let second = storage
+                .append_message(&conversation_id, "assistant", "Hi there")
+                .unwrap();
+            assert_eq!(first.sequence, 1);
+            assert_eq!(second.sequence, 2);
+        }
+        {
+            let storage = AppStorage::open(&paths).unwrap();
+            let (conversation, messages) =
+                storage.get_conversation(&conversation_id).unwrap().unwrap();
+            assert_eq!(conversation.title, "First chat");
+            assert_eq!(messages.len(), 2);
+            assert_eq!(messages[0].content, "Hello");
+            assert_eq!(messages[1].role, "assistant");
+        }
+        fs::remove_dir_all(paths.root).unwrap();
+    }
+
+    #[test]
+    fn deleting_conversation_cascades_to_messages() {
+        let paths = test_paths();
+        let storage = AppStorage::open(&paths).unwrap();
+        let conversation = storage.create_conversation("Temporary").unwrap();
+        storage
+            .append_message(&conversation.id, "user", "Remove me")
+            .unwrap();
+        assert!(storage.delete_conversation(&conversation.id).unwrap());
+        assert!(storage.get_conversation(&conversation.id).unwrap().is_none());
+        fs::remove_dir_all(paths.root).unwrap();
+    }
+
+    #[test]
+    fn validates_message_roles_and_model_paths() {
+        let paths = test_paths();
+        let storage = AppStorage::open(&paths).unwrap();
+        let conversation = storage.create_conversation("Validation").unwrap();
+        assert!(
+            storage
+                .append_message(&conversation.id, "tool", "not allowed")
+                .is_err()
+        );
+        let model = ModelRecord {
+            id: "model-1".into(),
+            name: "Test model".into(),
+            format: "gguf".into(),
+            relative_path: "../outside.gguf".into(),
+            size_bytes: 10,
+            sha256: None,
+            license: None,
+            created_at: String::new(),
+        };
+        assert!(storage.upsert_model(&model).is_err());
+        fs::remove_dir_all(paths.root).unwrap();
+    }
+
+    #[test]
+    fn settings_round_trip_as_json() {
+        let paths = test_paths();
+        let storage = AppStorage::open(&paths).unwrap();
+        let value = serde_json::json!({"theme": "dark", "temperature": 0.7});
+        storage.set_setting("ui", &value).unwrap();
+        assert_eq!(storage.get_setting("ui").unwrap(), Some(value));
+        fs::remove_dir_all(paths.root).unwrap();
+    }
+}
