@@ -131,7 +131,9 @@ impl AuditLog {
             }
             Err(error) => return Err(error.into()),
         }
-        Ok(Self { path, lock: Arc::new(Mutex::new(())) })
+        let log = Self { path, lock: Arc::new(Mutex::new(())) };
+        log.verify_chain()?;
+        Ok(log)
     }
 
     fn validate_metadata(metadata: &fs::Metadata) -> Result<(), AuditError> {
@@ -194,7 +196,12 @@ impl AuditLog {
             let mut reader = self.open_log_read()?;
             let mut contents = String::with_capacity(metadata.len() as usize);
             reader.read_to_string(&mut contents)?;
-            (previous_sequence, previous_hash) = verify_contents(&contents)?;
+            let last_line = contents.lines().last().ok_or_else(|| AuditError::InvalidLog("log contains no complete JSONL record".into()))?;
+            let previous: AuditEvent = serde_json::from_str(last_line)
+                .map_err(|error| AuditError::InvalidLog(format!("last audit record is invalid: {error}")))?;
+            previous.validate()?;
+            previous_sequence = previous.sequence;
+            previous_hash = previous.hash;
         }
 
         let mut chained = event.clone();
