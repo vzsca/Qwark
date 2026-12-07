@@ -26,7 +26,9 @@ impl PermissionSet {
         &self,
         manifest: &ComponentManifest,
     ) -> Result<(), PermissionDenied> {
-        let missing: Vec<String> = manifest.permissions.iter()
+        let missing: Vec<String> = manifest
+            .permissions
+            .iter()
             .filter(|permission| !self.allows(permission))
             .map(|permission| format!("{permission:?}"))
             .collect();
@@ -46,7 +48,10 @@ pub struct PermissionDenied(pub Vec<String>);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{manifest::{ComponentKind, MANIFEST_API_VERSION}, runtime::RuntimeKind};
+    use crate::{
+        manifest::{ComponentKind, MANIFEST_API_VERSION},
+        runtime::RuntimeKind,
+    };
 
     fn manifest() -> ComponentManifest {
         ComponentManifest {
