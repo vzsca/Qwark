@@ -104,7 +104,7 @@ impl RuntimeController {
     }
 
     pub(crate) async fn list_containers(&self, component_id: &str) -> Result<Vec<ContainerSummary>, ControllerError> {
-        self.ensure_grant(component_id)?;
+        self.ensure_grant_async(component_id).await?;
         Ok(self.runtime.list_containers(component_id).await?)
     }
 
@@ -205,7 +205,7 @@ impl RuntimeController {
     ) -> Result<ExecutionResult<String>, ControllerError> {
         let expected = json!({"operation":"create_container","spec":spec});
         let approved = self.consume(approval_id, component_id, &expected).await?;
-        let permissions = self.current_grants(component_id)?;
+        let permissions = self.current_grants_async(component_id).await?;
         let lease = self.resources.reserve(ResourceRequest {
             component_id: component_id.to_owned(),
             resources: spec.resources,
@@ -341,6 +341,20 @@ impl RuntimeController {
         }
     }
 
+    async fn current_grants_async(&self, component_id: &str) -> Result<crate::permission::PermissionSet, ControllerError> {
+        let store = self.permissions.clone();
+        let component_id = component_id.to_owned();
+        let permissions = tokio::task::spawn_blocking(move || store.permission_set_for(&component_id)).await??;
+        if !permissions.allows(&Permission::ContainerManagement) {
+            return Err(ControllerError::PermissionNotGranted);
+        }
+        Ok(permissions)
+    }
+
+    async fn ensure_grant_async(&self, component_id: &str) -> Result<(), ControllerError> {
+        self.current_grants_async(component_id).await.map(|_| ())
+    }
+
     fn ensure_grant(&self, component_id: &str) -> Result<(), ControllerError> {
         self.current_grants(component_id).map(|_| ())
     }
@@ -375,7 +389,7 @@ impl RuntimeController {
         }
         // Check the grant after consuming the ticket. A revoked grant must never
         // be bypassed by an approval issued while the grant was still active.
-        self.ensure_grant(component_id)?;
+        self.ensure_grant_async(component_id).await?;
         Ok(approved)
     }
 
