@@ -23,6 +23,10 @@ pub enum InferenceTransportError {
     InvalidHostPort,
     #[error("Docker HostConfig and NetworkSettings port mappings do not match")]
     PortMappingMismatch,
+    #[error("Inference container is not attached exclusively to its Core-owned network")]
+    UnexpectedNetworkAttachment,
+    #[error("Inference container is attached to an unexpected network")]
+    WrongNetwork,
 }
 
 /// Resolve the host-loopback endpoint from a post-start Docker inspect result.
@@ -31,6 +35,22 @@ pub enum InferenceTransportError {
 /// ephemeral host port. Both HostConfig and NetworkSettings are checked so
 /// the endpoint is not inferred from an unverified or stale mapping.
 pub fn endpoint_from_inspect_json(output: &str) -> Result<String, InferenceTransportError> {
+    endpoint_from_inspect_json_inner(output, None)
+}
+
+/// Resolve the endpoint only when the container uses exactly the expected
+/// Core-owned network and no additional network attachments.
+pub fn endpoint_from_inspect_json_for_network(
+    output: &str,
+    expected_network: &str,
+) -> Result<String, InferenceTransportError> {
+    endpoint_from_inspect_json_inner(output, Some(expected_network))
+}
+
+fn endpoint_from_inspect_json_inner(
+    output: &str,
+    expected_network: Option<&str>,
+) -> Result<String, InferenceTransportError> {
     let documents: Vec<Value> = serde_json::from_str(output)
         .map_err(|error| InferenceTransportError::InvalidJson(error.to_string()))?;
     if documents.len() != 1 {
@@ -50,6 +70,18 @@ pub fn endpoint_from_inspect_json(output: &str) -> Result<String, InferenceTrans
         || network_mode.is_empty()
     {
         return Err(InferenceTransportError::UnsafeNetworkMode);
+    }
+    if let Some(expected) = expected_network {
+        if network_mode != expected {
+            return Err(InferenceTransportError::WrongNetwork);
+        }
+        let networks = container
+            .pointer("/NetworkSettings/Networks")
+            .and_then(Value::as_object)
+            .ok_or(InferenceTransportError::UnexpectedNetworkAttachment)?;
+        if networks.len() != 1 || !networks.contains_key(expected) {
+            return Err(InferenceTransportError::UnexpectedNetworkAttachment);
+        }
     }
 
     let host_bindings = host
