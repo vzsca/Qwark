@@ -67,7 +67,7 @@ impl LifecycleOperation {
 /// exact operation payload is captured in the approval ticket and compared
 /// before dispatch. Permissions are reloaded immediately before execution so
 /// a revocation made after approval still blocks the operation.
-pub struct RuntimeController {
+pub(crate) struct RuntimeController {
     runtime: Arc<dyn ContainerRuntimeAdapter>,
     permissions: Arc<PermissionStore>,
     approvals: Arc<ApprovalQueue>,
@@ -77,7 +77,7 @@ pub struct RuntimeController {
 }
 
 impl RuntimeController {
-    pub fn new(
+    pub(crate) fn new(
         runtime: Arc<dyn ContainerRuntimeAdapter>,
         permissions: Arc<PermissionStore>,
         approvals: Arc<ApprovalQueue>,
@@ -94,12 +94,12 @@ impl RuntimeController {
         }
     }
 
-    pub async fn list_containers(&self, component_id: &str) -> Result<Vec<ContainerSummary>, ControllerError> {
+    pub(crate) async fn list_containers(&self, component_id: &str) -> Result<Vec<ContainerSummary>, ControllerError> {
         self.ensure_grant(component_id)?;
         Ok(self.runtime.list_containers(component_id).await?)
     }
 
-    pub fn request_create(
+    pub(crate) fn request_create(
         &self,
         component_id: &str,
         spec: &ContainerCreateSpec,
@@ -123,7 +123,7 @@ impl RuntimeController {
             .map_err(Into::into)
     }
 
-    pub fn request_start(
+    pub(crate) fn request_start(
         &self,
         component_id: &str,
         container_id: &str,
@@ -137,7 +137,7 @@ impl RuntimeController {
         )
     }
 
-    pub fn request_stop(
+    pub(crate) fn request_stop(
         &self,
         component_id: &str,
         container_id: &str,
@@ -146,7 +146,7 @@ impl RuntimeController {
         self.request_lifecycle(component_id, LifecycleOperation::Stop, container_id, ttl_ms)
     }
 
-    pub fn request_remove(
+    pub(crate) fn request_remove(
         &self,
         component_id: &str,
         container_id: &str,
@@ -180,15 +180,15 @@ impl RuntimeController {
             .map_err(Into::into)
     }
 
-    pub fn approve(&self, approval_id: &str, actor: &str) -> Result<bool, ControllerError> {
+    pub(crate) fn approve(&self, approval_id: &str, actor: &str) -> Result<bool, ControllerError> {
         Ok(self.approvals.approve(approval_id, actor)?)
     }
 
-    pub fn deny(&self, approval_id: &str, actor: &str) -> Result<bool, ControllerError> {
+    pub(crate) fn deny(&self, approval_id: &str, actor: &str) -> Result<bool, ControllerError> {
         Ok(self.approvals.deny(approval_id, actor)?)
     }
 
-    pub async fn execute_create(
+    pub(crate) async fn execute_create(
         &self,
         approval_id: &str,
         component_id: &str,
@@ -233,7 +233,7 @@ impl RuntimeController {
         }
     }
 
-    pub async fn execute_start(
+    pub(crate) async fn execute_start(
         &self,
         approval_id: &str,
         component_id: &str,
@@ -248,7 +248,7 @@ impl RuntimeController {
         .await
     }
 
-    pub async fn execute_stop(
+    pub(crate) async fn execute_stop(
         &self,
         approval_id: &str,
         component_id: &str,
@@ -263,7 +263,7 @@ impl RuntimeController {
         .await
     }
 
-    pub async fn execute_remove(
+    pub(crate) async fn execute_remove(
         &self,
         approval_id: &str,
         component_id: &str,
