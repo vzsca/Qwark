@@ -6,7 +6,7 @@
 
 ## Vision
 
-Qwark (Qwark) aims to provide one application and control plane where users can build their own AI environment: choose any compatible model or provider, add the tools and skills they want, and run each component in an appropriate execution environment.
+Qwark aims to provide one application and control plane where users can build their own AI environment: choose any compatible model or provider, add the tools and skills they want, and run each component in an appropriate execution environment.
 
 Qwark must not mandate a specific AI provider, model, tool catalogue or runtime. It should work as a personal local setup and remain extensible enough for other users and community integrations.
 
