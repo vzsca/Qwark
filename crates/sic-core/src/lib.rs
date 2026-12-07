@@ -5,6 +5,7 @@ pub mod chat;
 pub mod controller;
 mod file_security;
 pub mod host_monitor;
+pub mod inference_http;
 pub mod manager;
 pub mod manifest;
 pub mod model_manager;

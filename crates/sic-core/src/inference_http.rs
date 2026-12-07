@@ -1,0 +1,168 @@
+use std::{net::IpAddr, time::Duration};
+
+use async_trait::async_trait;
+use reqwest::{Client, Url};
+use serde_json::{json, Value};
+
+use crate::{
+    chat::InferenceBackend,
+    storage::{Message, ModelRecord},
+};
+
+const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// OpenAI-compatible HTTP adapter for local inference servers such as
+/// llama.cpp server. The endpoint must be an explicit loopback IP and port;
+/// callers cannot use this adapter to make Core perform arbitrary HTTP calls.
+pub struct LocalOpenAiBackend {
+    client: Client,
+    endpoint: Url,
+}
+
+impl LocalOpenAiBackend {
+    pub fn new(endpoint: &str) -> Result<Self, String> {
+        Self::with_timeout(endpoint, DEFAULT_TIMEOUT)
+    }
+
+    pub fn with_timeout(endpoint: &str, timeout: Duration) -> Result<Self, String> {
+        let endpoint = validate_loopback_endpoint(endpoint)?;
+        let client = Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(timeout)
+            .build()
+            .map_err(|error| format!("could not build inference HTTP client: {error}"))?;
+
+        Ok(Self { client, endpoint })
+    }
+}
+
+#[async_trait]
+impl InferenceBackend for LocalOpenAiBackend {
+    async fn generate(&self, model: &ModelRecord, context: &[Message]) -> Result<String, String> {
+        let messages = context
+            .iter()
+            .map(|message| {
+                if !matches!(message.role.as_str(), "system" | "user" | "assistant") {
+                    return Err(format!("unsupported chat role '{}'", message.role));
+                }
+                Ok(json!({
+                    "role": message.role,
+                    "content": message.content
+                }))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+
+        let mut endpoint = self.endpoint.clone();
+        endpoint.set_path("/v1/chat/completions");
+
+        let response = self
+            .client
+            .post(endpoint)
+            .json(&json!({
+                "model": model.id,
+                "messages": messages,
+                "stream": false
+            }))
+            .send()
+            .await
+            .map_err(|error| format!("local inference request failed: {error}"))?;
+
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("local inference server returned HTTP {status}"));
+        }
+
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
+        {
+            return Err("local inference response exceeded the 1 MiB limit".into());
+        }
+
+        let mut body = Vec::new();
+        let mut response = response;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| format!("could not read inference response: {error}"))?
+        {
+            if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+                return Err("local inference response exceeded the 1 MiB limit".into());
+            }
+            body.extend_from_slice(&chunk);
+        }
+
+        let payload: Value = serde_json::from_slice(&body)
+            .map_err(|error| format!("local inference server returned invalid JSON: {error}"))?;
+        let content = payload
+            .pointer("/choices/0/message/content")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "local inference response has no assistant message".to_owned())?;
+
+        if content.trim().is_empty() {
+            return Err("local inference server returned an empty assistant message".into());
+        }
+
+        Ok(content.to_owned())
+    }
+}
+
+fn validate_loopback_endpoint(endpoint: &str) -> Result<Url, String> {
+    let url = Url::parse(endpoint)
+        .map_err(|error| format!("invalid local inference endpoint: {error}"))?;
+
+    if url.scheme() != "http"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !matches!(url.path(), "" | "/")
+        || url.port().is_none()
+    {
+        return Err(
+            "inference endpoint must be http://<loopback-ip>:<port> without credentials or path"
+                .into(),
+        );
+    }
+
+    let host = url
+        .host_str()
+        .ok_or_else(|| "inference endpoint is missing a host".to_owned())?;
+    let ip = host
+        .parse::<IpAddr>()
+        .map_err(|_| "inference endpoint host must be a literal loopback IP address".to_owned())?;
+
+    if !ip.is_loopback() {
+        return Err("inference endpoint must use a loopback IP address".into());
+    }
+
+    Ok(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_only_explicit_loopback_http_endpoints() {
+        assert!(validate_loopback_endpoint("http://127.0.0.1:8080").is_ok());
+        assert!(validate_loopback_endpoint("http://[::1]:8080").is_ok());
+        assert!(validate_loopback_endpoint("http://192.168.1.10:8080").is_err());
+        assert!(validate_loopback_endpoint("https://127.0.0.1:8080").is_err());
+        assert!(validate_loopback_endpoint("http://localhost:8080").is_err());
+        assert!(validate_loopback_endpoint("http://127.0.0.1").is_err());
+        assert!(validate_loopback_endpoint("http://127.0.0.1:8080/admin").is_err());
+        assert!(validate_loopback_endpoint("http://user@127.0.0.1:8080").is_err());
+        assert!(validate_loopback_endpoint("http://127.0.0.1:8080/?token=x").is_err());
+    }
+
+    #[test]
+    fn rejects_zero_timeout() {
+        assert!(LocalOpenAiBackend::with_timeout(
+            "http://127.0.0.1:8080",
+            Duration::ZERO
+        )
+        .is_err());
+    }
+}
