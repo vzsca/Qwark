@@ -12,7 +12,7 @@ discovery, and a Docker lifecycle adapter with ownership checks and baseline
 container hardening.
 
 The first executable policy foundation for the two application services is
-also present in `sic_core::workload`:
+also present in `qwark_core::workload`:
 
 - typed workload kinds for Inference and Memory;
 - logical data-source identifiers rather than caller-controlled host paths;
