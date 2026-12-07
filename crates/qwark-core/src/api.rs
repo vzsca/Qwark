@@ -1209,6 +1209,48 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn workspace_shell_and_assets_are_served_without_an_operator_session() {
+        use tower::ServiceExt;
+
+        let app = router(Registry::default());
+        let assets = [
+            ("/", "text/html", "Qwark"),
+            ("/assets/app.css", "text/css", ":root"),
+            ("/assets/app.js", "text/javascript", "pairing-form"),
+        ];
+
+        for (path, expected_content_type, expected_marker) in assets {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .header(header::HOST, "127.0.0.1:4317")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(
+                response
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| value.starts_with(expected_content_type))
+            );
+            let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            assert!(
+                String::from_utf8_lossy(&body).contains(expected_marker),
+                "asset {path} did not contain its expected marker"
+            );
+        }
+    }
+
     #[test]
     fn reserved_inference_component_identity_cannot_be_shadowed() {
         let expected = crate::manifest::inference_component_manifest();
