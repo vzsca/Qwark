@@ -82,7 +82,7 @@ A milestone is not complete merely because endpoints compile. It needs automated
 
 ## Initial API surface (proposal)
 
-All state-changing routes require a local operator session and request-origin/CSRF protection before they are exposed. The existing read-only API must not be silently converted into an unauthenticated management API.
+All API routes except basic health and one-time session pairing require a local operator session. Non-safe methods additionally require a per-session CSRF token and request-origin protection. See [Local operator sessions](architecture/operator-sessions.md) for the implemented pairing/session contract. The existing read-only API must not be silently converted into an unauthenticated management API.
 
 - GET /v1/models: registered model metadata and availability.
 - POST /v1/models/import: register or import a local model artifact.
@@ -101,7 +101,7 @@ These routes are a design contract, not implemented endpoints. Exact request/res
 ## Security requirements
 
 - Bind the local service to loopback by default; never expose it on the LAN by default.
-- Add an authenticated local operator session before adding mutating API routes.
+- Require an authenticated local operator session for API access (implemented); keep pairing loopback-only and one-time.
 - Validate Host and Origin, use CSRF protection for browser-originated mutations and reject unexpected content types.
 - Treat model files, model metadata, downloaded content and engine output as untrusted input.
 - Validate all model paths against the canonical managed model root; reject symlinks/reparse points and avoid following attacker-controlled paths.
