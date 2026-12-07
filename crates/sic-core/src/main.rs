@@ -9,8 +9,12 @@ use std::{
 };
 
 use sic_core::{
-    api, manager::ComponentManager, permission_store::PermissionStore, registry::Registry,
-    runtime_config::RuntimeConfig, storage::{AppPaths, AppStorage},
+    api,
+    manager::ComponentManager,
+    permission_store::PermissionStore,
+    registry::Registry,
+    runtime_config::RuntimeConfig,
+    storage::{AppPaths, AppStorage},
 };
 
 enum CliCommand {
