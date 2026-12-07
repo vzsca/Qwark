@@ -31,9 +31,11 @@ At startup, the core scans immediate subdirectories of `./components` for `compo
 
 ## Initial Docker adapter
 
-The first adapter uses the Docker CLI without invoking a shell. It supports Docker Engine health detection, listing containers and starting or stopping a container by validated hexadecimal container ID. Start and stop require an explicit `container_management` grant.
+The adapter uses the Docker CLI without invoking a shell. It supports Docker Engine health detection, listing containers, creating containers with a fixed restrictive profile, and starting or stopping containers by validated hexadecimal ID. Container creation and lifecycle operations require an explicit `container_management` grant.
 
-This is an initial integration, not a complete container sandbox. Access to the Docker daemon is highly privileged. Safe container creation defaults, resource limits, mounts, capabilities, network policy and image provenance remain to be designed.
+Container creation currently requires an image already present locally and pinned by SHA-256 digest. It uses `--pull=never`, disables networking, makes the root filesystem read-only, drops all Linux capabilities, enables `no-new-privileges`, runs as UID/GID 65532, and applies fixed limits (1 CPU, 512 MiB memory, 128 PIDs and 1,024 open files). A restricted 64 MiB `/tmp` tmpfs is the only writable filesystem location. Host mounts, published ports, privileged mode and caller-selected network settings are not configurable.
+
+Docker CLI calls have a 30-second timeout and stdout/stderr are read with a 64 KiB per-stream limit. The adapter does not yet provide a complete sandbox or a defense against a compromised Docker daemon or host kernel. Runtime operations are not exposed through HTTP, and there is no user-facing approval workflow or persistent permission store yet.
 
 ## Local API
 
