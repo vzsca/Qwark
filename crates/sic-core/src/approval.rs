@@ -52,17 +52,16 @@ struct ApprovalRecord {
     approved_by: Option<String>,
 }
 
-#[derive(Default)]
 pub struct ApprovalQueue {
     pending: Mutex<BTreeMap<String, ApprovalRecord>>,
-    audit: Option<AuditLog>,
+    audit: AuditLog,
 }
 
 impl ApprovalQueue {
     pub fn new(audit: AuditLog) -> Self {
         Self {
             pending: Mutex::new(BTreeMap::new()),
-            audit: Some(audit),
+            audit,
         }
     }
 
@@ -95,8 +94,7 @@ impl ApprovalQueue {
             expires_at_unix_ms: now + u128::from(ttl_ms),
         };
 
-        if let Some(audit) = &self.audit {
-            audit.append(&AuditEvent::new(
+        self.audit.append(&AuditEvent::new(
                 "action_approval_requested",
                 Some(component_id.to_owned()),
                 "sensitive_action",
@@ -105,7 +103,6 @@ impl ApprovalQueue {
                 Some(id.clone()),
                 "A sensitive action is awaiting explicit operator approval",
             )?)?;
-        }
 
         self.pending
             .lock()
@@ -133,31 +130,28 @@ impl ApprovalQueue {
             return Ok(false);
         }
         if now_ms() >= record.approval.expires_at_unix_ms {
+            let component_id = record.approval.component_id.clone();
+            self.audit.append(&AuditEvent::new(
+                "action_approval_expired",
+                Some(component_id),
+                "sensitive_action",
+                "expired",
+                "system",
+                Some(id.to_owned()),
+                "Approval expired before it was approved",
+            )?)?;
             pending.remove(id);
-            if let Some(audit) = &self.audit {
-                audit.append(&AuditEvent::new(
-                    "action_approval_expired",
-                    Some(record.approval.component_id.clone()),
-                    "sensitive_action",
-                    "expired",
-                    "system",
-                    Some(id.to_owned()),
-                    "Approval expired before it was approved",
-                )?)?;
-            }
             return Ok(false);
         }
-        if let Some(audit) = &self.audit {
-            audit.append(&AuditEvent::new(
-                "action_approved",
-                Some(record.approval.component_id.clone()),
-                "sensitive_action",
-                "approved",
-                actor,
-                Some(id.to_owned()),
-                "Operator approved a pending sensitive action",
-            )?)?;
-        }
+        self.audit.append(&AuditEvent::new(
+            "action_approved",
+            Some(record.approval.component_id.clone()),
+            "sensitive_action",
+            "approved",
+            actor,
+            Some(id.to_owned()),
+            "Operator approved a pending sensitive action",
+        )?)?;
         record.approved_by = Some(actor.to_owned());
         Ok(true)
     }
@@ -173,17 +167,15 @@ impl ApprovalQueue {
         if record.approved_by.is_some() {
             return Ok(false);
         }
-        if let Some(audit) = &self.audit {
-            audit.append(&AuditEvent::new(
-                "action_denied",
-                Some(record.approval.component_id.clone()),
-                "sensitive_action",
-                "denied",
-                actor,
-                Some(id.to_owned()),
-                "Operator denied a pending sensitive action",
-            )?)?;
-        }
+        self.audit.append(&AuditEvent::new(
+            "action_denied",
+            Some(record.approval.component_id.clone()),
+            "sensitive_action",
+            "denied",
+            actor,
+            Some(id.to_owned()),
+            "Operator denied a pending sensitive action",
+        )?)?;
         pending.remove(id);
         Ok(true)
     }
@@ -197,34 +189,30 @@ impl ApprovalQueue {
         if now_ms() >= record.approval.expires_at_unix_ms {
             let component_id = record.approval.component_id.clone();
             pending.remove(id);
-            if let Some(audit) = &self.audit {
-                audit.append(&AuditEvent::new(
-                    "action_approval_expired",
-                    Some(component_id),
-                    "sensitive_action",
-                    "expired",
-                    "system",
-                    Some(id.to_owned()),
-                    "Approval expired before the action was consumed",
-                )?)?;
-            }
+            self.audit.append(&AuditEvent::new(
+                "action_approval_expired",
+                Some(component_id),
+                "sensitive_action",
+                "expired",
+                "system",
+                Some(id.to_owned()),
+                "Approval expired before the action was consumed",
+            )?)?;
             return Ok(None);
         }
         let Some(actor) = record.approved_by.as_ref() else {
             return Ok(None);
         };
         let component_id = record.approval.component_id.clone();
-        if let Some(audit) = &self.audit {
-            audit.append(&AuditEvent::new(
-                "approved_action_consumed",
-                Some(component_id),
-                "sensitive_action",
-                "consumed",
-                actor,
-                Some(id.to_owned()),
-                "Approved action ticket consumed once by the caller",
-            )?)?;
-        }
+        self.audit.append(&AuditEvent::new(
+            "approved_action_consumed",
+            Some(component_id),
+            "sensitive_action",
+            "consumed",
+            actor,
+            Some(id.to_owned()),
+            "Approved action ticket consumed once by the caller",
+        )?)?;
         let record = pending.remove(id).expect("record was checked above");
         Ok(Some(ApprovedAction {
             approval: record.approval,
