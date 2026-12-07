@@ -7,12 +7,11 @@ use std::{
 
 use thiserror::Error;
 
-use crate::{manifest::{ComponentManifest, valid_id}, permission_store::{PermissionStore, PermissionStoreError}};
+use crate::{manifest::{ComponentManifest, MAX_MANIFEST_BYTES, valid_id}, permission_store::{PermissionStore, PermissionStoreError}};
 
 const MAX_PACKAGE_FILES: usize = 2_048;
 const MAX_PACKAGE_ENTRIES: usize = 8_192;
 const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_PACKAGE_DEPTH: usize = 32;
 
 #[derive(Debug, Error)]
