@@ -7,4 +7,5 @@ pub mod manifest;
 pub mod permission;
 pub mod permission_store;
 pub mod registry;
+pub mod resource_manager;
 pub mod runtime;
