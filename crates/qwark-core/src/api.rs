@@ -1351,6 +1351,96 @@ const UI_ASSETS: &[(&str, &str, &str)] = &[
         "text/html; charset=utf-8",
         include_str!("../../../ui/pages/status.html"),
     ),
+    (
+        "pages/dashboard.html",
+        "text/html; charset=utf-8",
+        include_str!("../../../ui/pages/dashboard.html"),
+    ),
+    (
+        "pages/settings.html",
+        "text/html; charset=utf-8",
+        include_str!("../../../ui/pages/settings.html"),
+    ),
+    (
+        "pages/library.html",
+        "text/html; charset=utf-8",
+        include_str!("../../../ui/pages/library.html"),
+    ),
+    (
+        "pages/skills.html",
+        "text/html; charset=utf-8",
+        include_str!("../../../ui/pages/skills.html"),
+    ),
+    (
+        "pages/tools.html",
+        "text/html; charset=utf-8",
+        include_str!("../../../ui/pages/tools.html"),
+    ),
+    (
+        "pages/dashboard.css",
+        "text/css; charset=utf-8",
+        include_str!("../../../ui/pages/dashboard.css"),
+    ),
+    (
+        "pages/settings.css",
+        "text/css; charset=utf-8",
+        include_str!("../../../ui/pages/settings.css"),
+    ),
+    (
+        "pages/library.css",
+        "text/css; charset=utf-8",
+        include_str!("../../../ui/pages/library.css"),
+    ),
+    (
+        "pages/skills.css",
+        "text/css; charset=utf-8",
+        include_str!("../../../ui/pages/skills.css"),
+    ),
+    (
+        "pages/tools.css",
+        "text/css; charset=utf-8",
+        include_str!("../../../ui/pages/tools.css"),
+    ),
+    (
+        "js/pages/dashboard.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/pages/dashboard.js"),
+    ),
+    (
+        "js/pages/settings.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/pages/settings.js"),
+    ),
+    (
+        "js/pages/library.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/pages/library.js"),
+    ),
+    (
+        "js/pages/skills.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/pages/skills.js"),
+    ),
+    (
+        "js/pages/tools.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/pages/tools.js"),
+    ),
+    (
+        "signin/index.html",
+        "text/html; charset=utf-8",
+        include_str!("../../../ui/signin/index.html"),
+    ),
+    (
+        "signin/signin.css",
+        "text/css; charset=utf-8",
+        include_str!("../../../ui/signin/signin.css"),
+    ),
+    (
+        "signin/signin.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/signin/signin.js"),
+    ),
 ];
 
 /// Paths that serve the workspace shell or its static files. They carry no user
