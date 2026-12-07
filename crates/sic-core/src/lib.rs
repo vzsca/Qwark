@@ -15,3 +15,4 @@ pub mod runtime;
 pub mod runtime_config;
 pub mod runtime_manager;
 pub mod storage;
+pub mod workload;
