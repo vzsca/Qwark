@@ -1136,9 +1136,7 @@ mod tests {
             &["create_inference".to_owned()]
         );
         assert_eq!(
-            controller
-                .inference_endpoint_for_model(&model.id)
-                .unwrap(),
+            controller.inference_endpoint_for_model(&model.id).unwrap(),
             None
         );
         let start = controller
@@ -1170,9 +1168,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            controller
-                .inference_endpoint_for_model(&model.id)
-                .unwrap(),
+            controller.inference_endpoint_for_model(&model.id).unwrap(),
             None
         );
         assert_eq!(controller.resources.snapshot().unwrap().active_leases, 0);
