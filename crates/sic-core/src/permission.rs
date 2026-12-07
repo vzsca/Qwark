@@ -22,10 +22,7 @@ impl PermissionSet {
         self.granted.contains(permission)
     }
 
-    pub fn authorize_manifest(
-        &self,
-        manifest: &ComponentManifest,
-    ) -> Result<(), PermissionDenied> {
+    pub fn authorize_manifest(&self, manifest: &ComponentManifest) -> Result<(), PermissionDenied> {
         let missing: Vec<String> = manifest
             .permissions
             .iter()
