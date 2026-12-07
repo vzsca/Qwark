@@ -2,7 +2,7 @@
 
 > A local-first, modular platform for orchestrating AI models, tools, skills and execution environments.
 
-**Project status:** The Rust core currently provides a loopback-only read API, a component registry, explicit permission grants, a Docker CLI adapter, a local component package manager, read-only host resource telemetry and background Docker/Podman health monitoring. Full orchestration and the user interface are still under development.
+**Project status:** The Rust core currently provides a loopback-only read API, a live-refreshing component registry, explicit permission grants, a Docker CLI adapter restricted to validated local endpoints, a local component package manager, read-only host resource telemetry and background Docker/Podman health monitoring. Full orchestration and the user interface are still under development.
 
 ## Vision
 
@@ -193,13 +193,13 @@ The repository contains an initial technical foundation. Technologies and integr
 | Area | Status |
 |---|---|
 | Vision and overall architecture | Under design |
-| Rust core and local API | Loopback API with read-only registry, host telemetry, cached Docker/Podman health snapshots and background monitoring |
+| Rust core and local API | Loopback API with a component catalogue refreshed every 2 seconds, host telemetry, cached Docker/Podman health snapshots and background monitoring |
 | Permission policy | Explicit grants are separate from manifest requests |
-| Docker adapter | Absolute executable path, clean environment, explicit `default` Docker context (the context endpoint remains operator-configured), restrictive creation, owner labels and ownership checks on every lifecycle mutation |
+| Docker adapter | Absolute executable path, minimal environment allowlist, inspected default context, rejection of remote endpoints, explicit local endpoint pinning, restrictive creation, owner labels and ownership checks on every lifecycle mutation |
 | User interface | Not started |
 | Component registry and manifest | Initial `sic/v1` schema, local discovery and declared dependencies |
 | Component manager | Controlled local installation, listing, dependency ordering and protected uninstall |
-| Runtime abstraction | Docker and Podman discovery, persisted executable configuration, 15-second background health monitoring, transition logs and deterministic healthy-runtime selection; container lifecycle is implemented for Docker only |
+| Runtime abstraction | Docker and Podman discovery, persisted executable configuration, 15-second background health monitoring, transition logs and deterministic healthy-runtime selection; Docker lifecycle only |
 | Docker orchestration | Initial CLI adapter; hardening and integration tests remain |
 | Podman adapter | Read-only health discovery implemented; container lifecycle and controller integration are not implemented |
 | Native / VM adapters | To be evaluated and implemented incrementally |
@@ -215,8 +215,8 @@ Install a stable Rust toolchain, then run these commands from the repository roo
 
 ```bash
 cargo fmt --all -- --check
-cargo check --workspace
-cargo test --workspace
+cargo check --locked --workspace
+cargo test --locked --workspace
 ```
 
 Start the local API:
@@ -225,7 +225,7 @@ Start the local API:
 cargo run -p sic-core
 ```
 
-The API binds to `http://127.0.0.1:4317`. Components are discovered from immediate subdirectories of `./components` relative to the current working directory, or from the absolute path configured by `SIC_COMPONENTS_DIR`; each contains `component.yaml` or `component.yml`.
+The API binds to `http://127.0.0.1:4317`. Components are discovered from immediate subdirectories of `./components` relative to the current working directory, or from the absolute path configured by `SIC_COMPONENTS_DIR`; each contains `component.yaml` or `component.yml`. The catalogue is refreshed in the background every 2 seconds, so successful CLI installs and removals become visible without restarting the Core.
 
 The `examples/hello-skill` directory demonstrates the manifest format but is not installed or loaded automatically.
 
