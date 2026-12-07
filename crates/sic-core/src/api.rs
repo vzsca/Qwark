@@ -1058,7 +1058,7 @@ mod tests {
             &sessions,
             &credentials.token,
             false,
-            Some(&csrf_token)
+            Some(&credentials.csrf_token)
         ));
     }
 
