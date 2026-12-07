@@ -8,16 +8,16 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Discovers configured execution runtimes without starting or mutating workloads.
 /// Runtime lifecycle operations remain behind their dedicated authorization controller.
-pub struct RuntimeManager {
+pub(crate) struct RuntimeManager {
     adapters: Vec<Arc<dyn RuntimeAdapter>>,
 }
 
 impl RuntimeManager {
-    pub fn new(adapters: Vec<Arc<dyn RuntimeAdapter>>) -> Self {
+    pub(crate) fn new(adapters: Vec<Arc<dyn RuntimeAdapter>>) -> Self {
         Self { adapters }
     }
 
-    pub async fn health(&self) -> Vec<RuntimeInfo> {
+    pub(crate) async fn health(&self) -> Vec<RuntimeInfo> {
         let mut results = Vec::with_capacity(self.adapters.len());
         for adapter in &self.adapters {
             let kind = adapter.kind();
