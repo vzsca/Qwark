@@ -27,7 +27,9 @@ At startup, the core scans immediate subdirectories of `./components` for `compo
 
 ## Permissions
 
-`PermissionSet` represents operator grants and starts empty. A component manifest only declares requested permissions; loading or installing it does not change this set. Protected operations must check the grant set before running.
+`PermissionSet` represents the grants supplied to a protected operation and starts empty. A component manifest only declares requested permissions; loading or installing it does not change this set.
+
+`PermissionStore` adds a persistent JSON-backed approval record. It stores requested permissions separately from approved grants, only allows approval of a permission actually requested by that component, supports revocation, and can reconstruct a component-scoped `PermissionSet`. Writes use a temporary file followed by an atomic rename. The store rejects symlinks, non-regular files, files larger than 1 MiB and, on Unix, files accessible by group or other users; newly created files use owner-only permissions. The store is a library-level foundation: it is not yet wired into startup, the CLI, the HTTP API or Docker runtime dispatch. Cross-process locking and a user-facing approval interface are not implemented.
 
 ## Initial Docker adapter
 
@@ -35,7 +37,7 @@ The adapter uses the Docker CLI without invoking a shell. A runtime-neutral `Con
 
 Container creation currently requires an image already present locally and pinned by SHA-256 digest. It uses `--pull=never`, disables networking, makes the root filesystem read-only, drops all Linux capabilities, enables `no-new-privileges`, runs as UID/GID 65532, and applies fixed limits (1 CPU, 512 MiB memory, 128 PIDs and 1,024 open files). A restricted 64 MiB `/tmp` tmpfs is the only writable filesystem location. Container JSON logs are rotated at 10 MiB per file with at most three files. Host mounts, published ports, privileged mode and caller-selected network settings are not configurable.
 
-Docker CLI calls have a 30-second timeout and stdout/stderr are read with a 64 KiB per-stream limit. The adapter exposes lifecycle operations through a runtime-neutral trait, but no HTTP endpoint or CLI command invokes them yet. The adapter does not yet provide a complete sandbox or a defense against a compromised Docker daemon or host kernel. Runtime operations are not exposed through HTTP, and there is no user-facing approval workflow or persistent permission store yet.
+Docker CLI calls have a 30-second timeout and stdout/stderr are read with a 64 KiB per-stream limit. The adapter exposes lifecycle operations through a runtime-neutral trait, but no HTTP endpoint or CLI command invokes them yet. The adapter does not yet provide a complete sandbox or a defense against a compromised Docker daemon or host kernel. Runtime operations are not exposed through HTTP, and the persistent permission store exists as a library module, but there is no user-facing approval workflow or protected API integration yet.
 
 ## Local API
 
