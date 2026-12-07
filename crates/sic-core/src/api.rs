@@ -276,7 +276,8 @@ pub fn router_with_storage(
     let approvals = Arc::new(ApprovalQueue::new(audit.clone()));
     let host = SystemHostResourceProvider.snapshot();
     let available_memory = if host.memory_available_bytes > 0 {
-        host.memory_available_bytes.min(host.memory_total_bytes.max(1))
+        host.memory_available_bytes
+            .min(host.memory_total_bytes.max(1))
     } else {
         host.memory_total_bytes.max(1)
     };
