@@ -162,7 +162,7 @@ fn read_manifest_text(path: &Path) -> Result<String, String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW);
     }
-    let mut file = options.open(path).map_err(|error| error.to_string())?;
+    let file = options.open(path).map_err(|error| error.to_string())?;
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     file.take(MAX_MANIFEST_BYTES + 1)
         .read_to_end(&mut bytes)
