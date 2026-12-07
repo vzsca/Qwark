@@ -352,7 +352,9 @@ pub fn router_with_storage(
     controller
         .reconcile_managed_containers()
         .await
-        .map_err(|error| format!("could not reconcile managed containers after startup: {error}"))?;
+        .map_err(|error| {
+            format!("could not reconcile managed containers after startup: {error}")
+        })?;
     let model_manager = Arc::new(ModelManager::new(app_paths, storage.clone()));
     let chat = Arc::new(ChatService::with_managed_inference(
         storage.clone(),
