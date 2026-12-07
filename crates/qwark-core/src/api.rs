@@ -1409,7 +1409,7 @@ mod tests {
         let assets = [
             ("/", "text/html", "Qwark"),
             ("/assets/app.css", "text/css", ":root"),
-            ("/assets/app.js", "text/javascript", "pairing-form"),
+            ("/assets/app.js", "text/javascript", "auth-form"),
         ];
 
         for (path, expected_content_type, expected_marker) in assets {
