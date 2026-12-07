@@ -1060,8 +1060,10 @@ impl DockerRuntime {
             .and_then(serde_json::Value::as_object)
             .is_some_and(|tmpfs| {
                 tmpfs.len() == 1
-                    && tmpfs.get("/tmp").and_then(serde_json::Value::as_str).is_some_and(
-                        |options| {
+                    && tmpfs
+                        .get("/tmp")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|options| {
                             let options: Vec<_> = options.split(',').collect();
                             options.len() == 5
                                 && options.contains(&"rw")
@@ -1069,28 +1071,24 @@ impl DockerRuntime {
                                 && options.contains(&"nosuid")
                                 && options.contains(&"nodev")
                                 && options.contains(&"size=64m")
-                        },
-                    )
+                        })
             });
         let nofile_limit_valid = host
             .get("Ulimits")
             .and_then(serde_json::Value::as_array)
             .is_some_and(|limits| {
                 limits.len() == 1
-                    && limits[0].get("Name").and_then(serde_json::Value::as_str)
-                        == Some("nofile")
+                    && limits[0].get("Name").and_then(serde_json::Value::as_str) == Some("nofile")
                     && limits[0].get("Soft").and_then(serde_json::Value::as_i64) == Some(1024)
                     && limits[0].get("Hard").and_then(serde_json::Value::as_i64) == Some(1024)
             });
-        let restart_policy_valid = host
-            .get("RestartPolicy")
-            .is_some_and(|policy| {
-                policy.get("Name").and_then(serde_json::Value::as_str) == Some("no")
-                    && policy
-                        .get("MaximumRetryCount")
-                        .and_then(serde_json::Value::as_u64)
-                        == Some(0)
-            });
+        let restart_policy_valid = host.get("RestartPolicy").is_some_and(|policy| {
+            policy.get("Name").and_then(serde_json::Value::as_str) == Some("no")
+                && policy
+                    .get("MaximumRetryCount")
+                    .and_then(serde_json::Value::as_u64)
+                    == Some(0)
+        });
         let log_config_valid = host.get("LogConfig").is_some_and(|config| {
             let options = config.get("Config").and_then(serde_json::Value::as_object);
             config.get("Type").and_then(serde_json::Value::as_str) == Some("json-file")
@@ -1098,17 +1096,16 @@ impl DockerRuntime {
                     options.len() == 2
                         && options.get("max-size").and_then(serde_json::Value::as_str)
                             == Some("10m")
-                        && options.get("max-file").and_then(serde_json::Value::as_str)
-                            == Some("3")
+                        && options.get("max-file").and_then(serde_json::Value::as_str) == Some("3")
                 })
         });
         let model_path_env_valid = config
             .get("Env")
             .and_then(serde_json::Value::as_array)
             .is_some_and(|environment| {
-                environment.iter().any(|entry| {
-                    entry.as_str() == Some("QWARK_MODEL_PATH=/model.gguf")
-                })
+                environment
+                    .iter()
+                    .any(|entry| entry.as_str() == Some("QWARK_MODEL_PATH=/model.gguf"))
             });
 
         let valid = profile.kind == crate::workload::WorkloadKind::Inference
@@ -1840,13 +1837,7 @@ mod tests {
 
         // Every runtime constraint is checked against Docker's effective
         // inspect data, not merely assumed from the create arguments.
-        for weakened_setting in [
-            "tmpfs",
-            "nofile",
-            "restart",
-            "logs",
-            "model-path",
-        ] {
+        for weakened_setting in ["tmpfs", "nofile", "restart", "logs", "model-path"] {
             let mut candidate: serde_json::Value =
                 serde_json::from_str(&inspect).expect("valid inspect fixture");
             match weakened_setting {
@@ -1855,8 +1846,7 @@ mod tests {
                         serde_json::json!("rw,nosuid,nodev,size=64m");
                 }
                 "nofile" => {
-                    candidate[0]["HostConfig"]["Ulimits"][0]["Soft"] =
-                        serde_json::json!(4096);
+                    candidate[0]["HostConfig"]["Ulimits"][0]["Soft"] = serde_json::json!(4096);
                 }
                 "restart" => {
                     candidate[0]["HostConfig"]["RestartPolicy"]["Name"] =
