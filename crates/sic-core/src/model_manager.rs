@@ -28,6 +28,7 @@ pub enum ModelManagerError {
     NotFound(String),
 }
 
+#[derive(Clone)]
 pub struct ModelManager {
     paths: AppPaths,
     storage: AppStorage,
