@@ -24,6 +24,7 @@ use crate::{
     permission_store::PermissionStore,
     registry::Registry,
     runtime::RuntimeInfo,
+    storage::{AppStorage, ModelRecord},
     runtime_config::RuntimeConfig,
     runtime_manager::RuntimeManager,
 };
@@ -36,6 +37,7 @@ pub struct ApiState {
     permissions: Option<Arc<PermissionStore>>,
     host_resources: Arc<dyn HostResourceProvider>,
     runtime: Arc<RuntimeManager>,
+    storage: Option<AppStorage>,
 }
 
 impl ApiState {
@@ -100,10 +102,11 @@ impl ApiState {
             permissions: None,
             host_resources: Arc::new(host_resources),
             runtime: Arc::new(runtime),
+            storage: None,
         }
     }
 
-    async fn components(&self) -> Vec<ComponentManifest> {
+    pub fn with_storage(mut self, storage: AppStorage) -> Self {\n        self.storage = Some(storage);\n        self\n    }\n\n    async fn components(&self) -> Vec<ComponentManifest> {
         self.registry.read().await.list()
     }
 
@@ -218,7 +221,7 @@ fn router_with_state(state: ApiState) -> Router {
     state.start_registry_monitor();
     Router::new()
         .route("/health", get(health))
-        .route("/v1/components", get(list_components))
+        .route("/v1/components", get(list_components))\n        .route("/v1/models", get(list_models))
         .route("/v1/host/resources", get(host_resources))
         .route("/v1/runtimes", get(runtime_status))
         .layer(DefaultBodyLimit::max(16 * 1024))
