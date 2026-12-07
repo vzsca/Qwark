@@ -84,7 +84,9 @@ where
         .take((MAX_COMMAND_OUTPUT + 1) as u64)
         .read_to_end(&mut output)
         .await
-        .map_err(|error| RuntimeError::Operation(format!("unable to read Docker output: {error}")))?;
+        .map_err(|error| {
+            RuntimeError::Operation(format!("unable to read Docker output: {error}"))
+        })?;
     if output.len() > MAX_COMMAND_OUTPUT {
         return Err(RuntimeError::OutputTooLarge);
     }
