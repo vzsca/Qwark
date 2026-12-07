@@ -381,6 +381,88 @@ impl DockerRuntime {
         }
     }
 
+    async fn ensure_inference_network(
+        &self,
+        component_id: &str,
+        approval_id: &str,
+    ) -> Result<String, RuntimeError> {
+        let name = crate::inference_network::network_name(approval_id)
+            .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
+        let args = crate::inference_network::create_network_args(component_id, approval_id)
+            .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
+        let create_result = self.run(&args).await;
+        let inspect = self
+            .run(&["network".into(), "inspect".into(), name.clone()])
+            .await;
+        if let Err(create_error) = create_result {
+            if inspect.is_err() {
+                return Err(create_error);
+            }
+        }
+        let inspect = inspect?;
+        crate::inference_network::validate_network_inspect_json(
+            &inspect,
+            &name,
+            component_id,
+            approval_id,
+        )
+        .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
+        Ok(name)
+    }
+
+    async fn remove_inference_network(
+        &self,
+        component_id: &str,
+        approval_id: &str,
+    ) -> Result<(), RuntimeError> {
+        let name = crate::inference_network::network_name(approval_id)
+            .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
+        let inspect = self
+            .run(&["network".into(), "inspect".into(), name.clone()])
+            .await?;
+        crate::inference_network::validate_network_inspect_json(
+            &inspect,
+            &name,
+            component_id,
+            approval_id,
+        )
+        .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
+        let documents: Vec<serde_json::Value> = serde_json::from_str(&inspect).map_err(|error| {
+            RuntimeError::Operation(format!("Docker network inspect returned invalid JSON: {error}"))
+        })?;
+        let attached = documents[0]
+            .get("Containers")
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|containers| !containers.is_empty());
+        if attached {
+            return Err(RuntimeError::Operation(
+                "refusing to remove an inference network that still has attached containers".into(),
+            ));
+        }
+        self.run(&["network".into(), "rm".into(), name]).await?;
+        Ok(())
+    }
+
+    async fn verify_inference_network(
+        &self,
+        component_id: &str,
+        approval_id: &str,
+    ) -> Result<String, RuntimeError> {
+        let name = crate::inference_network::network_name(approval_id)
+            .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
+        let inspect = self
+            .run(&["network".into(), "inspect".into(), name.clone()])
+            .await?;
+        crate::inference_network::validate_network_inspect_json(
+            &inspect,
+            &name,
+            component_id,
+            approval_id,
+        )
+        .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
+        Ok(name)
+    }
+
     async fn run(&self, args: &[String]) -> Result<String, RuntimeError> {
         let endpoint = self.resolve_local_endpoint().await?;
         self.run_cli(args, Some(&endpoint)).await
@@ -715,6 +797,8 @@ impl DockerRuntime {
             ));
         }
 
+        let network_name = crate::inference_network::network_name(approval_id)
+            .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
         let cpu_limit = format!("{:.3}", profile.cpu_millis as f64 / 1_000.0);
         let args = vec![
             "create".into(),
@@ -725,7 +809,9 @@ impl DockerRuntime {
             format!("--label=sic.approval={approval_id}"),
             "--label=sic.workload=inference".into(),
             format!("--label=sic.source={}", model_mount.source_id),
-            "--network=none".into(),
+            format!("--label=sic.network={network_name}"),
+            format!("--network={network_name}"),
+            "--publish=127.0.0.1::8080/tcp".into(),
             "--read-only".into(),
             "--cap-drop=ALL".into(),
             "--security-opt=no-new-privileges:true".into(),
@@ -774,6 +860,7 @@ impl DockerRuntime {
             component_id,
             approval_id,
         )?;
+        let network_name = self.ensure_inference_network(component_id, approval_id).await?;
         let id = match self.run(&args).await {
             Ok(output) => {
                 let id = output.trim();
@@ -805,7 +892,20 @@ impl DockerRuntime {
                 Self::validate_container_id(ids[0])?;
                 ids[0].to_owned()
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                if let Err(cleanup_error) = self
+                    .remove_inference_network(component_id, approval_id)
+                    .await
+                {
+                    tracing::error!(
+                        component = %component_id,
+                        network = %network_name,
+                        error = %cleanup_error,
+                        "Failed to clean up inference network after container creation failure"
+                    );
+                }
+                return Err(error);
+            }
         };
 
         let inspect = self
@@ -818,6 +918,7 @@ impl DockerRuntime {
                 model_directory,
                 component_id,
                 approval_id,
+                &network_name,
             ),
             Err(error) => Err(error),
         };
@@ -847,6 +948,7 @@ impl DockerRuntime {
         model_directory: &Path,
         component_id: &str,
         approval_id: &str,
+        network_name: &str,
     ) -> Result<(), RuntimeError> {
         profile.validate().map_err(|error| {
             RuntimeError::InvalidContainerSpec(format!("invalid workload profile: {error}"))
@@ -912,13 +1014,28 @@ impl DockerRuntime {
             });
         let expected_nano_cpus = u64::from(profile.cpu_millis) * 1_000_000;
         let expected_memory_swap = profile.memory_bytes;
-        let ports_empty = host
+        let port_binding_valid = host
             .get("PortBindings")
-            .is_none_or(serde_json::Value::is_null)
-            || host
-                .get("PortBindings")
-                .and_then(serde_json::Value::as_object)
-                .is_some_and(serde_json::Map::is_empty);
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|bindings| {
+                bindings.len() == 1
+                    && bindings
+                        .get("8080/tcp")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|entries| {
+                            entries.len() == 1
+                                && entries[0].get("HostIp").and_then(serde_json::Value::as_str)
+                                    == Some("127.0.0.1")
+                                && entries[0].get("HostPort").and_then(serde_json::Value::as_str)
+                                    == Some("")
+                        })
+            });
+        let network_binding_valid = container
+            .pointer("/NetworkSettings/Networks")
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|networks| {
+                networks.len() == 1 && networks.contains_key(network_name)
+            });
 
         let valid = profile.kind == crate::workload::WorkloadKind::Inference
             && label_matches("sic.managed", "true")
@@ -926,9 +1043,11 @@ impl DockerRuntime {
             && label_matches("sic.approval", approval_id)
             && label_matches("sic.workload", "inference")
             && label_matches("sic.source", profile.mounts[0].source_id.as_str())
+            && label_matches("sic.network", network_name)
             && config.get("Image").and_then(serde_json::Value::as_str)
                 == Some(profile.image.as_str())
-            && host.get("NetworkMode").and_then(serde_json::Value::as_str) == Some("none")
+            && host.get("NetworkMode").and_then(serde_json::Value::as_str)
+                == Some(network_name)
             && host
                 .get("ReadonlyRootfs")
                 .and_then(serde_json::Value::as_bool)
@@ -942,7 +1061,8 @@ impl DockerRuntime {
             && number_matches("MemorySwap", expected_memory_swap)
             && number_matches("NanoCpus", expected_nano_cpus)
             && config.get("User").and_then(serde_json::Value::as_str) == Some("65532:65532")
-            && ports_empty
+            && port_binding_valid
+            && network_binding_valid
             && mount_matches;
 
         if valid {
