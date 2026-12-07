@@ -600,6 +600,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn create_reserves_resources_until_container_removal() {
+        let (controller, runtime, _permissions, permission_path, audit_path) = setup();
+        let create = controller
+            .request_create("controller-test", &spec(), 60_000)
+            .unwrap();
+        assert!(controller.approve(&create.id, "local_operator").unwrap());
+        let container_id = controller
+            .execute_create(&create.id, "controller-test", &spec())
+            .await
+            .unwrap();
+        let reserved = controller.resources.snapshot().unwrap();
+        assert_eq!(reserved.reserved.cpu_millis, 1_000);
+        assert_eq!(reserved.reserved.memory_bytes, 512 * 1024 * 1024);
+        assert_eq!(reserved.active_leases, 1);
+
+        let remove = controller
+            .request_remove("controller-test", &container_id, 60_000)
+            .unwrap();
+        assert!(controller.approve(&remove.id, "local_operator").unwrap());
+        controller
+            .execute_remove(&remove.id, "controller-test", &container_id)
+            .await
+            .unwrap();
+
+        let released = controller.resources.snapshot().unwrap();
+        assert_eq!(released.reserved.cpu_millis, 0);
+        assert_eq!(released.reserved.memory_bytes, 0);
+        assert_eq!(released.active_leases, 0);
+        assert_eq!(*runtime.calls.lock().unwrap(), vec!["create", "remove"]);
+        let _ = fs::remove_file(permission_path);
+        let _ = fs::remove_file(audit_path);
+    }
+
+    #[tokio::test]
     async fn approved_action_executes_once_and_is_audited() {
         let (controller, runtime, _permissions, permission_path, audit_path) = setup();
         let request = controller
