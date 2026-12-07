@@ -35,10 +35,7 @@ impl ResourceVector {
     }
 
     fn is_valid_request(self) -> bool {
-        self.cpu_millis > 0
-            && self.memory_bytes > 0
-            && self.storage_bytes > 0
-            && self.pids > 0
+        self.cpu_millis > 0 && self.memory_bytes > 0 && self.storage_bytes > 0 && self.pids > 0
     }
 
     fn saturating_sub(self, other: Self) -> Self {
@@ -77,7 +74,9 @@ pub struct ResourceSnapshot {
 pub enum ResourceError {
     #[error("resource capacity must provide non-zero CPU, memory, storage and PID budgets")]
     InvalidCapacity,
-    #[error("resource request must include a component ID and non-zero CPU, memory, storage and PID values")]
+    #[error(
+        "resource request must include a component ID and non-zero CPU, memory, storage and PID values"
+    )]
     InvalidRequest,
     #[error("requested resources exceed the configured capacity")]
     CapacityExceeded,
@@ -255,7 +254,10 @@ mod tests {
 
         assert!(manager.release(&lease.id).unwrap());
         assert!(!manager.release(&lease.id).unwrap());
-        assert_eq!(manager.snapshot().unwrap().reserved, ResourceVector::default());
+        assert_eq!(
+            manager.snapshot().unwrap().reserved,
+            ResourceVector::default()
+        );
     }
 
     #[test]
