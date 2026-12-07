@@ -280,7 +280,6 @@ impl AuditLog {
     /// Verifies the hash chain. Legacy records without sequence/hash fields are
     /// accepted as an unverified prefix; every subsequent chained record is checked.
     pub fn verify_chain(&self) -> Result<(), AuditError> {
-        let _guard = self.lock.lock().map_err(|_| AuditError::LockPoisoned)?;
         let _file_lock = self.acquire_file_lock()?;
         let metadata = fs::symlink_metadata(&self.path)?;
         Self::validate_metadata(&metadata)?;
