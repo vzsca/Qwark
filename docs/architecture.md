@@ -15,7 +15,7 @@ The SQLite database uses explicit schema migrations tracked through `PRAGMA user
 
 Conversation creation, rename, listing and deletion are available through the storage module. Message insertion updates the conversation timestamp and allocates its sequence number in a transaction. Model metadata and JSON settings have persistence APIs. The Core initializes this storage at startup.
 
-This is the persistence foundation only: there is not yet a model downloader/importer, inference engine, chat HTTP route or UI. Database access is currently synchronous behind a process-local mutex; API integration must move blocking database work off Tokio request workers and apply bounded concurrency. Database symlink checks are a defensive preflight, not a race-free filesystem sandbox; the data directory must remain user-controlled and private.
+The model manager can import local GGUF files into the managed model directory, calculate SHA-256 while copying, reject symlink sources, and remove catalogue-managed files. The CLI exposes `models list`, `models import` and `models remove`; `GET /v1/models` exposes catalogue metadata. Imports are local-file copies only: there is no remote model downloader, GGUF parser/metadata extraction, inference engine, chat HTTP route or UI. Database access is currently synchronous behind a process-local mutex; API integration must move blocking database work off Tokio request workers and apply bounded concurrency. Database symlink checks are a defensive preflight, not a race-free filesystem sandbox; the data directory must remain user-controlled and private.
 
 
 ## Component model
