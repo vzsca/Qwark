@@ -204,7 +204,7 @@ The repository contains an initial technical foundation. Technologies and integr
 | Podman / native / VM adapters | To be evaluated and implemented incrementally |
 | Model adapters | To be designed |
 | Tool and skill execution | To be specified |
-| Permissions and isolation | Initial explicit-grant mechanism; sandboxing and full policy remain |
+| Permissions and isolation | Persistent request/grant/revoke store implemented as a library; UI and API approval flow remain |
 | Resource management | Not started |
 | Tests, documentation and examples | Initial unit tests, CI, architecture documentation and a skill example |
 
@@ -257,7 +257,7 @@ cargo run -p sic-core -- --version
 - `GET /health`: service health.
 - `GET /v1/components`: discovered and validated component manifests.
 
-Docker lifecycle methods are not exposed through the HTTP API. The adapter can check Docker Engine availability, list containers, create containers with a fixed restrictive profile, and start, stop or remove a container by ID. A runtime-neutral `ContainerRuntimeAdapter` contract keeps the lifecycle API independent of Docker. Creation and lifecycle operations require an explicitly granted `container_management` permission. A manifest request never grants a permission automatically.
+Docker lifecycle methods are not exposed through the HTTP API. The adapter can check Docker Engine availability, list containers, create containers with a fixed restrictive profile, and start, stop or remove a container by ID. A runtime-neutral `ContainerRuntimeAdapter` contract keeps the lifecycle API independent of Docker. Creation and lifecycle operations require an explicitly granted `container_management` permission. A manifest request never grants a permission automatically. The persistent permission store records component-scoped requests, approvals and revocations, but is not yet connected to the CLI, HTTP API or runtime dispatcher.
 
 Container creation currently requires a locally available image pinned by SHA-256 digest. It disables networking, uses a read-only root filesystem, drops all Linux capabilities, enables `no-new-privileges`, runs as a non-root numeric user, and applies fixed CPU, memory, PID and file-descriptor limits. Only a restricted temporary filesystem is writable. Host mounts, published ports and privileged mode are not exposed by this initial API. Docker CLI calls have a 30-second timeout and bounded output. Container JSON logs are rotated at 10 MiB per file with at most three files. This is a hardened starting profile, not a complete sandbox; daemon access and the host kernel remain trusted parts of the security boundary.
 
