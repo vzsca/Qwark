@@ -446,17 +446,17 @@ mod tests {
     #[tokio::test]
     async fn openai_backend_handles_crlf_multiline_events_and_ignored_fields() {
         let body = concat!(
-            ": keepalive\\r\\n",
-            "event: message\\r\\n",
-            "id: 42\\r\\n",
-            "data: {\\"choices\\":[{\\"delta\\":\\r\\n",
-            "data: {\\"content\\":\\"Hello over CRLF\\"}}]}\\r\\n",
-            "\\r\\n",
-            "data: [DONE]\\r\\n",
-            "\\r\\n"
+            ": keepalive\r\n",
+            "event: message\r\n",
+            "id: 42\r\n",
+            "data: {\"choices\":[{\"delta\":\r\n",
+            "data: {\"content\":\"Hello over CRLF\"}}]}\r\n",
+            "\r\n",
+            "data: [DONE]\r\n",
+            "\r\n"
         );
         let response = format!(
-            "HTTP/1.1 200 OK\\r\\nContent-Type: text/event-stream\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n{body}",
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         let endpoint = serve_one_response(response).await;
