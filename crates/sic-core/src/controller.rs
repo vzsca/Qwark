@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 use serde_json::{Value, json};
 
@@ -7,6 +10,7 @@ use crate::{
     audit::{AuditEvent, AuditLog},
     manifest::Permission,
     permission_store::{PermissionStore, PermissionStoreError},
+    resource_manager::{ResourceError, ResourceManager, ResourceRequest},
     runtime::{ContainerCreateSpec, ContainerRuntimeAdapter, ContainerSummary, RuntimeError},
 };
 
@@ -18,6 +22,10 @@ pub enum ControllerError {
     Approval(#[from] ApprovalError),
     #[error("runtime error: {0}")]
     Runtime(#[from] RuntimeError),
+    #[error("resource manager error: {0}")]
+    Resource(#[from] ResourceError),
+    #[error("resource lease tracking lock is poisoned")]
+    ResourceLeaseLockPoisoned,
     #[error("audit error: {0}")]
     Audit(#[from] crate::audit::AuditError),
     #[error("component has not been granted the required permission")]
@@ -64,6 +72,8 @@ pub struct RuntimeController {
     permissions: Arc<PermissionStore>,
     approvals: Arc<ApprovalQueue>,
     audit: AuditLog,
+    resources: Arc<ResourceManager>,
+    container_leases: Mutex<BTreeMap<String, String>>,
 }
 
 impl RuntimeController {
@@ -72,12 +82,15 @@ impl RuntimeController {
         permissions: Arc<PermissionStore>,
         approvals: Arc<ApprovalQueue>,
         audit: AuditLog,
+        resources: Arc<ResourceManager>,
     ) -> Self {
         Self {
             runtime,
             permissions,
             approvals,
             audit,
+            resources,
+            container_leases: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -176,13 +189,35 @@ impl RuntimeController {
         let expected = json!({"operation":"create_container","spec":spec});
         let approved = self.consume(approval_id, component_id, &expected)?;
         let permissions = self.current_grants(component_id)?;
-        self.audit_execution_start(&approved, "create_container")?;
+        let lease = self.resources.reserve(ResourceRequest {
+            component_id: component_id.to_owned(),
+            resources: spec.resources,
+        })?;
+        if let Err(error) = self.audit_execution_start(&approved, "create_container") {
+            let _ = self.resources.release(&lease.id);
+            return Err(error);
+        }
+
         match self.runtime.create_container(spec, &permissions).await {
             Ok(container_id) => {
+                let tracking = self.container_leases.lock().map_err(|_| {
+                    ControllerError::ResourceLeaseLockPoisoned
+                });
+                match tracking {
+                    Ok(mut leases) => {
+                        leases.insert(container_id.clone(), lease.id.clone());
+                    }
+                    Err(error) => {
+                        // The container exists, so retain its reservation rather
+                        // than releasing capacity that may already be in use.
+                        return Err(error);
+                    }
+                }
                 self.audit_execution_result(&approved, "create_container", "success")?;
                 Ok(container_id)
             }
             Err(error) => {
+                self.resources.release(&lease.id)?;
                 self.audit_execution_result(&approved, "create_container", "failure")?;
                 Err(error.into())
             }
@@ -266,6 +301,16 @@ impl RuntimeController {
 
         match result {
             Ok(()) => {
+                if matches!(operation, LifecycleOperation::Remove) {
+                    let lease_id = self
+                        .container_leases
+                        .lock()
+                        .map_err(|_| ControllerError::ResourceLeaseLockPoisoned)?
+                        .remove(container_id);
+                    if let Some(lease_id) = lease_id {
+                        self.resources.release(&lease_id)?;
+                    }
+                }
                 self.audit_execution_result(&approved, operation.as_str(), "success")?;
                 Ok(())
             }
@@ -482,8 +527,23 @@ mod tests {
         let audit = AuditLog::open(&audit_path).unwrap();
         let approvals = Arc::new(ApprovalQueue::new(audit.clone()));
         let runtime = Arc::new(FakeRuntime::default());
-        let controller =
-            RuntimeController::new(runtime.clone(), permissions.clone(), approvals, audit);
+        let resources = Arc::new(
+            ResourceManager::new(crate::resource_manager::ResourceVector {
+                cpu_millis: 8_000,
+                memory_bytes: 8 * 1024 * 1024 * 1024,
+                storage_bytes: 100 * 1024 * 1024 * 1024,
+                pids: 4_096,
+                gpu_memory_bytes: 0,
+            })
+            .unwrap(),
+        );
+        let controller = RuntimeController::new(
+            runtime.clone(),
+            permissions.clone(),
+            approvals,
+            audit,
+            resources,
+        );
         (
             controller,
             runtime,
@@ -498,6 +558,13 @@ mod tests {
             name: "sic-test".into(),
             image: format!("example/test@sha256:{}", "a".repeat(64)),
             command: vec!["/app/run".into()],
+            resources: crate::resource_manager::ResourceVector {
+                cpu_millis: 1_000,
+                memory_bytes: 512 * 1024 * 1024,
+                storage_bytes: 0,
+                pids: 128,
+                gpu_memory_bytes: 0,
+            },
         }
     }
 
