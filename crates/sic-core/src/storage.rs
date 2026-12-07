@@ -57,6 +57,9 @@ impl AppPaths {
                 })
         }
         .ok_or(StorageError::DataDirectoryUnavailable)?;
+        if !base.is_absolute() {
+            return Err(StorageError::DataDirectoryUnavailable);
+        }
 
         Self::under(base.join("local-ai-platform"))
     }
@@ -65,6 +68,9 @@ impl AppPaths {
     /// This is useful for tests and portable deployments.
     pub fn under(root: impl Into<PathBuf>) -> Result<Self, StorageError> {
         let root = root.into();
+        if !root.is_absolute() {
+            return Err(StorageError::InvalidInput("application data root must be an absolute path"));
+        }
         fs::create_dir_all(&root)?;
         if fs::symlink_metadata(&root)?.file_type().is_symlink() {
             return Err(StorageError::InvalidInput("application data root must not be a symlink"));
@@ -512,6 +518,11 @@ mod tests {
             env::temp_dir().join(format!("local-ai-storage-{}-{unique}", std::process::id())),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn rejects_relative_application_data_roots() {
+        assert!(AppPaths::under("relative-data-root").is_err());
     }
 
     #[test]
