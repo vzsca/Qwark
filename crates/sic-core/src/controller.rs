@@ -993,6 +993,18 @@ mod tests {
                 .execute_inference_create(
                     &mismatch_request.id,
                     "controller-test",
+                    &profile,
+                    "different-model",
+                    &model_manager,
+                )
+                .await,
+            Err(ControllerError::ApprovalMismatch)
+        ));
+        assert!(matches!(
+            controller
+                .execute_inference_create(
+                    &mismatch_request.id,
+                    "controller-test",
                     &crate::workload::WorkloadProfile {
                         cpu_millis: 1_000,
                         ..profile.clone()
