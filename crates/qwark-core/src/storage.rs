@@ -850,10 +850,14 @@ mod tests {
             let storage = AppStorage::open(&paths).unwrap();
             storage.upsert_managed_container(&record).unwrap();
             assert_eq!(storage.list_managed_containers().unwrap().len(), 1);
-            assert!(storage.upsert_managed_container(&ManagedContainerRecord {
-                container_id: "../not-a-container".into(),
-                ..record.clone()
-            }).is_err());
+            assert!(
+                storage
+                    .upsert_managed_container(&ManagedContainerRecord {
+                        container_id: "../not-a-container".into(),
+                        ..record.clone()
+                    })
+                    .is_err()
+            );
         }
         {
             let storage = AppStorage::open(&paths).unwrap();
