@@ -798,14 +798,26 @@ impl DockerRuntime {
             .get("Mounts")
             .and_then(serde_json::Value::as_array)
             .is_some_and(|mounts| {
-                mounts.iter().any(|mount| {
-                    mount.get("Type").and_then(serde_json::Value::as_str) == Some("bind")
-                        && mount.get("Source").and_then(serde_json::Value::as_str)
+                let mut model_mount_count = 0;
+                let only_expected_mounts = mounts.iter().all(|mount| {
+                    let mount_type = mount.get("Type").and_then(serde_json::Value::as_str);
+                    let destination = mount
+                        .get("Destination")
+                        .and_then(serde_json::Value::as_str);
+                    if mount_type == Some("bind") && destination == Some("/models") {
+                        model_mount_count += 1;
+                        mount.get("Source").and_then(serde_json::Value::as_str)
                             == Some(mount_source)
-                        && mount.get("Destination").and_then(serde_json::Value::as_str)
-                            == Some("/models")
-                        && mount.get("RW").and_then(serde_json::Value::as_bool) == Some(false)
-                })
+                            && mount.get("RW").and_then(serde_json::Value::as_bool)
+                                == Some(false)
+                    } else {
+                        mount_type == Some("tmpfs")
+                            && destination == Some("/tmp")
+                            && mount.get("RW").and_then(serde_json::Value::as_bool)
+                                == Some(true)
+                    }
+                });
+                only_expected_mounts && model_mount_count == 1
             });
         let expected_nano_cpus = u64::from(profile.cpu_millis) * 1_000_000;
         let expected_memory_swap = profile.memory_bytes;
@@ -822,6 +834,12 @@ impl DockerRuntime {
             && label_matches("sic.component", component_id)
             && label_matches("sic.approval", approval_id)
             && label_matches("sic.workload", "inference")
+            && label_matches(
+                "sic.source",
+                profile.mounts[0].source_id.as_str(),
+            )
+            && config.get("Image").and_then(serde_json::Value::as_str)
+                == Some(profile.image.as_str())
             && host.get("NetworkMode").and_then(serde_json::Value::as_str) == Some("none")
             && host
                 .get("ReadonlyRootfs")
