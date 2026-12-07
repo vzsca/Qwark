@@ -12,11 +12,7 @@ const MAX_CONTEXT_BYTES: usize = 2 * 1024 * 1024;
 /// a bounded conversation context. Implementations must not mutate storage.
 #[async_trait]
 pub trait InferenceBackend: Send + Sync {
-    async fn generate(
-        &self,
-        model: &ModelRecord,
-        context: &[Message],
-    ) -> Result<String, String>;
+    async fn generate(&self, model: &ModelRecord, context: &[Message]) -> Result<String, String>;
 }
 
 #[derive(Debug, Error)]
@@ -81,9 +77,7 @@ impl ChatService {
         content: &str,
     ) -> Result<Message, ChatError> {
         if self.storage.get_conversation(conversation_id)?.is_none() {
-            return Err(ChatError::ConversationNotFound(
-                conversation_id.to_owned(),
-            ));
+            return Err(ChatError::ConversationNotFound(conversation_id.to_owned()));
         }
 
         let model = self
@@ -200,10 +194,7 @@ mod tests {
 
         assert_eq!(response.role, "assistant");
         assert_eq!(response.content, "Echo: hello");
-        let (_, history) = service
-            .get_conversation(&conversation.id)
-            .unwrap()
-            .unwrap();
+        let (_, history) = service.get_conversation(&conversation.id).unwrap().unwrap();
         assert_eq!(history.len(), 2);
         assert_eq!(history[0].role, "user");
         assert_eq!(history[1].role, "assistant");
@@ -298,8 +289,13 @@ mod tests {
 
         let context = bounded_context(&messages);
         assert!(context.len() <= MAX_CONTEXT_MESSAGES);
-        assert!(context.iter().map(|message| message.content.len()).sum::<usize>()
-            <= MAX_CONTEXT_BYTES);
+        assert!(
+            context
+                .iter()
+                .map(|message| message.content.len())
+                .sum::<usize>()
+                <= MAX_CONTEXT_BYTES
+        );
         assert_eq!(context.last().unwrap().id, "69");
     }
 }
