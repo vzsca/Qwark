@@ -310,10 +310,10 @@ impl ApprovalQueue {
         .and_then(|event| event.with_payload(&payload))
         .and_then(|event| self.audit.append(&event));
         if let Err(error) = audit_result {
-            if let Ok(mut pending) = self.pending.lock() {
-                if let Some(record) = pending.get_mut(id) {
-                    record.processing = false;
-                }
+            if let Ok(mut pending) = self.pending.lock()
+                && let Some(record) = pending.get_mut(id)
+            {
+                record.processing = false;
             }
             return Err(error.into());
         }
@@ -385,10 +385,10 @@ impl ApprovalQueue {
         .and_then(|event| event.with_payload(&payload))
         .and_then(|event| self.audit.append(&event));
         if let Err(error) = audit_result {
-            if let Ok(mut pending) = self.pending.lock() {
-                if let Some(record) = pending.get_mut(id) {
-                    record.processing = false;
-                }
+            if let Ok(mut pending) = self.pending.lock()
+                && let Some(record) = pending.get_mut(id)
+            {
+                record.processing = false;
             }
             return Err(error.into());
         }
