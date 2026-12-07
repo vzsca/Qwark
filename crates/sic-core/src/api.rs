@@ -29,7 +29,6 @@ use crate::{
     controller::{ControllerError, RuntimeController},
     host_monitor::{HostResourceProvider, HostResourceSnapshot, SystemHostResourceProvider},
     manifest::{INFERENCE_COMPONENT_ID, Permission},
-    manifest::ComponentManifest,
     operator_session::{OperatorSessions, SessionError},
     permission_store::PermissionStore,
     registry::Registry,
