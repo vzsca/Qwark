@@ -396,7 +396,9 @@ fn router_with_state(state: ApiState) -> Router {
         .route("/v1/host/resources", get(host_resources))
         .route("/v1/runtimes", get(runtime_status))
         .route("/v1/inference/requests", post(request_inference_create))
+        .route("/v1/approvals", get(list_approvals))
         .route("/v1/approvals/{approval_id}/approve", post(approve_action))
+        .route("/v1/approvals/{approval_id}/deny", post(deny_action))
         .route(
             "/v1/inference/requests/{approval_id}/execute",
             post(execute_inference_create),
@@ -646,14 +648,48 @@ async fn request_inference_create(
     Ok(Json(approval))
 }
 
+#[derive(serde::Deserialize)]
+struct ApprovalDecisionRequest {
+    confirmation_code: String,
+}
+
+async fn list_approvals(
+    State(state): State<ApiState>,
+) -> Result<Json<Vec<crate::approval::PendingApproval>>, StatusCode> {
+    let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    controller.list_pending_approvals().map(Json).map_err(|error| controller_status(&error))
+}
+
+fn operator_actor(state: &ApiState, headers: &axum::http::HeaderMap) -> Result<String, StatusCode> {
+    let sessions = state.operator_sessions.as_ref().ok_or(StatusCode::UNAUTHORIZED)?;
+    let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default();
+    sessions.actor_id(token).ok_or(StatusCode::UNAUTHORIZED)
+}
+
 async fn approve_action(
     State(state): State<ApiState>,
     Path(approval_id): Path<String>,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<ApprovalDecisionRequest>,
 ) -> StatusCode {
-    let Some(controller) = state.controller else {
-        return StatusCode::SERVICE_UNAVAILABLE;
-    };
-    match controller.approve(&approval_id, "local_operator") {
+    let actor = match operator_actor(&state, &headers) { Ok(actor) => actor, Err(status) => return status };
+    let Some(controller) = state.controller else { return StatusCode::SERVICE_UNAVAILABLE; };
+    match controller.approve(&approval_id, &actor, &request.confirmation_code) {
+        Ok(true) => StatusCode::NO_CONTENT,
+        Ok(false) => StatusCode::CONFLICT,
+        Err(error) => controller_status(&error),
+    }
+}
+
+async fn deny_action(
+    State(state): State<ApiState>,
+    Path(approval_id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> StatusCode {
+    let actor = match operator_actor(&state, &headers) { Ok(actor) => actor, Err(status) => return status };
+    let Some(controller) = state.controller else { return StatusCode::SERVICE_UNAVAILABLE; };
+    match controller.deny(&approval_id, &actor) {
         Ok(true) => StatusCode::NO_CONTENT,
         Ok(false) => StatusCode::CONFLICT,
         Err(error) => controller_status(&error),
