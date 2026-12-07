@@ -1,7 +1,7 @@
 use axum::{
     Router,
     extract::Path,
-    http::{StatusCode, header},
+    http::{header, StatusCode},
     response::{Html, IntoResponse, Response},
     routing::get,
 };
