@@ -31,8 +31,8 @@ use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 
 use crate::{
     approval::ApprovalQueue,
-    backup::{BackupInfo, BackupManager},
     audit::AuditLog,
+    backup::{BackupInfo, BackupManager},
     chat::{ChatError, ChatService, ChatStreamEvent},
     controller::{ControllerError, RuntimeController},
     host_monitor::{HostResourceProvider, HostResourceSnapshot, SystemHostResourceProvider},
@@ -685,9 +685,16 @@ fn credentials_response(credentials: AuthCredentials, status: StatusCode) -> Res
 
 async fn auth_status(State(state): State<ApiState>) -> Result<Json<AuthStatus>, StatusCode> {
     let auth = state.local_auth.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let setup_required = auth.setup_required().map_err(|error| auth_error_status(&error))?;
-    let two_factor_enabled = auth.two_factor_enabled().map_err(|error| auth_error_status(&error))?;
-    Ok(Json(AuthStatus { setup_required, two_factor_enabled }))
+    let setup_required = auth
+        .setup_required()
+        .map_err(|error| auth_error_status(&error))?;
+    let two_factor_enabled = auth
+        .two_factor_enabled()
+        .map_err(|error| auth_error_status(&error))?;
+    Ok(Json(AuthStatus {
+        setup_required,
+        two_factor_enabled,
+    }))
 }
 
 async fn auth_register(
@@ -719,11 +726,13 @@ async fn auth_login(
         Err(AuthError::TwoFactorRequired) => (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "code": "two_factor_required" })),
-        ).into_response(),
+        )
+            .into_response(),
         Err(AuthError::InvalidTwoFactor) => (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "code": "invalid_two_factor" })),
-        ).into_response(),
+        )
+            .into_response(),
         Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
     }
 }
@@ -780,7 +789,8 @@ async fn auth_two_factor_setup(
         Ok((secret, provisioning_uri)) => Json(TwoFactorSetupResponse {
             secret,
             provisioning_uri,
-        }).into_response(),
+        })
+        .into_response(),
         Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
     }
 }
@@ -841,10 +851,7 @@ async fn create_backup(State(state): State<ApiState>) -> Response {
     }
 }
 
-async fn verify_backup(
-    State(state): State<ApiState>,
-    Path(backup_id): Path<String>,
-) -> Response {
+async fn verify_backup(State(state): State<ApiState>, Path(backup_id): Path<String>) -> Response {
     let Some(manager) = state.backup_manager else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
