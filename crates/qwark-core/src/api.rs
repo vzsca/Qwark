@@ -38,7 +38,7 @@ use crate::{
     manifest::{ComponentManifest, INFERENCE_COMPONENT_ID, Permission},
     model_manager::ModelManager,
     local_auth::{AuthError, AuthCredentials, LocalAuth},
-    operator_session::{OperatorSessions, SessionError},
+    operator_session::OperatorSessions,
     permission_store::PermissionStore,
     registry::Registry,
     resource_manager::{ResourceManager, ResourceVector},
@@ -696,6 +696,15 @@ async fn auth_logout(
         response.headers_mut().insert(header::SET_COOKIE, value);
     }
     response
+}
+
+fn validate_api_session(
+    sessions: &OperatorSessions,
+    token: &str,
+    is_safe_method: bool,
+    csrf: Option<&str>,
+) -> bool {
+    (is_safe_method || csrf.is_some()) && sessions.validate(token, csrf)
 }
 
 #[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
@@ -1475,7 +1484,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn router_enforces_pairing_bearer_auth_and_csrf_for_chat_routes() {
+    async fn router_enforces_local_account_cookie_auth_and_csrf_for_chat_routes() {
         use std::fs;
         use tower::ServiceExt;
 
@@ -1529,10 +1538,13 @@ mod tests {
         let conversation = storage.create_conversation("API streaming").unwrap();
         let conversation_id = conversation.id.clone();
         let chat = Arc::new(ChatService::new(storage.clone(), Arc::new(TestBackend)));
-        let (sessions, pairing_code) = OperatorSessions::new();
+        let local_auth = Arc::new(LocalAuth::open(&paths.database).unwrap());
+        let credentials = local_auth.register("test-owner", "Test Owner", "correct-horse-battery-staple").unwrap();
+        let cookie = format!("qwark_session={}", credentials.token);
+        let csrf_token = credentials.csrf_token;
         let mut state = ApiState::new(Registry::default())
             .with_storage(storage)
-            .with_operator_sessions(Arc::new(sessions));
+            .with_local_auth(local_auth);
         state.chat = Some(chat);
         let generation_slots = Arc::clone(&state.chat_generation_slots);
         let (cancel_tx, cancel_rx) = watch::channel(false);
@@ -1556,38 +1568,13 @@ mod tests {
             .unwrap();
         assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
 
-        let pairing = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/v1/session")
-                    .header(header::HOST, "127.0.0.1:4317")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(
-                        serde_json::json!({"pairing_code": pairing_code}).to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(pairing.status(), StatusCode::CREATED);
-        let credentials: serde_json::Value = serde_json::from_slice(
-            &axum::body::to_bytes(pairing.into_body(), 4096)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        let token = credentials["token"].as_str().unwrap().to_owned();
-        let csrf_token = credentials["csrf_token"].as_str().unwrap().to_owned();
-
         let authenticated = app
             .clone()
             .oneshot(
                 Request::builder()
                     .uri("/v1/conversations")
                     .header(header::HOST, "127.0.0.1:4317")
-                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::COOKIE, &cookie)
                     .body(Body::empty())
                     .unwrap(),
             )
