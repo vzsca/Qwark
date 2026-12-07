@@ -108,13 +108,13 @@ where
 }
 
 #[async_trait]
-pub trait RuntimeAdapter: Send + Sync {
+pub(crate) trait RuntimeAdapter: Send + Sync {
     fn kind(&self) -> RuntimeKind;
     async fn health(&self) -> Result<RuntimeInfo, RuntimeError>;
 }
 
 #[async_trait]
-pub trait ContainerRuntimeAdapter: RuntimeAdapter {
+pub(crate) trait ContainerRuntimeAdapter: RuntimeAdapter {
     async fn list_containers(&self, component_id: &str) -> Result<Vec<ContainerSummary>, RuntimeError>;
     async fn create_container(
         &self,
@@ -218,7 +218,7 @@ impl DockerRuntime {
         })
     }
 
-    pub async fn list_containers(&self, component_id: &str) -> Result<Vec<ContainerSummary>, RuntimeError> {
+    pub(crate) async fn list_containers(&self, component_id: &str) -> Result<Vec<ContainerSummary>, RuntimeError> {
         if !crate::manifest::valid_id(component_id) { return Err(RuntimeError::InvalidContainerSpec("invalid component ID".into())); }
         let output = self
             .run(&[
@@ -256,7 +256,7 @@ impl DockerRuntime {
 
     /// Create a container with fixed resource and isolation settings.
     /// The image must already exist locally and be referenced by digest.
-    pub async fn create_container(
+    pub(crate) async fn create_container(
         &self,
         spec: &ContainerCreateSpec,
         permissions: &PermissionSet,
@@ -388,7 +388,7 @@ impl DockerRuntime {
         Ok(())
     }
 
-    pub async fn start_container(
+    pub(crate) async fn start_container(
         &self,
         id: &str,
         permissions: &PermissionSet,
@@ -400,7 +400,7 @@ impl DockerRuntime {
         Ok(())
     }
 
-    pub async fn stop_container(
+    pub(crate) async fn stop_container(
         &self,
         id: &str,
         permissions: &PermissionSet,
@@ -413,7 +413,7 @@ impl DockerRuntime {
         Ok(())
     }
 
-    pub async fn remove_container(
+    pub(crate) async fn remove_container(
         &self,
         id: &str,
         permissions: &PermissionSet,
