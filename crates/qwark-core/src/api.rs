@@ -59,6 +59,7 @@ pub struct ApiState {
     active_chat_requests: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
     chat_generation_slots: Arc<Semaphore>,
     api_port: u16,
+    inference_image: Option<String>,
 }
 
 impl ApiState {
@@ -133,10 +134,13 @@ impl ApiState {
             active_chat_requests: Arc::new(Mutex::new(HashMap::new())),
             chat_generation_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_CHAT_GENERATIONS)),
             api_port: 4317,
+            inference_image: None,
         }
     }
 
     pub fn with_api_port(mut self, port: u16) -> Self { self.api_port = port; self }
+
+    pub fn with_inference_image(mut self, image: Option<String>) -> Self { self.inference_image = image; self }
 
     pub fn with_storage(mut self, storage: AppStorage) -> Self {
         self.storage = Some(storage);
@@ -283,6 +287,7 @@ pub fn router_with_storage(
             .map_err(|error| error.to_string())?;
     }
 
+    let inference_image = config.inference_image.clone();
     let audit = AuditLog::open(app_paths.logs.join("audit.jsonl"))
         .map_err(|error| format!("could not initialize runtime audit log: {error}"))?;
     let approvals = Arc::new(ApprovalQueue::new(audit.clone()));
@@ -353,7 +358,7 @@ pub fn router_with_storage(
         .map_err(|error| format!("QWARK_API_PORT must be a valid TCP port: {error}"))?
         .filter(|value| *value > 0)
         .unwrap_or(4317);
-    Ok(router_with_state(state.with_api_port(port)))
+    Ok(router_with_state(state.with_api_port(port).with_inference_image(inference_image)))
 }
 
 pub fn router(registry: Registry) -> Router {
@@ -594,9 +599,37 @@ async fn revoke_operator_session(
 }
 
 #[derive(serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum InferenceResourcePreset { Compact, #[default] Balanced, Performance }
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct InferenceCreateRequest {
     model_id: String,
-    profile: crate::workload::WorkloadProfile,
+    #[serde(default)]
+    preset: InferenceResourcePreset,
+}
+
+fn core_inference_profile(image: &str, preset: InferenceResourcePreset) -> crate::workload::WorkloadProfile {
+    let (cpu_millis, memory_bytes, pids_limit) = match preset {
+        InferenceResourcePreset::Compact => (1_000, 2 * 1024 * 1024 * 1024, 96),
+        InferenceResourcePreset::Balanced => (2_000, 4 * 1024 * 1024 * 1024, 128),
+        InferenceResourcePreset::Performance => (4_000, 8 * 1024 * 1024 * 1024, 256),
+    };
+    crate::workload::WorkloadProfile {
+        kind: crate::workload::WorkloadKind::Inference,
+        image: image.to_owned(),
+        mounts: vec![crate::workload::DataMount {
+            source: crate::workload::DataSource::ModelArtifacts,
+            source_id: "managed-models".into(),
+            access: crate::workload::MountAccess::ReadOnly,
+            container_target: "/model.gguf".into(),
+        }],
+        cpu_millis, memory_bytes, pids_limit,
+        read_only_rootfs: true, no_new_privileges: true, privileged: false,
+        published_ports: Vec::new(), host_network: false,
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -639,10 +672,12 @@ async fn request_inference_create(
 ) -> Result<Json<crate::approval::PendingApproval>, StatusCode> {
     let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let model_manager = state.model_manager.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let image = state.inference_image.as_deref().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let profile = core_inference_profile(image, request.preset);
     let approval = controller
         .request_inference_create(
             INFERENCE_COMPONENT_ID,
-            &request.profile,
+            &profile,
             &request.model_id,
             &model_manager,
             5 * 60 * 1000,
@@ -707,9 +742,12 @@ async fn execute_inference_create(
     let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let model_manager = state.model_manager.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let model_manager = (*model_manager).clone();
+    let image = state.inference_image.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let profile = core_inference_profile(&image, request.preset);
+    let model_id = request.model_id;
     let task = tokio::spawn(async move {
         controller.execute_inference_create(
-            &approval_id, INFERENCE_COMPONENT_ID, &request.profile, &request.model_id, model_manager,
+            &approval_id, INFERENCE_COMPONENT_ID, &profile, &model_id, model_manager,
         ).await
     });
     let result = task.await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
