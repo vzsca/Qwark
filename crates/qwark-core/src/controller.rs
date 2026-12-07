@@ -1232,7 +1232,9 @@ mod tests {
             Some(container_id)
         );
         assert_eq!(
-            controller.inference_endpoint_for_model("model-test").unwrap(),
+            controller
+                .inference_endpoint_for_model("model-test")
+                .unwrap(),
             None,
             "a stale loopback endpoint must not be trusted after a Core restart"
         );
