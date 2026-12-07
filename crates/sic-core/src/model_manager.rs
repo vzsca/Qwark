@@ -341,7 +341,10 @@ mod tests {
 
         let imported = manager.import_gguf(&source, "Tiny model", None).unwrap();
         let resolved = manager.model_file_path(&imported.id).unwrap();
-        assert_eq!(resolved, fs::canonicalize(paths.models.join(format!("{}.gguf", imported.id))).unwrap());
+        assert_eq!(
+            resolved,
+            fs::canonicalize(paths.models.join(format!("{}.gguf", imported.id))).unwrap()
+        );
         assert!(resolved.is_file());
         assert!(manager.model_file_path("missing-model").is_err());
 
