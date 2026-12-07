@@ -16,6 +16,7 @@ use crate::{
     manifest::ComponentManifest,
     registry::Registry,
     runtime::RuntimeInfo,
+    runtime_config::RuntimeConfig,
     runtime_manager::RuntimeManager,
 };
 
@@ -33,6 +34,10 @@ impl ApiState {
             SystemHostResourceProvider,
             RuntimeManager::default(),
         )
+    }
+
+    pub fn with_runtime_config(registry: Registry, config: RuntimeConfig) -> Self {
+        Self::with_providers(registry, SystemHostResourceProvider, RuntimeManager::from_config(config))
     }
 
     pub fn with_host_resources(
@@ -70,7 +75,14 @@ impl ApiState {
 static API_CONCURRENCY: Semaphore = Semaphore::const_new(32);
 
 pub fn router(registry: Registry) -> Router {
-    let state = ApiState::new(registry);
+    router_with_state(ApiState::new(registry))
+}
+
+pub fn router_with_runtime_config(registry: Registry, config: RuntimeConfig) -> Router {
+    router_with_state(ApiState::with_runtime_config(registry, config))
+}
+
+fn router_with_state(state: ApiState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/v1/components", get(list_components))
