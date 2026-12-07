@@ -183,7 +183,7 @@ impl BackupManager {
             let directory = directory.join(name);
             let metadata = fs::symlink_metadata(&directory)?;
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                    return Err(BackupError::Invalid(
+                return Err(BackupError::Invalid(
                     "backup model and log directories must be present",
                 ));
             }
