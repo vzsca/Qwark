@@ -1,0 +1,105 @@
+name: Release packages
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            package: linux-x86_64
+          - os: windows-latest
+            package: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+
+      # Keep this in sync with CI while the repository lockfile is being
+      # repaired. A public release must switch to a committed lockfile and
+      # cargo build --locked before the draft is published.
+      - name: Resolve workspace lockfile
+        run: cargo generate-lockfile
+
+      - name: Build Qwark Core
+        run: cargo build --release --package qwark-core
+
+      - name: Package Linux archive
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p dist/qwark
+          install -m 0755 target/release/qwark dist/qwark/qwark
+          cp README.md LICENSE docs/beta-quickstart.md dist/qwark/
+          tar -C dist -czf "dist/qwark-${version}-linux-x86_64.tar.gz" qwark
+          rm -rf dist/qwark
+
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          New-Item -ItemType Directory -Force -Path dist/qwark | Out-Null
+          Copy-Item target/release/qwark.exe dist/qwark/qwark.exe
+          Copy-Item README.md, LICENSE, docs/beta-quickstart.md dist/qwark/
+          Compress-Archive -Path dist/qwark/* -DestinationPath "dist/qwark-$version-windows-x86_64.zip"
+          Remove-Item -Recurse -Force dist/qwark
+
+      - name: Upload platform package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: package-${{ matrix.package }}
+          path: dist/qwark-*
+          if-no-files-found: error
+          retention-days: 7
+
+  draft-release:
+    name: Create draft prerelease
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download platform packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: dist
+        run: sha256sum qwark-* > SHA256SUMS.txt
+
+      - name: Create GitHub draft prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --draft \
+            --prerelease \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes
