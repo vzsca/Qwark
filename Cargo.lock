@@ -629,7 +629,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "sic-core"
+name = "qwark-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
