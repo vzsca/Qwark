@@ -41,7 +41,7 @@ The token is valid for 12 hours. The Core stores only SHA-256 digests of the bea
 
 Send an Authorization: Bearer <token> header.
 
-For every non-safe HTTP method, also send an X-SIC-CSRF: <csrf_token> header.
+For every non-safe HTTP method, also send an X-QWARK-CSRF: <csrf_token> header.
 
 Safe methods are GET, HEAD and OPTIONS. Missing, expired or invalid credentials receive 401 Unauthorized. A missing session authority fails closed.
 
