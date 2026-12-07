@@ -17,7 +17,7 @@ jobs:
   check:
     name: Rust checks (${{ matrix.os }})
     permissions:
-      contents: write
+      contents: read
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: true
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: stable
@@ -38,19 +38,6 @@ jobs:
           if [ ! -f Cargo.lock ]; then
             cargo generate-lockfile
           fi
-      - name: Format Rust sources
-        run: cargo fmt --all
-      - name: Commit formatting changes
-        if: github.event_name == 'push' && runner.os == 'Linux'
-        run: |
-          if git diff --quiet && [ -z "$(git ls-files --others --exclude-standard)" ]; then
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- '*.rs' Cargo.lock
-          git commit -m "style: format Rust sources"
-          git push
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy
