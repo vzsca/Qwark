@@ -164,9 +164,9 @@ fn valid_digest_reference(image: &str) -> bool {
     };
     !repository.is_empty()
         && repository.len() <= 255
-        && repository
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._/-:".contains(&byte))
+        && repository.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._/-:".contains(&byte)
+        })
         && digest.len() == 64
         && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
