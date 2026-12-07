@@ -162,9 +162,11 @@ impl ChatService {
         })
         .await??;
         if let Some(events) = events {
-            let _ = events.send(ChatStreamEvent::Done {
-                message: message.clone(),
-            }).await;
+            let _ = events
+                .send(ChatStreamEvent::Done {
+                    message: message.clone(),
+                })
+                .await;
         }
         Ok(message)
     }
