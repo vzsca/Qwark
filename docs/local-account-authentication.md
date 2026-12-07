@@ -13,12 +13,12 @@ Qwark is a single-operator local application for this milestone.
 
 ## Security requirements
 
-- Store the password using Argon2id with a unique random salt and explicit parameters. Never store or log plaintext passwords.
+- Store the password using PBKDF2-HMAC-SHA256 with 600,000 iterations and a unique 128-bit random salt (using the already locked Ring cryptographic implementation). Never store or log plaintext passwords.
 - Normalize and validate usernames; compare login identifiers without leaking whether the account exists.
 - Rate-limit registration/login attempts and use generic invalid-credentials responses.
 - Issue high-entropy opaque sessions. Store only token digests server-side.
-- Persist session expiry and revocation state so a Core restart does not silently invalidate a valid remembered session.
-- Prefer an HttpOnly, SameSite cookie for the session. Keep the CSRF token separate and require it on every state-changing request.
+- Persist session expiry and revocation state in SQLite so a Core restart does not silently invalidate a valid remembered session.
+- Use an HttpOnly, SameSite=Strict cookie for the session. Keep the CSRF token separate and require it on every state-changing request.
 - Do not put bearer tokens or passwords in localStorage.
 - Provide logout and revoke-all-sessions behavior.
 - Keep the Core bound to loopback and retain Host/Origin validation.
@@ -27,7 +27,7 @@ Qwark is a single-operator local application for this milestone.
 
 ## API contract
 
-- `GET /v1/auth/status`: public; returns whether initial setup is required and, after setup, whether an authenticated session is present.
+- `GET /v1/auth/status`: public; returns whether initial setup is required.
 - `POST /v1/auth/register`: public only while no account exists; accepts username, display name and password.
 - `POST /v1/auth/login`: public; accepts username and password.
 - `POST /v1/auth/logout`: authenticated and CSRF-protected; revokes the current session.
