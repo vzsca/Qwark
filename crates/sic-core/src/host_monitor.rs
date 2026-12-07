@@ -24,7 +24,7 @@ pub struct HostResourceSnapshot {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct GpuResourceSnapshot {
-    pub detected: bool,
+    pub detected: Option<bool>,
     pub telemetry_available: bool,
     pub note: &'static str,
 }
@@ -66,7 +66,7 @@ impl HostResourceProvider for SystemHostResourceProvider {
             memory_available_bytes: system.available_memory(),
             disks,
             gpu: GpuResourceSnapshot {
-                detected: false,
+                detected: None,
                 telemetry_available: false,
                 note: "GPU detection and VRAM telemetry are not implemented by this collector.",
             },
@@ -97,7 +97,7 @@ mod tests {
     #[test]
     fn gpu_telemetry_is_never_claimed_without_a_collector() {
         let snapshot = SystemHostResourceProvider.snapshot();
-        assert!(!snapshot.gpu.detected);
+        assert_eq!(snapshot.gpu.detected, None);
         assert!(!snapshot.gpu.telemetry_available);
     }
 }
