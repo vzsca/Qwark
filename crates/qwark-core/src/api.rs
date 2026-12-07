@@ -473,7 +473,7 @@ fn router_with_state(state: ApiState) -> Router {
 fn is_local_authority(authority: &str, port: u16) -> bool {
     let authority = authority.to_ascii_lowercase();
     for host in ["localhost", "127.0.0.1", "[::1]"] {
-        if authority == host { return true; }
+        if authority == host && port == 80 { return true; }
         if let Some(value) = authority.strip_prefix(&format!("{host}:"))
             && value.parse::<u16>().ok() == Some(port) { return true; }
     }
