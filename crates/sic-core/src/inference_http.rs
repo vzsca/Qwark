@@ -223,7 +223,7 @@ impl InferenceBackend for LocalOpenAiBackend {
 
             while let Some(line_end) = pending.iter().position(|byte| *byte == b'\n') {
                 let mut line: Vec<u8> = pending.drain(..=line_end).collect();
-                if line.last() == Some(&b'\\n') {
+                if line.last() == Some(&b'\n') {
                     line.pop();
                 }
                 if line.last() == Some(&b'\r') {
@@ -279,8 +279,30 @@ impl InferenceBackend for LocalOpenAiBackend {
         // Some compatible servers omit the final newline after [DONE].
         if !finished && pending.starts_with(b"data:") {
             let data = pending[5..].trim_ascii();
-            if data == b"[DONE]" {
-                finished = true;
+            if data != b"[DONE]" && !data.is_empty() {
+                let payload: Value = serde_json::from_slice(data)
+                    .map_err(|error| format!("local inference stream returned invalid JSON: {error}"))?;
+                if let Some(error) = payload.get("error") {
+                    return Err(format!("local inference server reported an error: {error}"));
+                }
+                if let Some(token) = payload
+                    .pointer("/choices/0/delta/content")
+                    .and_then(Value::as_str)
+                    && !token.is_empty()
+                {
+                    if generated.len().saturating_add(token.len()) > MAX_RESPONSE_BYTES {
+                        return Err("generated assistant response exceeded the 1 MiB limit".into());
+                    }
+                    generated.push_str(token);
+                    if let Some(events) = &events {
+                        events
+                            .send(ChatStreamEvent::Token {
+                                content: token.to_owned(),
+                            })
+                            .await
+                            .map_err(|_| "chat stream consumer disconnected".to_owned())?;
+                    }
+                }
             }
         }
 
@@ -369,7 +391,12 @@ mod tests {
 
     #[tokio::test]
     async fn openai_backend_posts_to_local_chat_completions_and_reads_response() {
-        let body = r#"{"choices":[{"message":{"content":"Hello from the local model"}}]}"#;
+        let body = concat!(
+            "data: {\\"choices\\":[{\\"delta\\":{\\"content\\":\\"Hello from the local model\\"}}]}\\n",
+            "\\n",
+            "data: [DONE]\\n",
+            "\\n"
+        );
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
