@@ -790,7 +790,7 @@ impl DockerRuntime {
             ));
         }
         #[cfg(windows)]
-        let docker_path = canonical.strip_prefix(r"\\?\\").unwrap_or(&canonical);
+        let docker_path = canonical.strip_prefix(r"\\?\").unwrap_or(&canonical);
         #[cfg(not(windows))]
         let docker_path = canonical.as_path();
         let source = docker_path.to_str().ok_or_else(|| {
