@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
@@ -194,9 +194,11 @@ impl AuditLog {
         let mut previous_hash = String::new();
         if metadata.len() > 0 {
             let mut reader = self.open_log_read()?;
-            let mut contents = String::with_capacity(metadata.len() as usize);
-            reader.read_to_string(&mut contents)?;
-            let last_line = contents.lines().last().ok_or_else(|| AuditError::InvalidLog("log contains no complete JSONL record".into()))?;
+            let tail_start = metadata.len().saturating_sub((MAX_EVENT_BYTES + 1) as u64);
+            reader.seek(SeekFrom::Start(tail_start))?;
+            let mut tail = String::with_capacity((metadata.len() - tail_start) as usize);
+            reader.read_to_string(&mut tail)?;
+            let last_line = tail.lines().last().ok_or_else(|| AuditError::InvalidLog("log contains no complete JSONL record".into()))?;
             let previous: AuditEvent = serde_json::from_str(last_line)
                 .map_err(|error| AuditError::InvalidLog(format!("last audit record is invalid: {error}")))?;
             previous.validate()?;
