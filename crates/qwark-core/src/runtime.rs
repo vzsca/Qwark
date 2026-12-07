@@ -789,7 +789,11 @@ impl DockerRuntime {
                 "model file source must already be canonical".into(),
             ));
         }
-        let source = canonical.to_str().ok_or_else(|| {
+        #[cfg(windows)]
+        let docker_path = canonical.strip_prefix(r"\\?\\").unwrap_or(&canonical);
+        #[cfg(not(windows))]
+        let docker_path = canonical.as_path();
+        let source = docker_path.to_str().ok_or_else(|| {
             RuntimeError::InvalidContainerSpec(
                 "model file source contains non-UTF-8 path data".into(),
             )
