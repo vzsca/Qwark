@@ -83,13 +83,11 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
                     name: args[3].clone(),
                     license: None,
                 },
-                "import" if args.len() == 6 && args[4] == "--license" => {
-                    ModelsCommand::Import {
-                        source: args[2].clone(),
-                        name: args[3].clone(),
-                        license: Some(args[5].clone()),
-                    }
-                }
+                "import" if args.len() == 6 && args[4] == "--license" => ModelsCommand::Import {
+                    source: args[2].clone(),
+                    name: args[3].clone(),
+                    license: Some(args[5].clone()),
+                },
                 "list" => {
                     return Err(invalid(
                         "invalid arguments for models list",
@@ -108,7 +106,11 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
                         "sic-core models import <file.gguf> <display-name> [--license <license>]",
                     ));
                 }
-                other => return Err(format!("unknown models command '{other}'. Run 'sic-core models --help'.")),
+                other => {
+                    return Err(format!(
+                        "unknown models command '{other}'. Run 'sic-core models --help'."
+                    ));
+                }
             };
             Ok(CliCommand::Models(command))
         }
@@ -130,9 +132,7 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
                 "install" if args.len() == 3 && is_help(&args[2]) => ComponentsCommand::Help,
                 "install" if args.len() == 3 => ComponentsCommand::Install(args[2].clone()),
                 "uninstall" if args.len() == 3 && is_help(&args[2]) => ComponentsCommand::Help,
-                "uninstall" if args.len() == 3 => {
-                    ComponentsCommand::Uninstall(args[2].clone())
-                }
+                "uninstall" if args.len() == 3 => ComponentsCommand::Uninstall(args[2].clone()),
                 "order" if args.len() == 2 => ComponentsCommand::Order,
                 "order" if args.len() == 3 && is_help(&args[2]) => ComponentsCommand::Help,
                 "list" => {
@@ -538,8 +538,7 @@ mod tests {
         let missing_import_name = parse_args(&args(&["models", "import", "model.gguf"]))
             .err()
             .expect("missing import name must be rejected");
-        assert!(missing_import_name
-            .contains("sic-core models import <file.gguf> <display-name>"));
+        assert!(missing_import_name.contains("sic-core models import <file.gguf> <display-name>"));
 
         let extra_list_argument = parse_args(&args(&["models", "list", "extra"]))
             .err()
