@@ -25,11 +25,16 @@ also present in `sic_core::workload`:
 These profiles are currently validated policy objects. The model manager
 also exposes a Core-owned, canonicalized model-directory resolver that
 rechecks the directory and rejects a replaced symlink before a future bind
-mount. Neither feature is **yet translated into Docker create arguments or
-connected to the runtime controller**. There is no inference container, memory
-container, private application network, encrypted vault, OS-backed key store,
-service protocol, or per-model/per-workspace lifecycle lock in the running
-application yet.
+mount. The Docker adapter now has a tested, typed argument builder for an
+Inference profile: it enforces a read-only model bind mount, resource limits,
+read-only root filesystem, dropped capabilities, no-new-privileges and
+network isolation. The builder rejects Memory profiles and unsafe model paths.
+It is not yet invoked by the runtime controller, and its temporary
+`network=none` setting intentionally prevents service connectivity until a
+Core-owned private network lifecycle is implemented. No inference container
+is currently launched by the application. There is no memory container,
+encrypted vault, OS-backed key store, service protocol, or
+per-model/per-workspace lifecycle lock in the running application yet.
 Do not interpret the target architecture below as a claim that those features
 are already operational.
 
