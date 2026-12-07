@@ -36,8 +36,8 @@ use crate::{
     controller::{ControllerError, RuntimeController},
     host_monitor::{HostResourceProvider, HostResourceSnapshot, SystemHostResourceProvider},
     manifest::{ComponentManifest, INFERENCE_COMPONENT_ID, Permission},
+    local_auth::{AuthCredentials, AuthError, LocalAuth},
     model_manager::ModelManager,
-    local_auth::{AuthError, AuthCredentials, LocalAuth},
     permission_store::PermissionStore,
     registry::Registry,
     resource_manager::{ResourceManager, ResourceVector},
@@ -556,8 +556,13 @@ async fn protect_local_api(
         };
         let token = session_cookie(request.headers()).unwrap_or_default();
         let is_safe_method = matches!(request.method().as_str(), "GET" | "HEAD" | "OPTIONS");
-        let csrf = if is_safe_method { None } else {
-            request.headers().get("x-qwark-csrf").and_then(|value| value.to_str().ok())
+        let csrf = if is_safe_method {
+            None
+        } else {
+            request
+                .headers()
+                .get("x-qwark-csrf")
+                .and_then(|value| value.to_str().ok())
         };
         if !auth.validate(token, csrf) || (!is_safe_method && csrf.is_none()) {
             return StatusCode::UNAUTHORIZED.into_response();
@@ -604,7 +609,11 @@ struct AuthResponse {
 }
 
 fn session_cookie(headers: &axum::http::HeaderMap) -> Option<&str> {
-    headers.get(header::COOKIE)?.to_str().ok()?.split(';')
+    headers
+        .get(header::COOKIE)?
+        .to_str()
+        .ok()?
+        .split(';')
         .filter_map(|part| part.trim().split_once('='))
         .find_map(|(name, value)| (name == "qwark_session").then_some(value))
 }
@@ -623,7 +632,9 @@ fn auth_error_status(error: &AuthError) -> StatusCode {
         AuthError::InvalidInput => StatusCode::BAD_REQUEST,
         AuthError::InvalidCredentials => StatusCode::UNAUTHORIZED,
         AuthError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-        AuthError::Database(_) | AuthError::Random | AuthError::Unavailable => StatusCode::INTERNAL_SERVER_ERROR,
+        AuthError::Database(_) | AuthError::Random | AuthError::Unavailable => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
     }
 }
 
@@ -635,13 +646,18 @@ fn credentials_response(credentials: AuthCredentials, status: StatusCode) -> Res
         expires_in_seconds: credentials.expires_in_seconds,
     };
     let mut response = (status, Json(payload)).into_response();
-    set_session_cookie(&mut response, &credentials.token, credentials.expires_in_seconds as i64);
+    set_session_cookie(
+        &mut response,
+        &credentials.token,
+        credentials.expires_in_seconds as i64,
+    );
     response
 }
 
 async fn auth_status(State(state): State<ApiState>) -> Result<Json<AuthStatus>, StatusCode> {
     let auth = state.local_auth.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    auth.setup_required().map(|setup_required| Json(AuthStatus { setup_required }))
+    auth.setup_required()
+        .map(|setup_required| Json(AuthStatus { setup_required }))
         .map_err(|error| auth_error_status(&error))
 }
 
@@ -649,7 +665,9 @@ async fn auth_register(
     State(state): State<ApiState>,
     Json(request): Json<AccountRequest>,
 ) -> Response {
-    let Some(auth) = state.local_auth else { return StatusCode::SERVICE_UNAVAILABLE.into_response(); };
+    let Some(auth) = state.local_auth else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     match auth.register(&request.username, &request.display_name, &request.password) {
         Ok(credentials) => credentials_response(credentials, StatusCode::CREATED),
         Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
@@ -673,7 +691,9 @@ async fn auth_me(
 ) -> Result<Json<crate::local_auth::AuthIdentity>, StatusCode> {
     let auth = state.local_auth.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let token = session_cookie(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
-    auth.identity(token).map(Json).map_err(|error| auth_error_status(&error))
+    auth.identity(token)
+        .map(Json)
+        .map_err(|error| auth_error_status(&error))
 }
 
 async fn auth_logout(
@@ -684,7 +704,9 @@ async fn auth_logout(
     let Some(token) = session_cookie(&headers) else { return StatusCode::UNAUTHORIZED.into_response(); };
     if !auth.revoke(token) { return StatusCode::UNAUTHORIZED.into_response(); }
     let mut response = StatusCode::NO_CONTENT.into_response();
-    if let Ok(value) = HeaderValue::from_str("qwark_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0") {
+    if let Ok(value) =
+        HeaderValue::from_str("qwark_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+    {
         response.headers_mut().insert(header::SET_COOKIE, value);
     }
     response
@@ -1491,7 +1513,9 @@ mod tests {
         let conversation_id = conversation.id.clone();
         let chat = Arc::new(ChatService::new(storage.clone(), Arc::new(TestBackend)));
         let local_auth = Arc::new(LocalAuth::open(&paths.database).unwrap());
-        let credentials = local_auth.register("test-owner", "Test Owner", "correct-horse-battery-staple").unwrap();
+        let credentials = local_auth
+            .register("test-owner", "Test Owner", "correct-horse-battery-staple")
+            .unwrap();
         let cookie = format!("qwark_session={}", credentials.token);
         let csrf_token = credentials.csrf_token;
         let mut state = ApiState::new(Registry::default())
