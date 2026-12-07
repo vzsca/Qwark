@@ -963,7 +963,11 @@ mod tests {
         let mismatch_request = controller
             .request_inference_create("controller-test", &profile, 60_000)
             .unwrap();
-        assert!(controller.approve(&mismatch_request.id, "local_operator").unwrap());
+        assert!(
+            controller
+                .approve(&mismatch_request.id, "local_operator")
+                .unwrap()
+        );
         assert!(matches!(
             controller
                 .execute_inference_create(
