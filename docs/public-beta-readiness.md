@@ -58,5 +58,5 @@ If these checks are not complete, the release must be described as a UI/Core pre
 - No maintained reference inference image is published.
 - The current inference image contract has not been validated end to end against a published image.
 - Container-to-model runtime mappings are process-local and are not reconciled after a Core restart.
-- The repository CI currently regenerates the lockfile during validation; a reproducible release build must use a committed lockfile with `--locked`.
+- The committed lockfile is now validated with `cargo metadata --locked`; release packaging still needs to build with `--locked` on the exact tag.
 - RAG/document memory, persistent user accounts and plugin management are outside the first beta scope.
