@@ -75,7 +75,7 @@ pub enum ResourceError {
     #[error("resource capacity must provide non-zero CPU, memory, storage and PID budgets")]
     InvalidCapacity,
     #[error(
-        "resource request must include a component ID and non-zero CPU, memory, storage and PID values"
+        "resource request must include a component ID and non-zero CPU, memory and PID values; storage and GPU memory are optional"
     )]
     InvalidRequest,
     #[error("requested resources exceed the configured capacity")]
