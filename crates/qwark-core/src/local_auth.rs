@@ -749,7 +749,10 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_ne!(stored_secret, secret_bytes, "the TOTP seed must be encrypted at rest");
+        assert_ne!(
+            stored_secret, secret_bytes,
+            "the TOTP seed must be encrypted at rest"
+        );
         let recovery_codes = auth
             .confirm_two_factor_setup("correct-horse-battery-staple", &code)
             .unwrap();
@@ -762,11 +765,7 @@ mod tests {
         ));
         let invalid_code = if code == "000000" { "000001" } else { "000000" };
         assert!(matches!(
-            auth.login(
-                "owner",
-                "correct-horse-battery-staple",
-                Some(invalid_code)
-            ),
+            auth.login("owner", "correct-horse-battery-staple", Some(invalid_code)),
             Err(AuthError::InvalidTwoFactor)
         ));
         assert!(
@@ -789,13 +788,14 @@ mod tests {
         drop(auth);
         let auth = LocalAuth::open(&path).unwrap();
         let current_code = totp::code_at(&secret_bytes, now_unix() as u64 / 30);
-        assert!(auth
-            .login(
+        assert!(
+            auth.login(
                 "owner",
                 "correct-horse-battery-staple",
                 Some(&current_code)
             )
-            .is_ok());
+            .is_ok()
+        );
         auth.disable_two_factor("correct-horse-battery-staple", &current_code)
             .unwrap();
         assert!(!auth.two_factor_enabled().unwrap());
