@@ -30,7 +30,7 @@ jobs:
           toolchain: stable
       - name: Generate and commit Cargo.lock when dependencies changed
         run: |
-          git checkout HEAD^ -- Cargo.lock
+          git checkout 1b6a9079b42839cd9d14d3379b7b217eab9b7d4a -- Cargo.lock
           cargo check --workspace --all-targets
           cargo check --workspace --all-targets --locked
           if git diff --quiet -- Cargo.lock; then
