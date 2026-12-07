@@ -13,7 +13,10 @@ use crate::{
     manifest::valid_id,
 };
 
+#[cfg(not(test))]
 const MAX_SEGMENT_BYTES: u64 = 64 * 1024 * 1024;
+#[cfg(test)]
+const MAX_SEGMENT_BYTES: u64 = 64 * 1024;
 const MAX_EVENT_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -453,6 +456,34 @@ mod tests {
             assert!(is_hash(&parsed.hash));
         }
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn rotates_segments_and_keeps_one_continuous_chain() {
+        let path = test_path();
+        let log = AuditLog::open(&path).unwrap();
+        for index in 0..48 {
+            let event = AuditEvent::new(
+                "test_rotation",
+                Some("demo-tool".into()),
+                "append",
+                "recorded",
+                "test",
+                Some(format!("rotation-{index}")),
+                "x".repeat(1_500),
+            ).unwrap();
+            log.append(&event).unwrap();
+        }
+        let segments = log.segment_paths().unwrap();
+        assert!(!segments.is_empty());
+        log.verify_chain().unwrap();
+        drop(log);
+        let reopened = AuditLog::open(&path).unwrap();
+        reopened.append(&event()).unwrap();
+        reopened.verify_chain().unwrap();
+        for segment in reopened.segment_paths().unwrap() { let _ = fs::remove_file(segment); }
+        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(path.with_extension("lock"));
     }
 
     #[test]
