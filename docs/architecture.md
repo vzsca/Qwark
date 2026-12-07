@@ -60,10 +60,11 @@ Docker CLI calls have a 30-second timeout and stdout/stderr are read with a 64 K
 
 ## Local API
 
-The server binds to `127.0.0.1:4317` only. Component data is resolved relative to the executable, or from an absolute `SIC_COMPONENTS_DIR` override; it does not depend on the caller's working directory.
+The server binds to `127.0.0.1:4317` only. Component data is resolved relative to the current working directory (`./components`), or from an absolute `SIC_COMPONENTS_DIR` override.
 
 - `GET /health`: service health.
 - `GET /v1/components`: discovered and validated component manifests.
 - `GET /v1/host/resources`: current host CPU topology, memory and mounted-disk snapshot.
+- `GET /v1/runtimes`: health status for configured runtime adapters. The initial response reports Docker Engine availability and version when reachable; it does not start or mutate containers.
 
 The router rejects non-loopback Host and Origin headers, limits request bodies to 16 KiB, caps concurrent requests at 32 and applies a 10-second handler timeout. The API remains read-only and unauthenticated; do not add mutation endpoints before implementing authenticated operator capabilities and CSRF/request-origin controls.
