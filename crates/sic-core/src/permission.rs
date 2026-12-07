@@ -63,6 +63,7 @@ mod tests {
             kind: ComponentKind::Tool,
             runtime: RuntimeKind::Docker,
             permissions: vec![Permission::Network, Permission::ContainerManagement],
+            dependencies: vec![],
         }
     }
 
