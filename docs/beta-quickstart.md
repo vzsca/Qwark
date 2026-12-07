@@ -43,6 +43,8 @@ Run `qwark` from the extracted directory. The Core listens on `http://127.0.0.1:
 3. Enter the one-time pairing code shown in the terminal.
 4. Use the workspace to inspect the available local features.
 
+Operator credentials stay in page memory only. Reloading the page or opening a new tab requires pairing again; the one-time pairing code itself cannot be reused.
+
 The API is bound to loopback. Do not expose it through a LAN address, reverse proxy, public tunnel or port-forward.
 
 ## Inference availability
