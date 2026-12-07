@@ -1,234 +1,280 @@
 # Software IA Container
 
-> Plateforme locale et modulaire pour orchestrer des modèles d'IA, des tools, des skills et des environnements d'exécution.
+> A local-first, modular platform for orchestrating AI models, tools, skills and execution environments.
 
-**Statut :** Core Rust publié, avec registre de composants, API locale en lecture seule, politique de permissions, adaptateur Docker initial et gestionnaire d'installation locale des composants. L'orchestration complète et l'interface restent en développement.
+**Project status:** The Rust core currently provides a loopback-only read API, a component registry, explicit permission grants, an initial Docker CLI adapter and a local component package manager. Full orchestration and the user interface are still under development.
 
 ## Vision
 
-Software IA Container (SIC) vise à fournir une interface et un moteur uniques permettant à chacun de composer son propre environnement IA : choisir le ou les modèles, ajouter les outils et skills de son choix, puis les exécuter dans l'environnement adapté.
+Software IA Container (SIC) aims to provide one application and control plane where users can build their own AI environment: choose any compatible model or provider, add the tools and skills they want, and run each component in an appropriate execution environment.
 
-Le logiciel ne doit imposer ni fournisseur d'IA, ni modèle, ni catalogue d'outils. Il doit pouvoir évoluer d'une installation personnelle à une plateforme extensible utilisable par d'autres personnes.
+SIC must not mandate a specific AI provider, model, tool catalogue or runtime. It should work as a personal local setup and remain extensible enough for other users and community integrations.
 
-Le principe est de garder le **noyau et l'interface disponibles**, tout en démarrant les modèles, outils et environnements de travail uniquement lorsqu'ils sont nécessaires. La conteneurisation est privilégiée pour l'isolation, mais elle n'est pas une obligation universelle : le système choisit parmi plusieurs moteurs d'exécution selon les besoins et les capacités du composant.
+The core and user interface should remain available while models, tools and execution environments are started only when needed. Containers are preferred when they provide a useful isolation boundary, but they are not a universal requirement. Runtime selection should depend on each component's requirements and the capabilities of the host.
 
-## Objectifs
+## Goals
 
-- **Généraliste :** prendre en charge différents modèles, fournisseurs, tools et skills.
-- **Local-first :** fonctionner localement autant que possible ; les services distants restent des intégrations explicites.
-- **Modulaire :** ajouter, retirer ou remplacer un composant sans réécrire le noyau.
-- **À la demande :** démarrer et arrêter les composants indépendamment.
-- **Sécurisé :** appliquer le principe du moindre privilège, isoler les tâches et demander une autorisation pour les opérations sensibles.
-- **Efficace :** tenir compte de la RAM, de la VRAM, du CPU, du stockage et de la disponibilité des accélérateurs.
-- **Extensible :** permettre à la communauté de créer et partager des connecteurs et des extensions.
+- **General-purpose:** support different models, providers, tools and skills.
+- **Local-first:** work locally whenever possible; remote services must be explicit integrations.
+- **Modular:** add, remove or replace components without rewriting the core.
+- **On demand:** start and stop components independently.
+- **Secure by design:** apply least privilege, isolate workloads and require approval for sensitive operations.
+- **Resource-aware:** account for RAM, VRAM, CPU, storage and available accelerators.
+- **Extensible:** allow the community to build and share integrations and extensions.
 
-## Architecture cible
+## Target architecture
 
 ```text
-                  Interface locale (web)
-                          |
-                     API locale
-                          |
-                  Core / Orchestrateur
-                         Rust
-                          |
-       +-----------------+-------------------+
-       |                 |                   |
-  Registre &         Gestionnaire         Gestionnaire
-  catalogue          de modèles           d'exécution
-       |                 |                   |
-       |          +------+-------+      +----+----------------+
-       |          |              |      |         |            |
-       |       IA locale      IA distante Docker/Podman   Processus/VM
-       |       à la demande   connecteur   conteneurs     si nécessaire
-       |                                      |
-       +----------------------+---------------+
-                              |
-                      Tools et Skills
-                    connecteurs / plugins
+                    Local web interface
+                            |
+                       Local API
+                            |
+                   Core / Orchestrator
+                           Rust
+                            |
+        +-------------------+-------------------+
+        |                   |                   |
+   Registry &           Model manager       Runtime manager
+   catalogue                 |                   |
+        |             +-------+-------+     +-----+----------------+
+        |             |               |     |          |           |
+        |          Local AI       Remote AI  Docker/Podman     Process/VM
+        |          on demand      provider   containers       when required
+        |                                           |
+        +---------------------------+---------------+
+                                    |
+                              Tools and Skills
+                           Connectors / Plugins
 ```
 
-Ce schéma décrit les responsabilités logiques. Il ne signifie pas que chaque bloc doit être un processus ou un conteneur distinct : le découpage réel sera guidé par la sécurité, la fiabilité et le coût d'exécution.
+This diagram describes logical responsibilities. It does not imply that every block must run as a separate process or container. The actual boundaries should be driven by security, reliability and execution cost.
 
-### 1. Interface utilisateur
+### 1. User interface
 
-Une interface web locale doit fournir :
+The local web interface should provide:
 
-- un espace de conversation et la sélection du modèle ;
-- la sélection et la gestion des tools et skills disponibles ;
-- un tableau de bord des composants actifs ;
-- le contrôle du démarrage, de l'arrêt et du redémarrage ;
-- la visualisation de la consommation CPU, RAM, VRAM et stockage ;
-- la configuration des permissions, connexions et paramètres.
+- a conversation workspace and model selection;
+- discovery and management of available tools and skills;
+- a dashboard showing active components;
+- start, stop and restart controls;
+- CPU, RAM, VRAM and storage usage;
+- permissions, connections and component configuration.
 
-L'interface ne doit pas dépendre de la présence d'un modèle en cours d'exécution. Elle reste utilisable lorsque tous les modèles sont arrêtés.
+The interface must not depend on a model being online. It should remain usable while every model is stopped.
 
-### 2. Core et orchestration
+### 2. Core and orchestration
 
-Le noyau est envisagé en **Rust**. Il constitue le plan de contrôle de l'application et prend en charge :
+The core is being developed in **Rust**. It is the application's control plane and is expected to handle:
 
-- l'API locale et les échanges avec l'interface ;
-- les conversations, le contexte et le routage des requêtes ;
-- le registre des modèles, tools, skills et runtimes ;
-- le cycle de vie des composants (installation, préparation, démarrage, arrêt, santé) ;
-- la résolution des dépendances et la planification des tâches ;
-- les autorisations, validations et journaux d'audit ;
-- la supervision des ressources et la gestion des erreurs.
+- the local API and communication with the interface;
+- conversations, context and request routing;
+- model, tool, skill and runtime registries;
+- component lifecycle operations (installation, preparation, startup, shutdown and health);
+- dependency resolution and task scheduling;
+- permissions, confirmations, validation and audit logs;
+- resource monitoring and error handling.
 
-Le noyau doit rester léger. Les traitements lourds sont délégués aux services et composants concernés.
+The core should remain lightweight. Heavy workloads belong in their respective services and components.
 
-### 3. Modèles et moteurs d'inférence
+### 3. Models and inference engines
 
-L'utilisateur doit pouvoir choisir librement son modèle et son moteur d'inférence, dans la limite de la compatibilité matérielle et logicielle.
+Users should be free to choose their model and inference engine, subject to hardware and software compatibility.
 
-Exemples possibles, non imposés :
+Examples of possible integrations, not mandatory dependencies:
 
-- modèles : Qwen, Llama, Mistral et autres modèles compatibles ;
-- moteurs locaux : llama.cpp, Ollama, vLLM ou un serveur exposant une API compatible ;
-- fournisseurs distants : connecteurs configurés explicitement par l'utilisateur.
+- **Models:** Qwen, Llama, Mistral and other compatible model families.
+- **Local inference engines:** llama.cpp, Ollama, vLLM or any server exposing a supported API.
+- **Remote providers:** connectors explicitly configured by the user.
 
-Une couche d'adaptation commune doit masquer autant que possible les différences entre les API des moteurs. Les capacités spécifiques (vision, outils, embeddings, contexte, streaming) doivent être déclarées et vérifiées plutôt que supposées.
+A common adapter layer should hide API differences where practical. Specific capabilities (vision, tool calling, embeddings, context size and streaming) must be declared and checked rather than assumed.
 
-Un modèle local est un service indépendant : il peut être chargé à la demande, arrêté pour libérer la mémoire et remplacé sans modifier le noyau. Un modèle distant ne nécessite pas de conteneur local.
+A local model is an independent service: it can be loaded on demand, stopped to release memory and replaced without changing the core. A remote model does not require a local container.
 
-### 4. Tools, skills et plugins
+### 4. Tools, skills and plugins
 
-SIC distingue trois concepts :
+SIC distinguishes three concepts:
 
-| Type | Rôle |
+| Type | Responsibility |
 |---|---|
-| **Tool** | Fonction exécutable qui réalise une action : appeler une API, manipuler un dépôt, lancer une commande dans un environnement autorisé, etc. |
-| **Skill** | Description structurée d'une capacité, d'instructions et d'un workflow. Un skill peut faire appel à un ou plusieurs tools. |
-| **Plugin / intégration** | Paquet qui rend une capacité disponible à SIC : manifeste, configuration, adaptateur, dépendances et éventuellement tools ou skills. |
+| **Tool** | An executable capability that performs an action, such as calling an API, interacting with a repository or running a command in an authorized environment. |
+| **Skill** | Structured instructions, capability descriptions and workflow definitions. A skill can use one or more tools. |
+| **Plugin / integration** | A package that makes capabilities available to SIC through a manifest, configuration, adapter, dependencies and potentially tools or skills. |
 
-Un skill n'est pas nécessairement un programme. Il peut être constitué d'instructions et de références vers des tools. Inversement, un tool peut être partagé par plusieurs skills.
+A skill is not necessarily a program. It can consist entirely of instructions and references to tools. Conversely, one tool can be reused by several skills.
 
-Le système doit proposer un catalogue extensible, sans imposer de liste prédéfinie. Exemples de composants qui pourraient être intégrés :
+The catalogue should be extensible and must not impose a fixed list. Potential integrations include:
 
-- **ARTEX** : intégration d'un outil spécialisé dans un environnement dédié ;
-- **Exegol** : environnement de cybersécurité conteneurisé ;
-- **GitHub** : consultation et opérations autorisées sur des dépôts ;
-- **Terminal** : exécution dans un environnement contrôlé ;
-- **VMware** : gestion d'environnements virtuels via une intégration dédiée ;
-- **Visual Studio Code** : intégration au workflow de développement.
+- **ARTEX:** integration of a specialized tool in a dedicated environment;
+- **Exegol:** a containerized cybersecurity environment;
+- **GitHub:** repository browsing and authorized repository operations;
+- **Terminal:** command execution in a controlled environment;
+- **VMware:** virtual-machine management through a dedicated integration;
+- **Visual Studio Code:** development workflow integration.
 
-Ces exemples ne sont ni des dépendances obligatoires ni des composants déjà intégrés. Les outils déjà fournis par un environnement (par exemple Exegol) ne doivent pas être dupliqués inutilement dans d'autres images.
+These are examples, not mandatory dependencies or currently integrated features. Tools already provided by an environment (for example, Exegol) should not be duplicated unnecessarily in other images.
 
-### 5. Runtimes : une approche hybride
+### 5. Runtimes: a hybrid approach
 
-Le logiciel doit s'appuyer sur une couche d'abstraction pour sélectionner le runtime adapté à chaque composant.
+A runtime abstraction should select an appropriate execution backend for each component.
 
-| Runtime | Utilisation envisagée |
+| Runtime | Intended use |
 |---|---|
-| **Docker** | Runtime conteneur privilégié ; premier adaptateur Rust disponible. |
-| **Podman** | Alternative compatible lorsque l'environnement le permet. |
-| **Processus natif** | Pour les composants qui nécessitent un accès local ou ne disposent pas d'une image adaptée ; soumis à des permissions plus strictes. |
-| **Machine virtuelle** | Pour les environnements nécessitant une isolation système renforcée ou un OS différent. |
-| **Service distant** | Pour les API et modèles hébergés hors de la machine. |
+| **Docker** | Preferred container runtime; an initial Rust adapter is available. |
+| **Podman** | Alternative container runtime where supported. |
+| **Native process** | For components that require host access or have no suitable image; subject to stricter permissions. |
+| **Virtual machine** | For workloads requiring stronger system-level isolation or a different operating system. |
+| **Remote service** | For APIs and models hosted outside the machine. |
 
-Le noyau ne doit pas dépendre directement d'un seul moteur. Des adaptateurs de runtime exposent un cycle de vie commun, tout en conservant les particularités de chaque technologie.
+The core must not depend directly on one engine. Runtime adapters should expose a common lifecycle contract while preserving the specific capabilities and limitations of each technology.
 
-**Choix par défaut :** conteneur lorsque c'est pertinent ; processus natif uniquement si nécessaire et explicitement autorisé ; VM pour les cas où une isolation système est justifiée. Le choix du runtime et ses limites doivent être visibles par l'utilisateur.
+**Default policy:** use a container when appropriate; allow native processes only when necessary and explicitly authorized; use a VM when system-level isolation is justified. The selected runtime and its limitations must be visible to the user.
 
-### 6. Manifeste de composant
+### 6. Component manifest
 
-Chaque plugin ou composant installable devra déclarer ses informations dans un manifeste versionné (format à finaliser, YAML ou JSON).
+Every installable component should declare its metadata in a versioned manifest. The initial schema is YAML and uses `sic/v1`.
 
-Le manifeste pourra notamment décrire :
+The manifest can describe:
 
-- identifiant stable, nom, version, description et éditeur ;
-- type de composant et compatibilités ;
-- runtime requis et configuration de lancement ;
-- dépendances et ressources nécessaires ;
-- ports et interfaces exposés ;
-- tools et skills fournis ;
-- permissions demandées et accès aux données ;
-- dépendances vers d'autres composants, déclarées par identifiant ;
-- contrôles de santé, conditions d'arrêt et paramètres configurables.
+- stable identifier, name, version, description and publisher;
+- component type and compatibility;
+- required runtime and launch configuration;
+- dependencies and resource requirements;
+- exposed ports and interfaces;
+- provided tools and skills;
+- requested permissions and data access;
+- dependencies on other components, declared by component ID;
+- health checks, shutdown conditions and configurable parameters.
 
-Le manifeste est une déclaration, pas une preuve de confiance. Les permissions devront être vérifiées par le noyau et confirmées par l'utilisateur lorsque nécessaire. Les composants tiers devront être considérés comme non fiables par défaut.
+A manifest is a declaration, not proof of trust. The core must check requested permissions and obtain user approval where required. Third-party components must be treated as untrusted by default.
 
-### 7. Cycle de vie d'une tâche
+### 7. Task lifecycle
 
-1. L'utilisateur envoie une demande et choisit, si besoin, un modèle, un tool ou un skill.
-2. Le noyau vérifie les capacités disponibles et les permissions associées.
-3. Il résout les dépendances et choisit le runtime compatible.
-4. Il prépare puis démarre uniquement les composants nécessaires.
-5. Le modèle peut demander l'utilisation d'un tool ; le noyau valide l'appel avant exécution.
-6. Le résultat est contrôlé puis transmis au modèle et à l'interface.
-7. Les composants temporaires sont arrêtés selon leur politique de cycle de vie.
+1. The user submits a request and, when needed, selects a model, tool or skill.
+2. The core checks available capabilities and associated permissions.
+3. It resolves dependencies and selects a compatible runtime.
+4. It prepares and starts only the required components.
+5. The model may request a tool call; the core validates the request before execution.
+6. The result is checked and returned to the model and interface.
+7. Temporary components are stopped according to their lifecycle policy.
 
-Les actions sensibles (écriture de fichiers, commandes, accès réseau, opérations sur des dépôts ou machines virtuelles) doivent pouvoir nécessiter une confirmation explicite. Le modèle ne doit jamais pouvoir s'accorder lui-même de nouvelles permissions.
+Sensitive operations (file writes, command execution, network access, repository changes or virtual-machine operations) may require explicit confirmation. A model must never be able to grant itself additional permissions.
 
-## Sécurité et isolation
+## Security and isolation
 
-La sécurité doit être conçue dans le noyau dès le départ :
+Security must be built into the core from the beginning:
 
-- principe du moindre privilège pour chaque composant ;
-- aucun accès général implicite au système de fichiers, au réseau ou à la session de l'hôte ;
-- volumes, dossiers, ports et périphériques explicitement autorisés ;
-- séparation des secrets et transmission contrôlée aux composants qui en ont besoin ;
-- authentification de l'API locale et protection contre les requêtes provenant de sites non autorisés ;
-- validation des paramètres avant exécution et limites de ressources ;
-- journalisation des actions et possibilité d'interrompre une tâche ;
-- images et extensions identifiées par version, avec provenance vérifiable lorsque possible.
+- least privilege for every component;
+- no implicit unrestricted access to the host filesystem, network or user session;
+- explicitly authorized volumes, directories, ports and devices;
+- separated secrets, passed only to components that need them;
+- local API authentication and protection against requests from unauthorized websites before exposing state-changing operations;
+- validated execution parameters and resource limits;
+- action logging and the ability to interrupt a task;
+- versioned images and extensions, with verifiable provenance where possible.
 
-Un conteneur améliore l'isolation mais ne constitue pas à lui seul une frontière de sécurité absolue. Les processus natifs présentent une surface d'accès plus importante ; ils doivent donc être désactivés par défaut ou accompagnés d'autorisations explicites et d'un périmètre d'exécution restreint. Les secrets ne doivent pas être inscrits en clair dans les manifestes ou les journaux.
+A container improves isolation but is not, by itself, an absolute security boundary. Native processes have a broader host-access surface and should therefore be disabled by default or run only with explicit permissions and a restricted execution scope. Secrets must never be stored in plain text in manifests or logs.
 
-## Gestion des ressources
+## Resource management
 
-Le gestionnaire doit pouvoir prendre en compte :
+The resource manager should account for:
 
-- RAM et mémoire vidéo disponibles ;
-- charge CPU et nombre de threads ;
-- accélérateurs compatibles ;
-- espace disque et stockage des modèles ;
-- nombre de composants actifs et priorités d'exécution.
+- available RAM and video memory;
+- CPU load and thread count;
+- compatible accelerators;
+- disk space and model storage;
+- the number and priority of active components.
 
-L'utilisateur doit pouvoir fixer des limites et arrêter rapidement un modèle ou un outil. Le déchargement d'un modèle doit libérer les ressources qu'il utilise autant que le permet son moteur d'inférence.
+Users should be able to set limits and quickly stop a model or tool. Unloading a model should release its resources to the extent supported by its inference engine.
 
-## État du projet
+## Project status
 
-Le dépôt contient désormais un premier socle technique. Les technologies et intégrations non marquées comme implémentées restent des pistes d'architecture, pas des fonctionnalités disponibles.
+The repository contains an initial technical foundation. Technologies and integrations not explicitly marked as implemented are architectural plans, not available features.
 
-| Élément | État |
+| Area | Status |
 |---|---|
-| Vision et architecture générale | En conception |
-| Core Rust et API locale | API loopback et registre en lecture seule |
-| Politique de permissions | Grants explicites séparés des permissions demandées par les manifestes |
-| Adaptateur Docker | Détection, liste des conteneurs et start/stop protégés par permission (non exposés par HTTP) |
-| Interface utilisateur | À développer |
-| Registre et manifeste de plugins | Schéma `sic/v1`, découverte locale et dépendances déclarées |
-| Gestionnaire de composants | Installation locale contrôlée, liste, ordre des dépendances et désinstallation protégée |
-| Abstraction des runtimes | Contrat initial défini |
-| Orchestration Docker | Adaptateur CLI initial ; durcissement et tests d'intégration à venir |
-| Adaptateurs Podman / natif / VM | À étudier et développer progressivement |
-| Adaptateurs de modèles | À définir |
-| Système de tools et skills | À spécifier |
-| Permissions et isolation | Premier mécanisme de grants explicites ; sandboxing et politique complète à développer |
-| Gestion des ressources | À développer |
-| Tests, documentation et exemples | Tests unitaires initiaux, CI, documentation et exemple de skill ajoutés |
+| Vision and overall architecture | Under design |
+| Rust core and local API | Loopback API and read-only registry |
+| Permission policy | Explicit grants are separate from manifest requests |
+| Docker adapter | Engine health check, container listing and permission-gated start/stop |
+| User interface | Not started |
+| Component registry and manifest | Initial `sic/v1` schema, local discovery and declared dependencies |
+| Component manager | Controlled local installation, listing, dependency ordering and protected uninstall |
+| Runtime abstraction | Initial contract defined |
+| Docker orchestration | Initial CLI adapter; hardening and integration tests remain |
+| Podman / native / VM adapters | To be evaluated and implemented incrementally |
+| Model adapters | To be designed |
+| Tool and skill execution | To be specified |
+| Permissions and isolation | Initial explicit-grant mechanism; sandboxing and full policy remain |
+| Resource management | Not started |
+| Tests, documentation and examples | Initial unit tests, CI, architecture documentation and a skill example |
 
-Le premier socle peut être compilé avec Rust stable : `cargo check --workspace` puis `cargo test --workspace`. Depuis la racine du dépôt, `cargo run -p sic-core` démarre l'API sur `http://127.0.0.1:4317`. Les manifestes sont découverts dans les sous-dossiers de `./components` (fichier `component.yaml`). Le dossier d'exemple `examples/hello-skill` illustre le format, mais n'est pas chargé automatiquement. Le `ComponentManager` peut installer un dossier de package local contenant `component.yaml` ; il vérifie ses dépendances et copie le package sans exécuter son code. Les packages sont limités à 2 048 fichiers et 256 MiB et les liens symboliques sont refusés. Des commandes CLI sont disponibles : `cargo run -p sic-core -- components list`, `cargo run -p sic-core -- components install <dossier-package>`, `cargo run -p sic-core -- components uninstall <id>` et `cargo run -p sic-core -- components order`.
+## Building and running
 
-Endpoints initiaux : `GET /health` et `GET /v1/components`. Le module Docker peut détecter le moteur, lister les conteneurs et démarrer/arrêter un conteneur par identifiant. Ces opérations ne sont pas exposées par l'API HTTP à ce stade. Les méthodes de cycle de vie exigent un `PermissionSet` explicitement accordé ; les permissions déclarées dans un manifeste ne sont jamais accordées automatiquement.
+Install a stable Rust toolchain, then run these commands from the repository root:
 
-## Feuille de route envisagée
+```bash
+cargo fmt --all -- --check
+cargo check --workspace
+cargo test --workspace
+```
 
-1. Stabiliser les interfaces internes et les modèles de données.
-2. Étendre le gestionnaire de composants à des sources de paquets vérifiées.
-3. Définir la configuration d'exécution et les valeurs sûres par défaut des conteneurs.
-4. Exposer les opérations de gestion via une API protégée.
-5. Ajouter un premier adaptateur de modèle et une interface de conversation.
-6. Développer l'exécution contrôlée des tools et la résolution des skills.
-7. Ajouter la gestion des ressources, les journaux et les confirmations.
-8. Étendre progressivement aux autres runtimes et intégrations.
-9. Publier des exemples, tests et documentation pour les contributeurs.
+Start the local API:
 
-## Contribution
+```bash
+cargo run -p sic-core
+```
 
-Les retours sur l'architecture, les propositions de plugins et les contributions seront les bienvenus. Les conventions de développement et les modalités de contribution seront précisées avec la première base fonctionnelle.
+The API binds to `http://127.0.0.1:4317`. Components are discovered from immediate subdirectories of `./components`, each containing a `component.yaml` or `component.yml` file.
 
-## Licence
+The `examples/hello-skill` directory demonstrates the manifest format but is not installed or loaded automatically.
 
-La licence sera définie avant la publication de la première version du code.
+### Component CLI
+
+The component manager installs a local package directory containing `component.yaml`. It validates the manifest and declared dependencies, copies the package to a staging directory and renames it into place. It does not execute package code, download packages, pull container images or grant permissions.
+
+Initial package limits are 2,048 files, 8,192 directory entries, 256 MiB total size, a 1 MiB manifest and 32 directory levels. Symbolic links and unsupported filesystem entries are rejected.
+
+```bash
+# List installed components
+cargo run -p sic-core -- components list
+
+# Install a local component package
+cargo run -p sic-core -- components install ./path/to/package
+
+# Show dependencies before dependents
+cargo run -p sic-core -- components order
+
+# Uninstall a component (blocked if another component depends on it)
+cargo run -p sic-core -- components uninstall component-id
+
+# Show CLI help and version
+cargo run -p sic-core -- --help
+cargo run -p sic-core -- --version
+```
+
+### Initial API endpoints
+
+- `GET /health`: service health.
+- `GET /v1/components`: discovered and validated component manifests.
+
+Docker lifecycle methods are not exposed through the HTTP API. The initial adapter can check Docker Engine availability, list containers and start or stop a container by ID. Start and stop require an explicitly granted `container_management` permission. A manifest request never grants a permission automatically.
+
+## Roadmap
+
+1. Stabilize internal interfaces and data models.
+2. Extend the component manager to verified package sources.
+3. Define runtime configuration and safe container defaults.
+4. Expose management operations through a protected API.
+5. Add an initial model adapter and conversation interface.
+6. Implement controlled tool execution and skill resolution.
+7. Add resource management, logs and confirmation flows.
+8. Extend runtime and integration support incrementally.
+9. Publish contributor examples, tests and documentation.
+
+## Contributing
+
+Feedback on the architecture, plugin proposals and contributions are welcome. Development conventions and contribution guidelines will be documented alongside the first functional release.
+
+## License
+
+The repository metadata currently declares the MIT license. A license file and final licensing review should be included before distributing a release.
