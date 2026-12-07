@@ -283,7 +283,7 @@ impl DockerRuntime {
                     tokio::time::sleep(Duration::from_millis(250)).await;
                     let query = tokio::time::timeout(
                         Duration::from_millis(250),
-                        self.run(&["ps".into(), "-aq".into(), "--filter".into(), format!("label=sic.approval={approval_id}")]),
+                        self.run(&["ps".into(), "-aq".into(), "--no-trunc".into(), "--filter".into(), format!("label=sic.approval={approval_id}")]),
                     ).await;
                     if let Ok(Ok(output)) = query {
                         let candidate = output.trim();
