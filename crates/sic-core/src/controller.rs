@@ -853,7 +853,7 @@ mod tests {
                 return Err(RuntimeError::PermissionDenied("missing grant".into()));
             }
             self.calls.lock().unwrap().push("start".into());
-            Ok(None)
+            Ok(Some("http://127.0.0.1:49152".into()))
         }
 
         async fn stop_container(
@@ -1183,6 +1183,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(*runtime.calls.lock().unwrap(), vec!["start"]);
+        assert_eq!(
+            controller
+                .inference_endpoint("0000000000000000000000000000000000000000000000000000000000000000")
+                .unwrap()
+                .as_deref(),
+            Some("http://127.0.0.1:49152")
+        );
         assert!(matches!(
             controller
                 .execute_start(
