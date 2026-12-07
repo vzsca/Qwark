@@ -61,6 +61,7 @@ pub(crate) struct ApprovalQueue {
     audit: AuditLog,
 }
 
+#[allow(dead_code)]
 impl ApprovalQueue {
     pub(crate) fn new(audit: AuditLog) -> Self {
         Self {
