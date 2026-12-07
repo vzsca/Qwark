@@ -24,7 +24,7 @@ The intended transport is:
 - An internal bridge network prevents ordinary external network connectivity.
 - IPv4 gateway mode `isolated` removes the host-side bridge address from that internal network, preventing the workload from reaching host services through the bridge gateway.
 - The Core still reaches the inference service through the explicitly published host-loopback port.
-- The model directory remains a read-only bind mount.
+- Only the selected catalogue GGUF file is mounted read-only at `/model.gguf`; the image receives `SIC_MODEL_PATH=/model.gguf` and does not receive the full model directory.
 - The Core does not infer a port from image metadata, logs or an unverified API response.
 
 Docker documents that loopback-bound published ports are host-only, and that internal networks block traffic to and from other networks while still allowing host-to-container communication. Docker also documents a localhost-published-port exposure issue on Engine versions older than 28.0.0 for peers on the same layer-2 segment. The lifecycle implementation must therefore enforce Docker Engine 28.3.3 or newer before enabling this transport, rather than assuming loopback publication is equally safe on older daemons.
@@ -33,6 +33,6 @@ Docker documents that loopback-bound published ports are host-only, and that int
 
 The Docker adapter now creates a per-approval internal bridge network, verifies its effective configuration and ownership labels, attaches the stopped inference container, and reserves only `127.0.0.1::8080/tcp`. On approved start it requires Docker Engine 28.3.3 or newer, revalidates the network, starts the container, then derives the endpoint only after verifying the effective port mapping and exclusive network attachment. On approved removal it removes the container and then attempts to remove the now-unattached owned network.
 
-`inference_transport::endpoint_from_inspect_json_for_network` is the fail-closed post-start validation path. The endpoint is not yet persisted or wired to chat dispatch. The selected image must listen on `0.0.0.0:8080`; image health/readiness and HTTP probing still need to be added.
+`inference_transport::endpoint_from_inspect_json_for_network` is the fail-closed post-start validation path. The endpoint is not yet persisted or wired to chat dispatch. The selected image must honor `SIC_MODEL_PATH` (currently `/model.gguf`), load that single read-only GGUF file, listen on `0.0.0.0:8080`, and expose the expected OpenAI-compatible API. This image contract is not yet verified by a maintained reference image or an end-to-end Docker test; image health/readiness and HTTP probing still need to be added.
 
 A live Docker integration test is still required, especially to validate that the isolated internal bridge and loopback port publication behave consistently on Linux, Docker Desktop for Windows, and Docker Desktop for macOS. Cleanup after daemon crashes can still leave orphaned resources; startup reconciliation is not implemented.
