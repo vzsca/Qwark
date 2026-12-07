@@ -966,12 +966,7 @@ mod tests {
         let model_directory = path("managed-models");
         fs::create_dir_all(&model_directory).unwrap();
         let container_id = controller
-            .execute_inference_create(
-                &request.id,
-                "controller-test",
-                &profile,
-                &model_directory,
-            )
+            .execute_inference_create(&request.id, "controller-test", &profile, &model_directory)
             .await
             .unwrap()
             .value;
