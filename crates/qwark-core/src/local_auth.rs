@@ -7,7 +7,7 @@ use std::{
 };
 
 use ring::{
-    pbkdf2,
+    aead, pbkdf2,
     rand::{SecureRandom, SystemRandom},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -29,6 +29,8 @@ pub enum AuthError {
     Database(#[from] rusqlite::Error),
     #[error("secure random generator unavailable")]
     Random,
+    #[error("two-factor secret encryption or decryption failed")]
+    Crypto,
     #[error("local account has already been created")]
     AlreadyConfigured,
     #[error("local account is not configured")]
@@ -97,6 +99,7 @@ impl LocalAuth {
              CREATE TABLE IF NOT EXISTS local_totp (
                 singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
                 secret BLOB NOT NULL,
+                salt BLOB NOT NULL,
                 enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
                 created_at INTEGER NOT NULL
              );
@@ -220,17 +223,18 @@ impl LocalAuth {
         }
 
         let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
-        let secret = connection
+        let encrypted_secret = connection
             .query_row(
-                "SELECT secret FROM local_totp WHERE singleton=1 AND enabled=1",
+                "SELECT secret,salt FROM local_totp WHERE singleton=1 AND enabled=1",
                 [],
-                |row| row.get::<_, Vec<u8>>(0),
+                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
             )
             .optional()?;
-        if let Some(secret) = secret {
+        if let Some((encrypted_secret, totp_salt)) = encrypted_secret {
             let Some(code) = two_factor_code else {
                 return Err(AuthError::TwoFactorRequired);
             };
+            let secret = decrypt_totp_secret(&encrypted_secret, password, &totp_salt)?;
             if !verify_two_factor_code(&connection, &secret, code)? {
                 failures.push_back(Instant::now());
                 return Err(AuthError::InvalidTwoFactor);
@@ -282,11 +286,16 @@ impl LocalAuth {
         {
             return Err(AuthError::InvalidCredentials);
         }
+        let mut totp_salt = [0_u8; PASSWORD_SALT_BYTES];
+        SystemRandom::new()
+            .fill(&mut totp_salt)
+            .map_err(|_| AuthError::Random)?;
+        let encrypted_secret = encrypt_totp_secret(&secret, password, &totp_salt)?;
         transaction.execute(
-            "INSERT INTO local_totp(singleton,secret,enabled,created_at)
-             VALUES(1,?1,0,?2)
-             ON CONFLICT(singleton) DO UPDATE SET secret=excluded.secret,enabled=0,created_at=excluded.created_at",
-            params![secret.as_slice(), now_unix()],
+            "INSERT INTO local_totp(singleton,secret,salt,enabled,created_at)
+             VALUES(1,?1,?2,0,?3)
+             ON CONFLICT(singleton) DO UPDATE SET secret=excluded.secret,salt=excluded.salt,enabled=0,created_at=excluded.created_at",
+            params![encrypted_secret.as_slice(), totp_salt.as_slice(), now_unix()],
         )?;
         transaction.execute("DELETE FROM local_recovery_codes", [])?;
         transaction.commit()?;
@@ -296,17 +305,33 @@ impl LocalAuth {
         ))
     }
 
-    pub fn confirm_two_factor_setup(&self, code: &str) -> Result<Vec<String>, AuthError> {
+    pub fn confirm_two_factor_setup(
+        &self,
+        password: &str,
+        code: &str,
+    ) -> Result<Vec<String>, AuthError> {
         let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (secret, enabled): (Vec<u8>, bool) = transaction.query_row(
-            "SELECT secret,enabled FROM local_totp WHERE singleton=1",
+        let (encrypted_secret, totp_salt, enabled): (Vec<u8>, Vec<u8>, bool) = transaction.query_row(
+            "SELECT secret,salt,enabled FROM local_totp WHERE singleton=1",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).optional()?.ok_or(AuthError::InvalidTwoFactor)?;
         if enabled {
             return Err(AuthError::TwoFactorAlreadyEnabled);
         }
+        let (account_salt, expected): (Vec<u8>, Vec<u8>) = transaction.query_row(
+            "SELECT salt,password_hash FROM local_account WHERE singleton=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?.ok_or(AuthError::NotConfigured)?;
+        if password.is_empty()
+            || password.len() > 1024
+            || !constant_time_eq(&hash_password(password, &account_salt), &expected)
+        {
+            return Err(AuthError::InvalidCredentials);
+        }
+        let secret = decrypt_totp_secret(&encrypted_secret, password, &totp_salt)?;
         if !totp::verify(&secret, code, now_unix() as u64) {
             return Err(AuthError::InvalidTwoFactor);
         }
@@ -347,11 +372,12 @@ impl LocalAuth {
         {
             return Err(AuthError::InvalidCredentials);
         }
-        let secret: Vec<u8> = transaction.query_row(
-            "SELECT secret FROM local_totp WHERE singleton=1 AND enabled=1",
+        let (encrypted_secret, totp_salt): (Vec<u8>, Vec<u8>) = transaction.query_row(
+            "SELECT secret,salt FROM local_totp WHERE singleton=1 AND enabled=1",
             [],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional()?.ok_or(AuthError::InvalidTwoFactor)?;
+        let secret = decrypt_totp_secret(&encrypted_secret, password, &totp_salt)?;
         if !verify_two_factor_code(&transaction, &secret, code)? {
             return Err(AuthError::InvalidTwoFactor);
         }
@@ -463,6 +489,49 @@ impl LocalAuth {
             })
             .is_some_and(|changed| changed > 0)
     }
+}
+
+fn encrypt_totp_secret(
+    secret: &[u8],
+    password: &str,
+    salt: &[u8],
+) -> Result<Vec<u8>, AuthError> {
+    let key_material = hash_password(password, salt);
+    let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, &key_material)
+        .map_err(|_| AuthError::Crypto)?;
+    let key = aead::LessSafeKey::new(unbound);
+    let mut nonce_bytes = [0_u8; 12];
+    SystemRandom::new()
+        .fill(&mut nonce_bytes)
+        .map_err(|_| AuthError::Random)?;
+    let nonce = aead::Nonce::assume_unique_for_key(nonce_bytes);
+    let mut ciphertext = secret.to_vec();
+    key.seal_in_place_append_tag(nonce, aead::Aad::empty(), &mut ciphertext)
+        .map_err(|_| AuthError::Crypto)?;
+    let mut output = nonce_bytes.to_vec();
+    output.extend_from_slice(&ciphertext);
+    Ok(output)
+}
+
+fn decrypt_totp_secret(
+    ciphertext: &[u8],
+    password: &str,
+    salt: &[u8],
+) -> Result<Vec<u8>, AuthError> {
+    if ciphertext.len() < 12 + aead::AES_256_GCM.tag_len() {
+        return Err(AuthError::Crypto);
+    }
+    let nonce_bytes: [u8; 12] = ciphertext[..12].try_into().map_err(|_| AuthError::Crypto)?;
+    let nonce = aead::Nonce::assume_unique_for_key(nonce_bytes);
+    let key_material = hash_password(password, salt);
+    let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, &key_material)
+        .map_err(|_| AuthError::Crypto)?;
+    let key = aead::LessSafeKey::new(unbound);
+    let mut plaintext = ciphertext[12..].to_vec();
+    let opened = key
+        .open_in_place(nonce, aead::Aad::empty(), &mut plaintext)
+        .map_err(|_| AuthError::Crypto)?;
+    Ok(opened.to_vec())
 }
 
 fn verify_two_factor_code(
@@ -645,7 +714,9 @@ mod tests {
         assert!(uri.starts_with("otpauth://totp/Qwark:owner?"));
         let secret_bytes = decode_base32_for_test(&secret);
         let code = totp::code_at(&secret_bytes, now_unix() as u64 / 30);
-        let recovery_codes = auth.confirm_two_factor_setup(&code).unwrap();
+        let recovery_codes = auth
+            .confirm_two_factor_setup("correct-horse-battery-staple", &code)
+            .unwrap();
         assert_eq!(recovery_codes.len(), 10);
         assert!(auth.two_factor_enabled().unwrap());
 
