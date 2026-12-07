@@ -72,6 +72,10 @@ impl ComponentManager {
         }
 
         let manifest_path = source.join("component.yaml");
+        let manifest_type = fs::symlink_metadata(&manifest_path)?.file_type();
+        if !manifest_type.is_file() || manifest_type.is_symlink() {
+            return Err(ComponentManagerError::UnsupportedEntry(manifest_path));
+        }
         let manifest_text = fs::read_to_string(&manifest_path)?;
         let manifest: ComponentManifest = serde_yaml::from_str(&manifest_text)
             .map_err(|error| ComponentManagerError::InvalidManifest(error.to_string()))?;
