@@ -69,6 +69,7 @@ impl LocalAuth {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.execute_batch(
             "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=FULL;
              PRAGMA foreign_keys=ON;
              CREATE TABLE IF NOT EXISTS local_account (
                 singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
@@ -161,7 +162,20 @@ impl LocalAuth {
 
     pub fn login(&self, username: &str, password: &str) -> Result<AuthCredentials, AuthError> {
         let username = username.trim().to_ascii_lowercase();
-        self.check_rate_limit(&username)?;
+
+        // Keep the rate-limit lock through verification so parallel requests
+        // cannot all pass the threshold check before recording their failures.
+        let mut failures = self.failures.lock().map_err(|_| AuthError::Unavailable)?;
+        while failures
+            .front()
+            .is_some_and(|time| time.elapsed() >= LOGIN_WINDOW)
+        {
+            failures.pop_front();
+        }
+        if failures.len() >= MAX_LOGIN_FAILURES {
+            return Err(AuthError::RateLimited);
+        }
+
         let account = {
             let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
             connection.query_row(
@@ -170,37 +184,21 @@ impl LocalAuth {
                 |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,Vec<u8>>(2)?,row.get::<_,Vec<u8>>(3)?)),
             ).optional()?
         }.ok_or(AuthError::NotConfigured)?;
-        let candidate = hash_password(password, &account.2);
-        if account.0 != username || !constant_time_eq(&candidate, &account.3) {
-            self.record_failure(&username)?;
+
+        if password.is_empty() || password.len() > 1024 {
+            failures.push_back(Instant::now());
             return Err(AuthError::InvalidCredentials);
         }
-        if let Ok(mut failures) = self.failures.lock() {
-            failures.clear();
+
+        let candidate = hash_password(password, &account.2);
+        if account.0 != username || !constant_time_eq(&candidate, &account.3) {
+            failures.push_back(Instant::now());
+            return Err(AuthError::InvalidCredentials);
         }
+
+        failures.clear();
+        drop(failures);
         self.create_session(account.0, account.1)
-    }
-
-    fn check_rate_limit(&self, _username: &str) -> Result<(), AuthError> {
-        let mut attempts = self.failures.lock().map_err(|_| AuthError::Unavailable)?;
-        while attempts
-            .front()
-            .is_some_and(|time| time.elapsed() >= LOGIN_WINDOW)
-        {
-            attempts.pop_front();
-        }
-        if attempts.len() >= MAX_LOGIN_FAILURES {
-            return Err(AuthError::RateLimited);
-        }
-        Ok(())
-    }
-
-    fn record_failure(&self, _username: &str) -> Result<(), AuthError> {
-        self.failures
-            .lock()
-            .map_err(|_| AuthError::Unavailable)?
-            .push_back(Instant::now());
-        Ok(())
     }
 
     fn create_session(
