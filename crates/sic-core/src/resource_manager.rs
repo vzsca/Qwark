@@ -205,11 +205,14 @@ impl ResourceManager {
     }
 
     fn reserved_resources(state: &ResourceState) -> Result<ResourceVector, ResourceError> {
-        state.leases.values().try_fold(ResourceVector::default(), |total, lease| {
-            total
-                .checked_add(lease.resources)
-                .ok_or(ResourceError::AccountingOverflow)
-        })
+        state
+            .leases
+            .values()
+            .try_fold(ResourceVector::default(), |total, lease| {
+                total
+                    .checked_add(lease.resources)
+                    .ok_or(ResourceError::AccountingOverflow)
+            })
     }
 }
 
@@ -297,7 +300,11 @@ mod tests {
         let handles: Vec<_> = (0..8)
             .map(|index| {
                 let manager = manager.clone();
-                thread::spawn(move || manager.reserve(request(&format!("worker-{index}"), 1_000, 1_024)).is_ok())
+                thread::spawn(move || {
+                    manager
+                        .reserve(request(&format!("worker-{index}"), 1_000, 1_024))
+                        .is_ok()
+                })
             })
             .collect();
         let successes = handles
