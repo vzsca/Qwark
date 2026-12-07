@@ -230,7 +230,6 @@ mod tests {
         values.iter().map(|value| (*value).to_owned()).collect()
     }
 
-
     #[test]
     fn component_root_uses_working_directory_and_requires_absolute_override() {
         let cwd = Path::new("/tmp/sic-cli-test");
