@@ -60,39 +60,39 @@ jobs:
       - name: Smoke-test CLI
         if: runner.os == 'Linux'
         run: |
-          cargo run --locked -p sic-core -- --help
-          cargo run --locked -p sic-core -- --version
-          SIC_COMPONENTS_DIR=relative-path cargo run --locked -p sic-core -- components --help
-          SIC_COMPONENTS_DIR=relative-path cargo run --locked -p sic-core -- components install --help
-          SIC_COMPONENTS_DIR=relative-path cargo run --locked -p sic-core -- components list --help
-          SIC_COMPONENTS_DIR=relative-path cargo run --locked -p sic-core -- components order --help
+          cargo run --locked -p qwark-core -- --help
+          cargo run --locked -p qwark-core -- --version
+          QWARK_COMPONENTS_DIR=relative-path cargo run --locked -p qwark-core -- components --help
+          QWARK_COMPONENTS_DIR=relative-path cargo run --locked -p qwark-core -- components install --help
+          QWARK_COMPONENTS_DIR=relative-path cargo run --locked -p qwark-core -- components list --help
+          QWARK_COMPONENTS_DIR=relative-path cargo run --locked -p qwark-core -- components order --help
           help_data_dir="$(mktemp -d)"
-          XDG_DATA_HOME="$help_data_dir" cargo run --locked -p sic-core -- models --help
-          XDG_DATA_HOME="$help_data_dir" cargo run --locked -p sic-core -- models list --help
-          XDG_DATA_HOME="$help_data_dir" cargo run --locked -p sic-core -- models import --help
-          XDG_DATA_HOME="$help_data_dir" cargo run --locked -p sic-core -- models remove --help
+          XDG_DATA_HOME="$help_data_dir" cargo run --locked -p qwark-core -- models --help
+          XDG_DATA_HOME="$help_data_dir" cargo run --locked -p qwark-core -- models list --help
+          XDG_DATA_HOME="$help_data_dir" cargo run --locked -p qwark-core -- models import --help
+          XDG_DATA_HOME="$help_data_dir" cargo run --locked -p qwark-core -- models remove --help
           if [ -e "$help_data_dir/local-ai-platform" ]; then
             echo "Model help unexpectedly initialized application storage"
             exit 1
           fi
           rm -rf "$help_data_dir"
-          if SIC_COMPONENTS_DIR=relative-path cargo run --locked -p sic-core -- components list; then
-            echo "CLI unexpectedly accepted a relative SIC_COMPONENTS_DIR"
+          if QWARK_COMPONENTS_DIR=relative-path cargo run --locked -p qwark-core -- components list; then
+            echo "CLI unexpectedly accepted a relative QWARK_COMPONENTS_DIR"
             exit 1
           fi
-          if cargo run --locked -p sic-core -- unknown-command; then
+          if cargo run --locked -p qwark-core -- unknown-command; then
             echo "CLI unexpectedly accepted an unknown command"
             exit 1
           fi
-          if cargo run --locked -p sic-core -- models list unexpected; then
+          if cargo run --locked -p qwark-core -- models list unexpected; then
             echo "CLI unexpectedly accepted extra model arguments"
             exit 1
           fi
-          if cargo run --locked -p sic-core -- components order unexpected; then
+          if cargo run --locked -p qwark-core -- components order unexpected; then
             echo "CLI unexpectedly accepted extra component arguments"
             exit 1
           fi
-          cargo run --locked -p sic-core -- components list
-          cargo run --locked -p sic-core -- components install ./examples/hello-skill
-          cargo run --locked -p sic-core -- components order
-          cargo run --locked -p sic-core -- components uninstall hello-skill
+          cargo run --locked -p qwark-core -- components list
+          cargo run --locked -p qwark-core -- components install ./examples/hello-skill
+          cargo run --locked -p qwark-core -- components order
+          cargo run --locked -p qwark-core -- components uninstall hello-skill
