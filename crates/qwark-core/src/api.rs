@@ -1463,6 +1463,127 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_auth_routes_bootstrap_cookie_sessions_and_enforce_csrf() {
+        let root = std::env::temp_dir().join(format!(
+            "qwark-auth-api-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let database = root.join("auth.sqlite3");
+        let auth = Arc::new(LocalAuth::open(&database).unwrap());
+        let app = router_with_state(ApiState::new(Registry::default()).with_local_auth(auth.clone()));
+
+        let status = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/auth/status")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status.status(), StatusCode::OK);
+        let status_body = axum::body::to_bytes(status.into_body(), 4096).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&status_body).unwrap()["setup_required"],
+            true
+        );
+
+        let registration = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/register")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "username": "test-owner",
+                            "display_name": "Test Owner",
+                            "password": "correct-horse-battery-staple"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(registration.status(), StatusCode::CREATED);
+        let cookie = registration
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let registration_body =
+            axum::body::to_bytes(registration.into_body(), 4096).await.unwrap();
+        let registration_json: serde_json::Value =
+            serde_json::from_slice(&registration_body).unwrap();
+        let initial_csrf = registration_json["csrf_token"].as_str().unwrap().to_owned();
+
+        let me = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/auth/me")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(me.status(), StatusCode::OK);
+        let me_body = axum::body::to_bytes(me.into_body(), 4096).await.unwrap();
+        let me_json: serde_json::Value = serde_json::from_slice(&me_body).unwrap();
+        assert_eq!(me_json["username"], "test-owner");
+        let rotated_csrf = me_json["csrf_token"].as_str().unwrap();
+
+        let stale_csrf_logout = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/logout")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-qwark-csrf", initial_csrf)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stale_csrf_logout.status(), StatusCode::UNAUTHORIZED);
+
+        let logout = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/logout")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-qwark-csrf", rotated_csrf)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(logout.status(), StatusCode::NO_CONTENT);
+        drop(app);
+        drop(auth);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
     async fn router_enforces_local_account_cookie_auth_and_csrf_for_chat_routes() {
         use std::fs;
         use tower::ServiceExt;
