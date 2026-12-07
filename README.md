@@ -195,7 +195,7 @@ The repository contains an initial technical foundation. Technologies and integr
 | Vision and overall architecture | Under design |
 | Rust core and local API | Loopback API with read-only registry, host telemetry, cached Docker/Podman health snapshots and background monitoring |
 | Permission policy | Explicit grants are separate from manifest requests |
-| Docker adapter | Absolute executable path, clean environment, forced local default context, restrictive creation, owner labels and ownership checks on every lifecycle mutation |
+| Docker adapter | Absolute executable path, clean environment, explicit `default` Docker context (the context endpoint remains operator-configured), restrictive creation, owner labels and ownership checks on every lifecycle mutation |
 | User interface | Not started |
 | Component registry and manifest | Initial `sic/v1` schema, local discovery and declared dependencies |
 | Component manager | Controlled local installation, listing, dependency ordering and protected uninstall |
