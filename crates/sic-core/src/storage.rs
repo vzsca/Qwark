@@ -17,7 +17,9 @@ pub enum StorageError {
     Io(#[from] std::io::Error),
     #[error("SQLite operation failed: {0}")]
     Database(#[from] rusqlite::Error),
-    #[error("unsupported database schema version {found}; maximum supported version is {supported}")]
+    #[error(
+        "unsupported database schema version {found}; maximum supported version is {supported}"
+    )]
     UnsupportedSchema { found: i64, supported: i64 },
     #[error("storage connection lock is poisoned")]
     LockPoisoned,
@@ -49,12 +51,9 @@ impl AppPaths {
                     .join("Application Support")
             })
         } else {
-            env::var_os("XDG_DATA_HOME")
-                .map(PathBuf::from)
-                .or_else(|| {
-                    env::var_os("HOME")
-                        .map(|home| PathBuf::from(home).join(".local").join("share"))
-                })
+            env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| {
+                env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share"))
+            })
         }
         .ok_or(StorageError::DataDirectoryUnavailable)?;
         if !base.is_absolute() {
@@ -69,11 +68,15 @@ impl AppPaths {
     pub fn under(root: impl Into<PathBuf>) -> Result<Self, StorageError> {
         let root = root.into();
         if !root.is_absolute() {
-            return Err(StorageError::InvalidInput("application data root must be an absolute path"));
+            return Err(StorageError::InvalidInput(
+                "application data root must be an absolute path",
+            ));
         }
         fs::create_dir_all(&root)?;
         if fs::symlink_metadata(&root)?.file_type().is_symlink() {
-            return Err(StorageError::InvalidInput("application data root must not be a symlink"));
+            return Err(StorageError::InvalidInput(
+                "application data root must not be a symlink",
+            ));
         }
         let root = fs::canonicalize(root)?;
 
@@ -88,11 +91,15 @@ impl AppPaths {
             fs::create_dir_all(directory)?;
             let metadata = fs::symlink_metadata(directory)?;
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                return Err(StorageError::InvalidInput("application data subdirectories must be real directories"));
+                return Err(StorageError::InvalidInput(
+                    "application data subdirectories must be real directories",
+                ));
             }
             let canonical = fs::canonicalize(directory)?;
             if !canonical.starts_with(&paths.root) {
-                return Err(StorageError::InvalidInput("application data subdirectory escaped the data root"));
+                return Err(StorageError::InvalidInput(
+                    "application data subdirectory escaped the data root",
+                ));
             }
             restrict_directory_permissions(directory)?;
         }
@@ -343,22 +350,21 @@ impl AppStorage {
     pub fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>, StorageError> {
         let connection = self.lock()?;
         let value: Option<String> = connection
-            .query_row("SELECT value_json FROM settings WHERE key = ?1", [key], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT value_json FROM settings WHERE key = ?1",
+                [key],
+                |row| row.get(0),
+            )
             .optional()?;
         value
-            .map(|json| serde_json::from_str(&json).map_err(|_| {
-                StorageError::InvalidInput("stored setting contains invalid JSON")
-            }))
+            .map(|json| {
+                serde_json::from_str(&json)
+                    .map_err(|_| StorageError::InvalidInput("stored setting contains invalid JSON"))
+            })
             .transpose()
     }
 
-    pub fn set_setting(
-        &self,
-        key: &str,
-        value: &serde_json::Value,
-    ) -> Result<(), StorageError> {
+    pub fn set_setting(&self, key: &str, value: &serde_json::Value) -> Result<(), StorageError> {
         validate_text(key, 128, "setting key")?;
         let json = serde_json::to_string(value)
             .map_err(|_| StorageError::InvalidInput("setting value cannot be serialized"))?;
@@ -377,7 +383,9 @@ impl AppStorage {
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, StorageError> {
-        self.connection.lock().map_err(|_| StorageError::LockPoisoned)
+        self.connection
+            .lock()
+            .map_err(|_| StorageError::LockPoisoned)
     }
 }
 
@@ -459,9 +467,9 @@ fn validate_relative_model_path(path: &str) -> Result<(), StorageError> {
     let candidate = Path::new(path);
     if candidate.as_os_str().is_empty()
         || candidate.is_absolute()
-        || candidate.components().any(|component| {
-            !matches!(component, std::path::Component::Normal(_))
-        })
+        || candidate
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
         || path.contains('\\')
     {
         return Err(StorageError::InvalidInput(
@@ -576,7 +584,12 @@ mod tests {
             .append_message(&conversation.id, "user", "Remove me")
             .unwrap();
         assert!(storage.delete_conversation(&conversation.id).unwrap());
-        assert!(storage.get_conversation(&conversation.id).unwrap().is_none());
+        assert!(
+            storage
+                .get_conversation(&conversation.id)
+                .unwrap()
+                .is_none()
+        );
         fs::remove_dir_all(paths.root).unwrap();
     }
 
