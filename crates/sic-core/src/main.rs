@@ -66,8 +66,17 @@ The API listens on http://127.0.0.1:4317."
     );
 }
 
+fn component_root() -> Result<PathBuf, Box<dyn Error>> {
+    if let Some(path) = env::var_os("SIC_COMPONENTS_DIR") {
+        return Ok(PathBuf::from(path));
+    }
+    let executable = env::current_exe()?;
+    let directory = executable.parent().ok_or_else(|| io::Error::other("executable directory is unavailable"))?;
+    Ok(directory.join("components"))
+}
+
 fn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
-    let manager = ComponentManager::new("./components");
+    let manager = ComponentManager::new(component_root()?);
 
     match command {
         ComponentsCommand::Help => {
@@ -131,7 +140,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 .init();
 
             let mut registry = Registry::default();
-            let issues = registry.load_directory(Path::new("./components"))?;
+            let components_directory = component_root()?;
+            let issues = registry.load_directory(&components_directory)?;
             for issue in issues {
                 tracing::warn!(
                     path = %issue.path.display(),
@@ -139,7 +149,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     "Component manifest skipped"
                 );
             }
-            tracing::info!(count = registry.len(), "Component registry loaded");
+            tracing::info!(count = registry.len(), path = %components_directory.display(), "Component registry loaded");
 
             let address = SocketAddr::from(([127, 0, 0, 1], 4317));
             let listener = tokio::net::TcpListener::bind(address).await?;
