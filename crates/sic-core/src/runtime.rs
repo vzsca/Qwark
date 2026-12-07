@@ -675,7 +675,8 @@ impl DockerRuntime {
             .ok_or_else(|| {
                 RuntimeError::InvalidContainerSpec("model artifact mount is missing".into())
             })?;
-        if model_mount.access != crate::workload::MountAccess::ReadOnly
+        if model_mount.source_id != "managed-models"
+            || model_mount.access != crate::workload::MountAccess::ReadOnly
             || model_mount.container_target != "/models"
         {
             return Err(RuntimeError::InvalidContainerSpec(
