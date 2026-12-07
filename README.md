@@ -2,7 +2,7 @@
 
 > A local-first, modular platform for orchestrating AI models, tools, skills and execution environments.
 
-**Project status:** SIC is an early Rust-core foundation, not yet a finished end-user application. The authenticated loopback API now exposes conversation CRUD, token-streaming chat, and an approval-controlled Docker inference lifecycle (create, start, stop and remove). GGUF import, persistent storage, operator sessions, permission grants, audit logging and isolated inference networking are implemented. The desktop/web UI, RAG/Memory service, reference inference image, live Docker integration tests and measured performance benchmarks remain outstanding.
+**Project status:** SIC is an early Rust-core foundation, not yet a finished end-user application. The authenticated loopback API now exposes conversation CRUD, token-streaming chat with explicit cancellation, and an approval-controlled Docker inference lifecycle (create, start, stop and remove). GGUF import, persistent storage, operator sessions, permission grants, audit logging and isolated inference networking are implemented. The desktop/web UI, RAG/Memory service, reference inference image, live Docker integration tests and measured performance benchmarks remain outstanding.
 
 ## Vision
 
@@ -207,7 +207,7 @@ The repository contains an initial technical foundation. Technologies and integr
 | Tool and skill execution | To be specified |
 | Permissions and isolation | Transactional, cross-process-locked grants; built-in Core inference component has a scoped container-management grant; every inference lifecycle mutation still requires explicit operator approval; bounded approval queue, hash-chained audit records, loopback-only sessions and CSRF enforcement |
 | Resource management | Host CPU topology, memory and disk telemetry; internal controller reserves resources around Docker create/remove; Docker applies CPU, RAM and PID limits; no GPU telemetry, persistent leases, startup reconciliation or storage quota |
-| Inference performance | OpenAI-compatible SSE token streaming and reusable HTTP connection pools; bounded response size and request timeouts. No TTFT/tokens-per-second benchmarks, cancellation endpoint, GPU telemetry, VRAM-aware scheduler or dynamic batching yet |
+| Inference performance | OpenAI-compatible SSE token streaming, request cancellation on client disconnect or explicit API request, reusable HTTP connection pools, bounded response size and request timeouts. No TTFT/tokens-per-second benchmarks, GPU telemetry, VRAM-aware scheduler or dynamic batching yet |
 | Tests, documentation and examples | Initial unit tests, CI, architecture documentation and a skill example |
 
 ## Building and running
@@ -270,7 +270,8 @@ cargo run --locked -p sic-core -- --version
 - `POST /v1/inference/containers/{container_id}/stop/requests` and `/stop/execute`: request approval and stop an inference container.
 - `POST /v1/inference/containers/{container_id}/remove/requests` and `/remove/execute`: request approval and remove an inference container.
 - `GET /v1/conversations`, `POST /v1/conversations`, `GET /v1/conversations/{id}`, `PUT /v1/conversations/{id}` and `DELETE /v1/conversations/{id}`: persistent conversation management.
-- `POST /v1/conversations/{id}/messages`: send a message and receive Server-Sent Events (`token`, `done` or `error`).
+- `POST /v1/conversations/{id}/messages`: send a message and receive Server-Sent Events (`token`, `done`, `error` or `cancelled`); the response includes `X-SIC-Request-ID`.
+- `DELETE /v1/chat/requests/{request_id}`: cancel an active generation (requires the operator bearer token and CSRF header).
 
 The API rejects non-loopback Host and Origin values, caps request bodies at 16 KiB, limits concurrency and applies a 10-second timeout to ordinary handlers. Chat and inference start have a bounded 5-minute-30-second timeout; other Docker execution routes have a 75-second timeout. `GET /health` is unauthenticated for local supervision. `POST /v1/session` exchanges a one-time pairing code printed by the foreground Core for a 12-hour in-memory bearer session and CSRF token. All other routes require the bearer token; non-safe methods also require `X-SIC-CSRF`. `DELETE /v1/session` revokes the current session. Pairing is loopback-only and rate-limited. See [Local operator sessions](docs/architecture/operator-sessions.md). This is not remote authentication and does not make LAN, reverse-proxy or tunnel exposure safe.
 
@@ -296,7 +297,7 @@ A few low-risk measures are already in place:
 - Chat generation offloads synchronous SQLite operations from Tokio workers, uses a direct model lookup and loads only the latest bounded conversation context.
 - The managed inference adapter reuses its HTTP client and connection pool for each active loopback endpoint.
 
-These are responsiveness safeguards, not performance benchmarks. Chat now streams OpenAI-compatible SSE tokens through the Core to the API client. No measured TTFT, tokens/second, GPU utilization or VRAM-aware scheduling is available yet. The API does not expose a generation-cancellation route; disconnecting an SSE client closes the bounded event channel and causes the backend to stop consuming the upstream response. Prompt/RAG compression must be tokenizer-aware and evaluated for answer quality; naive text deduplication can remove meaningful context. GPU concurrency and dynamic batching should be introduced only with per-model VRAM budgets, bounded queues, cancellation and backpressure.
+These are responsiveness safeguards, not performance benchmarks. Chat streams OpenAI-compatible SSE tokens through the Core to the API client. The API returns an `X-SIC-Request-ID` and supports explicit cancellation through `DELETE /v1/chat/requests/{request_id}`; disconnecting an SSE client also cancels the upstream generation. No measured TTFT, tokens/second, GPU utilization or VRAM-aware scheduling is available yet. Prompt/RAG compression must be tokenizer-aware and evaluated for answer quality; naive text deduplication can remove meaningful context. GPU concurrency and dynamic batching should be introduced only with per-model VRAM budgets, bounded queues, cancellation and backpressure.
 
 ## Runtime monitoring
 
@@ -324,7 +325,7 @@ The first product milestone is a usable local AI application built around separa
 1. Establish persistent application state and a versioned SQLite schema.
 2. Add a managed local model catalogue and safe model import/download.
 3. Add a provider-neutral inference contract and the first llama.cpp/GGUF engine adapter.
-4. Add persistent conversations and streaming chat (API and Core path implemented); add explicit generation cancellation and integration tests.
+4. Persistent conversations, streaming chat and generation cancellation are implemented in the API/Core path; continue adding integration tests and UI support.
 5. Build the local web interface for model management and chat.
 6. Integrate the implemented local operator-session protocol with the UI, including secure credential handoff, logout and expiry handling.
 7. Add document workspaces and RAG after the core chat workflow is reliable.
