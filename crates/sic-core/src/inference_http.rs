@@ -2,7 +2,7 @@ use std::{net::IpAddr, time::Duration};
 
 use async_trait::async_trait;
 use reqwest::{Client, Url};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::{
     chat::InferenceBackend,
@@ -163,10 +163,6 @@ mod tests {
 
     #[test]
     fn rejects_zero_timeout() {
-        assert!(LocalOpenAiBackend::with_timeout(
-            "http://127.0.0.1:8080",
-            Duration::ZERO
-        )
-        .is_err());
+        assert!(LocalOpenAiBackend::with_timeout("http://127.0.0.1:8080", Duration::ZERO).is_err());
     }
 }
