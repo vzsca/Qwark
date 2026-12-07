@@ -25,15 +25,15 @@ Login failures are rate-limited to five attempts per five-minute window. The lim
 - `GET /v1/auth/status`: public; reports whether first-run setup is required.
 - `POST /v1/auth/register`: public only while no account exists; accepts `username`, `display_name` and `password`.
 - `POST /v1/auth/login`: public; accepts `username` and `password`.
-- `GET /v1/auth/me`: authenticated; validates the session, returns the account identity and rotates the CSRF token.
+- `GET /v1/auth/me`: authenticated; validates the session and returns the account identity with its stable CSRF token.
 - `POST /v1/auth/logout`: authenticated and CSRF-protected; revokes the current session and clears the cookie.
 - All other API routes require a valid session cookie.
 
 ## Session and CSRF design
 
-A successful registration or login creates a 256-bit random opaque session token and a separate 256-bit CSRF token. SQLite stores only SHA-256 digests of both values, along with creation and expiry timestamps. Sessions expire after 30 days and survive Core restarts. Expired sessions are rejected and deleted when encountered.
+A successful registration or login creates a 256-bit random opaque session token. The 256-bit CSRF token is derived from that token with a domain-separated SHA-256 input, so it remains stable across page reloads and multiple tabs without exposing the session cookie to JavaScript. SQLite stores only SHA-256 digests of the session token and CSRF token, along with creation and expiry timestamps. Sessions expire after 30 days and survive Core restarts. Expired sessions are rejected and deleted when encountered.
 
-The session token is returned only as an `HttpOnly; SameSite=Strict; Path=/` cookie with a 30-day Max-Age. It is not exposed to application JavaScript or stored in localStorage. The CSRF token is returned in the JSON response and refreshed by `GET /v1/auth/me`; every non-safe API method must include it in `X-QWARK-CSRF`.
+The session token is returned only as an `HttpOnly; SameSite=Strict; Path=/` cookie with a 30-day Max-Age. It is not exposed to application JavaScript or stored in localStorage. The CSRF token is returned in the JSON response and re-derived by `GET /v1/auth/me`; every non-safe API method must include it in `X-QWARK-CSRF`.
 
 The default Core listener uses HTTP on loopback, so the cookie does not currently set the `Secure` attribute. This design must not be interpreted as permission to expose Core through a LAN address, reverse proxy, public tunnel or port-forward. Loopback Host/Origin validation remains mandatory.
 
@@ -45,6 +45,7 @@ Logout revokes the current browser session. Other browser sessions remain valid 
 
 - Bind the API to loopback only.
 - Keep Host and Origin validation enabled; do not enable permissive CORS.
+- On Unix, keep the application data directory at mode `0700` and the SQLite database at mode `0600`.
 - Keep health checks minimal and unauthenticated only for local process supervision.
 - Never log passwords, session cookies or CSRF tokens.
 - Do not put session credentials in localStorage.
