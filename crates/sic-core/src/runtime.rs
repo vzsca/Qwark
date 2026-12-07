@@ -7,11 +7,21 @@ use crate::{manifest::Permission, permission::PermissionSet};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
-pub enum RuntimeKind { Docker, Podman, Native, VirtualMachine, Remote }
+pub enum RuntimeKind {
+    Docker,
+    Podman,
+    Native,
+    VirtualMachine,
+    Remote,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum RuntimeHealth { Available, Unavailable, Degraded }
+pub enum RuntimeHealth {
+    Available,
+    Unavailable,
+    Degraded,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RuntimeInfo {
@@ -54,12 +64,16 @@ pub struct DockerRuntime {
 }
 
 impl Default for DockerRuntime {
-    fn default() -> Self { Self::new("docker") }
+    fn default() -> Self {
+        Self::new("docker")
+    }
 }
 
 impl DockerRuntime {
     pub fn new(executable: impl Into<String>) -> Self {
-        Self { executable: executable.into() }
+        Self {
+            executable: executable.into(),
+        }
     }
 
     async fn run(&self, args: &[&str]) -> Result<String, RuntimeError> {
@@ -68,7 +82,9 @@ impl DockerRuntime {
             .kill_on_drop(true)
             .output()
             .await
-            .map_err(|error| RuntimeError::Operation(format!("unable to launch Docker CLI: {error}")))?;
+            .map_err(|error| {
+                RuntimeError::Operation(format!("unable to launch Docker CLI: {error}"))
+            })?;
 
         if !output.status.success() {
             return Err(RuntimeError::Operation(format!(
@@ -78,28 +94,40 @@ impl DockerRuntime {
             )));
         }
 
-        String::from_utf8(output.stdout)
-            .map_err(|error| RuntimeError::Operation(format!("Docker returned non-UTF-8 output: {error}")))
+        String::from_utf8(output.stdout).map_err(|error| {
+            RuntimeError::Operation(format!("Docker returned non-UTF-8 output: {error}"))
+        })
     }
 
     pub async fn list_containers(&self) -> Result<Vec<ContainerSummary>, RuntimeError> {
-        let output = self.run(&[
-            "ps", "-a", "--no-trunc",
-            "--format", "{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Status}}"
-        ]).await?;
+        let output = self
+            .run(&[
+                "ps",
+                "-a",
+                "--no-trunc",
+                "--format",
+                "{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Status}}",
+            ])
+            .await?;
 
-        output.lines().filter(|line| !line.trim().is_empty()).map(|line| {
-            let fields: Vec<&str> = line.splitn(4, '\t').collect();
-            if fields.len() != 4 {
-                return Err(RuntimeError::Operation("unexpected Docker container listing format".into()));
-            }
-            Ok(ContainerSummary {
-                id: fields[0].to_owned(),
-                name: fields[1].to_owned(),
-                state: fields[2].to_owned(),
-                status: fields[3].to_owned(),
+        output
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let fields: Vec<&str> = line.splitn(4, '\t').collect();
+                if fields.len() != 4 {
+                    return Err(RuntimeError::Operation(
+                        "unexpected Docker container listing format".into(),
+                    ));
+                }
+                Ok(ContainerSummary {
+                    id: fields[0].to_owned(),
+                    name: fields[1].to_owned(),
+                    state: fields[2].to_owned(),
+                    status: fields[3].to_owned(),
+                })
             })
-        }).collect()
+            .collect()
     }
 
     pub async fn start_container(
@@ -129,7 +157,7 @@ impl DockerRuntime {
             Ok(())
         } else {
             Err(RuntimeError::PermissionDenied(
-                "container_management permission has not been granted".into()
+                "container_management permission has not been granted".into(),
             ))
         }
     }
@@ -145,7 +173,9 @@ impl DockerRuntime {
 
 #[async_trait]
 impl RuntimeAdapter for DockerRuntime {
-    fn kind(&self) -> RuntimeKind { RuntimeKind::Docker }
+    fn kind(&self) -> RuntimeKind {
+        RuntimeKind::Docker
+    }
 
     async fn health(&self) -> Result<RuntimeInfo, RuntimeError> {
         match self.run(&["info", "--format", "{{.ServerVersion}}"]).await {
