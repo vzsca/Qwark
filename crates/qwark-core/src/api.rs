@@ -661,7 +661,7 @@ fn auth_error_status(error: &AuthError) -> StatusCode {
         AuthError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
         AuthError::TwoFactorRequired | AuthError::InvalidTwoFactor => StatusCode::UNAUTHORIZED,
         AuthError::TwoFactorAlreadyEnabled => StatusCode::CONFLICT,
-        AuthError::Database(_) | AuthError::Random | AuthError::Unavailable => {
+        AuthError::Database(_) | AuthError::Random | AuthError::Crypto | AuthError::Unavailable => {
             StatusCode::INTERNAL_SERVER_ERROR
         }
     }
@@ -748,6 +748,7 @@ struct TwoFactorSetupRequest {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TwoFactorCodeRequest {
+    password: String,
     code: String,
 }
 
@@ -791,7 +792,7 @@ async fn auth_two_factor_enable(
     let Some(auth) = state.local_auth else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    match auth.confirm_two_factor_setup(&request.code) {
+    match auth.confirm_two_factor_setup(&request.password, &request.code) {
         Ok(recovery_codes) => Json(RecoveryCodesResponse { recovery_codes }).into_response(),
         Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
     }
