@@ -698,11 +698,10 @@ async fn auth_me(
         .map_err(|error| auth_error_status(&error))
 }
 
-async fn auth_logout(
-    State(state): State<ApiState>,
-    headers: axum::http::HeaderMap,
-) -> Response {
-    let Some(auth) = state.local_auth else { return StatusCode::SERVICE_UNAVAILABLE.into_response(); };
+async fn auth_logout(State(state): State<ApiState>, headers: axum::http::HeaderMap) -> Response {
+    let Some(auth) = state.local_auth else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     let Some(token) = session_cookie(&headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
