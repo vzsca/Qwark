@@ -96,7 +96,8 @@ impl Registry {
             if !metadata.file_type().is_file() {
                 issues.push(LoadIssue {
                     path: manifest_path,
-                    message: "manifest must be a regular file; symbolic links are not allowed".into(),
+                    message: "manifest must be a regular file; symbolic links are not allowed"
+                        .into(),
                 });
                 continue;
             }
