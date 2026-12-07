@@ -834,10 +834,7 @@ impl DockerRuntime {
             && label_matches("sic.component", component_id)
             && label_matches("sic.approval", approval_id)
             && label_matches("sic.workload", "inference")
-            && label_matches(
-                "sic.source",
-                profile.mounts[0].source_id.as_str(),
-            )
+            && label_matches("sic.source", profile.mounts[0].source_id.as_str())
             && config.get("Image").and_then(serde_json::Value::as_str)
                 == Some(profile.image.as_str())
             && host.get("NetworkMode").and_then(serde_json::Value::as_str) == Some("none")
@@ -846,17 +843,14 @@ impl DockerRuntime {
                 .and_then(serde_json::Value::as_bool)
                 == Some(true)
             && host.get("Privileged").and_then(serde_json::Value::as_bool) == Some(false)
-            && host
-                .get("CapAdd")
-                .is_none_or(serde_json::Value::is_null)
+            && host.get("CapAdd").is_none_or(serde_json::Value::is_null)
             && array_contains("CapDrop", "ALL")
             && array_contains("SecurityOpt", "no-new-privileges:true")
             && number_matches("PidsLimit", u64::from(profile.pids_limit))
             && number_matches("Memory", profile.memory_bytes)
             && number_matches("MemorySwap", expected_memory_swap)
             && number_matches("NanoCpus", expected_nano_cpus)
-            && config.get("User").and_then(serde_json::Value::as_str)
-                == Some("65532:65532")
+            && config.get("User").and_then(serde_json::Value::as_str) == Some("65532:65532")
             && ports_empty
             && mount_matches;
 
@@ -1298,10 +1292,8 @@ mod tests {
 
     #[test]
     fn verifies_effective_inference_container_security_configuration() {
-        let directory = std::env::temp_dir().join(format!(
-            "sic-inference-inspect-{}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("sic-inference-inspect-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let canonical = std::fs::canonicalize(&directory).unwrap();
         let source = canonical.to_str().unwrap();
