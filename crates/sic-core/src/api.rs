@@ -386,10 +386,7 @@ fn router_with_state(state: ApiState) -> Router {
             "/v1/inference/containers/{container_id}/start/requests",
             post(request_inference_start),
         )
-        .route(
-            "/v1/inference/containers",
-            get(list_inference_containers),
-        )
+        .route("/v1/inference/containers", get(list_inference_containers))
         .route(
             "/v1/inference/containers/{container_id}/start/execute",
             post(execute_inference_start),
