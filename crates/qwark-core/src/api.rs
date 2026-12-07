@@ -15,7 +15,7 @@ use axum::{
     http::{HeaderValue, Request, StatusCode, header},
     middleware::{self, Next},
     response::{
-        IntoResponse, Response,
+        Html, IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
     },
     routing::{get, post},
@@ -386,6 +386,9 @@ fn router_with_state(state: ApiState) -> Router {
     state.start_registry_monitor();
     state.start_host_resource_monitor();
     Router::new()
+        .route("/", get(ui_index))
+        .route("/assets/app.css", get(ui_css))
+        .route("/assets/app.js", get(ui_js))
         .route("/health", get(health))
         .route(
             "/v1/session",
@@ -487,10 +490,12 @@ async fn protect_local_api(
         return StatusCode::FORBIDDEN.into_response();
     }
 
-    let is_health = request.uri().path() == "/health";
+    let path = request.uri().path();
+    let is_public_asset = matches!(path, "/" | "/assets/app.css" | "/assets/app.js");
+    let is_health = path == "/health";
     let is_pairing =
         request.uri().path() == "/v1/session" && request.method() == axum::http::Method::POST;
-    if !is_health && !is_pairing {
+    if !is_public_asset && !is_health && !is_pairing {
         let Some(sessions) = &state.operator_sessions else {
             return StatusCode::UNAUTHORIZED.into_response();
         };
@@ -954,10 +959,22 @@ async fn cancel_chat_request(
     }
 }
 
+async fn ui_index() -> Html<&'static str> {
+    Html(include_str!("../../../ui/index.html"))
+}
+
+async fn ui_css() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], include_str!("../../../ui/app.css"))
+}
+
+async fn ui_js() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../../../ui/app.js"))
+}
+
 async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "status": "ok",
-        "service": "software-ia-container",
+        "service": "qwark",
         "api_version": "v1"
     }))
 }
