@@ -26,6 +26,8 @@ pub enum ControllerError {
     Resource(#[from] ResourceError),
     #[error("resource lease tracking lock is poisoned")]
     ResourceLeaseLockPoisoned,
+    #[error("container has no active resource lease tracked by this core instance")]
+    ResourceLeaseMissing,
     #[error("audit error: {0}")]
     Audit(#[from] crate::audit::AuditError),
     #[error("blocking audit task failed: {0}")]
@@ -178,6 +180,9 @@ impl RuntimeController {
     ) -> Result<PendingApproval, ControllerError> {
         self.ensure_grant(component_id)?;
         DockerRuntime::validate_container_id(container_id)?;
+        if matches!(operation, LifecycleOperation::Start) && !self.has_container_lease(container_id)? {
+            return Err(ControllerError::ResourceLeaseMissing);
+        }
         self.approvals
             .request(
                 component_id,
@@ -205,6 +210,9 @@ impl RuntimeController {
     ) -> Result<ExecutionResult<String>, ControllerError> {
         let expected = json!({"operation":"create_container","spec":spec});
         let approved = self.consume(approval_id, component_id, &expected).await?;
+        if matches!(operation, LifecycleOperation::Start) && !self.has_container_lease(container_id)? {
+            return Err(ControllerError::ResourceLeaseMissing);
+        }
         let permissions = self.current_grants_async(component_id).await?;
         let lease = self.resources.reserve(ResourceRequest {
             component_id: component_id.to_owned(),
@@ -344,6 +352,12 @@ impl RuntimeController {
                 Err(error.into())
             }
         }
+    }
+
+    fn has_container_lease(&self, container_id: &str) -> Result<bool, ControllerError> {
+        Ok(self.container_leases.lock()
+            .map_err(|_| ControllerError::ResourceLeaseLockPoisoned)?
+            .contains_key(container_id))
     }
 
     async fn current_grants_async(&self, component_id: &str) -> Result<crate::permission::PermissionSet, ControllerError> {
@@ -689,6 +703,14 @@ mod tests {
     #[tokio::test]
     async fn approved_action_executes_once_and_is_audited() {
         let (controller, runtime, _permissions, permission_path, audit_path) = setup();
+        let lease = controller.resources.reserve(ResourceRequest {
+            component_id: "controller-test".into(),
+            resources: spec().resources,
+        }).unwrap();
+        controller.container_leases.lock().unwrap().insert(
+            "0000000000000000000000000000000000000000000000000000000000000000".into(),
+            lease.id,
+        );
         let request = controller
             .request_start("controller-test", "0000000000000000000000000000000000000000000000000000000000000000", 60_000)
             .unwrap();
