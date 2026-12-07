@@ -993,7 +993,7 @@ mod tests {
         assert!(runtime.calls.lock().unwrap().is_empty());
 
         let request = controller
-            .request_inference_create("controller-test", &profile, 60_000)
+            .request_inference_create("controller-test", &profile, &model.id, &model_manager, 60_000)
             .unwrap();
         assert!(controller.approve(&request.id, "local_operator").unwrap());
         let container_id = controller
