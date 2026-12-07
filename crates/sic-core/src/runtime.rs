@@ -1174,19 +1174,24 @@ mod tests {
         profile.mounts[0].source = crate::workload::DataSource::MemoryVault;
         profile.mounts[0].access = crate::workload::MountAccess::ReadWrite;
         profile.mounts[0].container_target = "/vault".into();
-        assert!(DockerRuntime::build_inference_workload_args(
-            &profile,
-            Path::new("/nonexistent"),
-            "test-component",
-            "ap-0123456789abcdef0123456789abcdef",
-        )
-        .is_err());
+        assert!(
+            DockerRuntime::build_inference_workload_args(
+                &profile,
+                Path::new("/nonexistent"),
+                "test-component",
+                "ap-0123456789abcdef0123456789abcdef",
+            )
+            .is_err()
+        );
     }
 
     #[cfg(unix)]
     #[test]
     fn rejects_symlink_model_mount_sources() {
-        use std::{os::unix::fs::symlink, sync::atomic::{AtomicU64, Ordering}};
+        use std::{
+            os::unix::fs::symlink,
+            sync::atomic::{AtomicU64, Ordering},
+        };
         static NEXT: AtomicU64 = AtomicU64::new(0);
 
         let root = std::env::temp_dir().join(format!(
@@ -1199,13 +1204,15 @@ mod tests {
         std::fs::create_dir_all(&target).unwrap();
         symlink(&target, &link).unwrap();
 
-        assert!(DockerRuntime::build_inference_workload_args(
-            &inference_profile(),
-            &link,
-            "test-component",
-            "ap-0123456789abcdef0123456789abcdef",
-        )
-        .is_err());
+        assert!(
+            DockerRuntime::build_inference_workload_args(
+                &inference_profile(),
+                &link,
+                "test-component",
+                "ap-0123456789abcdef0123456789abcdef",
+            )
+            .is_err()
+        );
 
         std::fs::remove_file(link).unwrap();
         std::fs::remove_dir_all(root).unwrap();
