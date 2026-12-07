@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -94,10 +95,7 @@ impl ComponentManager {
         if !manifest_type.is_file() || manifest_type.is_symlink() {
             return Err(ComponentManagerError::UnsupportedEntry(manifest_path));
         }
-        if fs::metadata(&manifest_path)?.len() > MAX_MANIFEST_BYTES {
-            return Err(ComponentManagerError::ManifestTooLarge);
-        }
-        let manifest_text = fs::read_to_string(&manifest_path)?;
+        let manifest_text = read_bounded_file(&manifest_path, MAX_MANIFEST_BYTES)?;
         let manifest: ComponentManifest = serde_yaml::from_str(&manifest_text)
             .map_err(|error| ComponentManagerError::InvalidManifest(error.to_string()))?;
         manifest
@@ -132,7 +130,7 @@ impl ComponentManager {
             Err(error) => return Err(error.into()),
         }
 
-        fs::create_dir(&staging)?;
+        create_private_dir(&staging)?;
         let mut budget = CopyBudget::default();
         if let Err(error) = copy_package(&source, &staging, &mut budget, 0) {
             let _ = fs::remove_dir_all(&staging);
@@ -145,7 +143,7 @@ impl ComponentManager {
             let _ = fs::remove_dir_all(&staging);
             return Err(ComponentManagerError::InvalidManifest("staged manifest failed validation".into()));
         }
-        let staged_text = fs::read_to_string(&staged_manifest_path)?;
+        let staged_text = read_bounded_file(&staged_manifest_path, MAX_MANIFEST_BYTES)?;
         let staged_parsed: ComponentManifest = serde_yaml::from_str(&staged_text)
             .map_err(|error| ComponentManagerError::InvalidManifest(error.to_string()))?;
         staged_parsed.validate().map_err(ComponentManagerError::InvalidManifest)?;
@@ -194,7 +192,7 @@ impl ComponentManager {
             if !metadata.file_type().is_file() || metadata.file_type().is_symlink() || metadata.len() > MAX_MANIFEST_BYTES {
                 continue;
             }
-            let contents = match fs::read_to_string(&path) { Ok(contents) => contents, Err(_) => continue };
+            let contents = match read_bounded_file(&path, MAX_MANIFEST_BYTES) { Ok(contents) => contents, Err(_) => continue };
             let manifest: ComponentManifest = match serde_yaml::from_str(&contents) { Ok(manifest) => manifest, Err(_) => continue };
             if manifest.validate().is_err() { continue; }
             if manifest.id != name {
@@ -329,7 +327,7 @@ fn copy_package(
         if file_type.is_symlink() {
             return Err(ComponentManagerError::UnsupportedEntry(entry.path()));
         } else if file_type.is_dir() {
-            fs::create_dir(&target)?;
+            create_private_dir(&target)?;
             copy_package(&entry.path(), &target, budget, depth + 1)?;
         } else if file_type.is_file() {
             budget.files += 1;
@@ -341,6 +339,36 @@ fn copy_package(
         } else {
             return Err(ComponentManagerError::UnsupportedEntry(entry.path()));
         }
+    }
+    Ok(())
+}
+
+fn read_bounded_file(path: &Path, limit: u64) -> Result<String, ComponentManagerError> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(ComponentManagerError::UnsupportedEntry(path.to_path_buf()));
+    }
+    if metadata.len() > limit { return Err(ComponentManagerError::ManifestTooLarge); }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(path)?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit { return Err(ComponentManagerError::ManifestTooLarge); }
+    String::from_utf8(bytes).map_err(|error| ComponentManagerError::InvalidManifest(error.to_string()))
+}
+
+fn create_private_dir(path: &Path) -> Result<(), ComponentManagerError> {
+    fs::create_dir(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
 }
