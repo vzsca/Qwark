@@ -385,12 +385,13 @@ mod tests {
     fn backup_can_be_created_verified_and_restored() {
         let root = std::env::temp_dir().join(format!("qwark-backup-test-{}", Uuid::new_v4()));
         let paths = AppPaths::under(&root).unwrap();
-        let _storage = crate::storage::AppStorage::open(&paths).unwrap();
+        let storage = crate::storage::AppStorage::open(&paths).unwrap();
         fs::write(paths.models.join("sample.gguf"), b"model-data").unwrap();
         fs::write(paths.logs.join("audit.jsonl"), b"event").unwrap();
         let manager = BackupManager::new(paths.clone());
         let backup = manager.create().unwrap();
         assert_eq!(manager.verify(&backup.id).unwrap().files, 3);
+        drop(storage);
 
         fs::write(paths.models.join("sample.gguf"), b"changed").unwrap();
         manager.restore(&backup.id).unwrap();
@@ -403,12 +404,13 @@ mod tests {
     fn backup_verification_detects_tampering() {
         let root = std::env::temp_dir().join(format!("qwark-backup-tamper-{}", Uuid::new_v4()));
         let paths = AppPaths::under(&root).unwrap();
-        let _storage = crate::storage::AppStorage::open(&paths).unwrap();
+        let storage = crate::storage::AppStorage::open(&paths).unwrap();
         fs::write(paths.logs.join("audit.jsonl"), b"event").unwrap();
         let manager = BackupManager::new(paths.clone());
         let backup = manager.create().unwrap();
         fs::write(paths.root.join("backups").join(&backup.id).join("logs/audit.jsonl"), b"tampered").unwrap();
         assert!(manager.verify(&backup.id).is_err());
+        drop(storage);
         fs::remove_dir_all(root).unwrap();
     }
 }
