@@ -385,10 +385,9 @@ impl RuntimeController {
         // Filesystem work stays off Tokio workers; the runtime adapter revalidates
         // the canonical location immediately before mounting.
         let model_id_owned = model_id.to_owned();
-        let model_file = tokio::task::spawn_blocking(move || {
-            model_manager.model_file_path(&model_id_owned)
-        })
-        .await??;
+        let model_file =
+            tokio::task::spawn_blocking(move || model_manager.model_file_path(&model_id_owned))
+                .await??;
         let lease = self.resources.reserve(ResourceRequest {
             component_id: component_id.to_owned(),
             resources: crate::resource_manager::ResourceVector {
