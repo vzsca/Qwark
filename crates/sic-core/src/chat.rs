@@ -164,7 +164,7 @@ impl ChatService {
                 result = &mut generation => result.map_err(ChatError::Backend)?,
                 _ = events.closed() => return Err(ChatError::Cancelled),
                 _ = wait_for_cancellation(cancellation) => {
-                    let _ = events.send(ChatStreamEvent::Cancelled).await;
+                    let _ = events.try_send(ChatStreamEvent::Cancelled);
                     return Err(ChatError::Cancelled);
                 }
             },
