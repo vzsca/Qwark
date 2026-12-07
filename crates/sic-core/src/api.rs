@@ -34,7 +34,7 @@ use crate::{
     permission_store::PermissionStore,
     registry::Registry,
     resource_manager::{ResourceManager, ResourceVector},
-    runtime::{ContainerRuntimeAdapter, DockerRuntime, RuntimeInfo},
+    runtime::{ContainerRuntimeAdapter, ContainerSummary, DockerRuntime, RuntimeInfo},
     runtime_config::RuntimeConfig,
     runtime_manager::RuntimeManager,
     storage::{AppPaths, AppStorage, Conversation, ModelRecord},
@@ -387,8 +387,28 @@ fn router_with_state(state: ApiState) -> Router {
             post(request_inference_start),
         )
         .route(
+            "/v1/inference/containers",
+            get(list_inference_containers),
+        )
+        .route(
             "/v1/inference/containers/{container_id}/start/execute",
             post(execute_inference_start),
+        )
+        .route(
+            "/v1/inference/containers/{container_id}/stop/requests",
+            post(request_inference_stop),
+        )
+        .route(
+            "/v1/inference/containers/{container_id}/stop/execute",
+            post(execute_inference_stop),
+        )
+        .route(
+            "/v1/inference/containers/{container_id}/remove/requests",
+            post(request_inference_remove),
+        )
+        .route(
+            "/v1/inference/containers/{container_id}/remove/execute",
+            post(execute_inference_remove),
         )
         .route(
             "/v1/conversations",
@@ -475,10 +495,11 @@ async fn protect_local_api(
     let Ok(_permit) = API_CONCURRENCY.try_acquire() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let long_running = request.uri().path().contains("/messages")
-        || request.uri().path().contains("/start/execute");
-    let request_timeout = if long_running {
+    let path = request.uri().path();
+    let request_timeout = if path.contains("/messages") || path.ends_with("/start/execute") {
         Duration::from_secs(5 * 60 + 30)
+    } else if path.ends_with("/execute") {
+        Duration::from_secs(40)
     } else {
         Duration::from_secs(10)
     };
@@ -661,6 +682,71 @@ async fn execute_inference_start(
         .map_err(|error| controller_status(&error))?;
     Ok(Json(serde_json::json!({
         "started": true,
+        "audit_warning": result.audit_warning
+    })))
+}
+
+async fn list_inference_containers(
+    State(state): State<ApiState>,
+) -> Result<Json<Vec<ContainerSummary>>, StatusCode> {
+    let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let containers = controller
+        .list_containers(INFERENCE_COMPONENT_ID)
+        .await
+        .map_err(|error| controller_status(&error))?;
+    Ok(Json(containers))
+}
+
+async fn request_inference_stop(
+    State(state): State<ApiState>,
+    Path(container_id): Path<String>,
+) -> Result<Json<crate::approval::PendingApproval>, StatusCode> {
+    let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let approval = controller
+        .request_stop(INFERENCE_COMPONENT_ID, &container_id, 5 * 60 * 1000)
+        .map_err(|error| controller_status(&error))?;
+    Ok(Json(approval))
+}
+
+async fn execute_inference_stop(
+    State(state): State<ApiState>,
+    Path(container_id): Path<String>,
+    Json(request): Json<InferenceStartRequest>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let result = controller
+        .execute_stop(&request.approval_id, INFERENCE_COMPONENT_ID, &container_id)
+        .await
+        .map_err(|error| controller_status(&error))?;
+    Ok(Json(serde_json::json!({
+        "stopped": true,
+        "audit_warning": result.audit_warning
+    })))
+}
+
+async fn request_inference_remove(
+    State(state): State<ApiState>,
+    Path(container_id): Path<String>,
+) -> Result<Json<crate::approval::PendingApproval>, StatusCode> {
+    let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let approval = controller
+        .request_remove(INFERENCE_COMPONENT_ID, &container_id, 5 * 60 * 1000)
+        .map_err(|error| controller_status(&error))?;
+    Ok(Json(approval))
+}
+
+async fn execute_inference_remove(
+    State(state): State<ApiState>,
+    Path(container_id): Path<String>,
+    Json(request): Json<InferenceStartRequest>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let result = controller
+        .execute_remove(&request.approval_id, INFERENCE_COMPONENT_ID, &container_id)
+        .await
+        .map_err(|error| controller_status(&error))?;
+    Ok(Json(serde_json::json!({
+        "removed": true,
         "audit_warning": result.audit_warning
     })))
 }
