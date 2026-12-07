@@ -2,7 +2,7 @@ use std::{
     collections::VecDeque,
     num::NonZeroU32,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -114,6 +114,20 @@ impl LocalAuth {
         })
     }
 
+    fn begin_auth_attempt(&self) -> Result<MutexGuard<'_, VecDeque<Instant>>, AuthError> {
+        let mut failures = self.failures.lock().map_err(|_| AuthError::Unavailable)?;
+        while failures
+            .front()
+            .is_some_and(|time| time.elapsed() >= LOGIN_WINDOW)
+        {
+            failures.pop_front();
+        }
+        if failures.len() >= MAX_LOGIN_FAILURES {
+            return Err(AuthError::RateLimited);
+        }
+        Ok(failures)
+    }
+
     pub fn setup_required(&self) -> Result<bool, AuthError> {
         let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
         let exists: bool = connection.query_row(
@@ -191,16 +205,7 @@ impl LocalAuth {
 
         // Keep the rate-limit lock through verification so parallel requests
         // cannot all pass the threshold check before recording their failures.
-        let mut failures = self.failures.lock().map_err(|_| AuthError::Unavailable)?;
-        while failures
-            .front()
-            .is_some_and(|time| time.elapsed() >= LOGIN_WINDOW)
-        {
-            failures.pop_front();
-        }
-        if failures.len() >= MAX_LOGIN_FAILURES {
-            return Err(AuthError::RateLimited);
-        }
+        let mut failures = self.begin_auth_attempt()?;
 
         let account = {
             let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
@@ -261,6 +266,7 @@ impl LocalAuth {
     }
 
     pub fn begin_two_factor_setup(&self, password: &str) -> Result<(String, String), AuthError> {
+        let mut failures = self.begin_auth_attempt()?;
         let secret = totp::generate_secret().map_err(|_| AuthError::Random)?;
         let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -284,6 +290,7 @@ impl LocalAuth {
             || password.len() > 1024
             || !constant_time_eq(&hash_password(password, &salt), &expected)
         {
+            failures.push_back(Instant::now());
             return Err(AuthError::InvalidCredentials);
         }
         let mut totp_salt = [0_u8; PASSWORD_SALT_BYTES];
@@ -299,6 +306,8 @@ impl LocalAuth {
         )?;
         transaction.execute("DELETE FROM local_recovery_codes", [])?;
         transaction.commit()?;
+        failures.clear();
+        drop(failures);
         Ok((
             totp::encode_secret(&secret),
             totp::provisioning_uri(&username, &secret),
@@ -310,6 +319,7 @@ impl LocalAuth {
         password: &str,
         code: &str,
     ) -> Result<Vec<String>, AuthError> {
+        let mut failures = self.begin_auth_attempt()?;
         let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (encrypted_secret, totp_salt, enabled): (Vec<u8>, Vec<u8>, bool) = transaction
@@ -335,10 +345,12 @@ impl LocalAuth {
             || password.len() > 1024
             || !constant_time_eq(&hash_password(password, &account_salt), &expected)
         {
+            failures.push_back(Instant::now());
             return Err(AuthError::InvalidCredentials);
         }
         let secret = decrypt_totp_secret(&encrypted_secret, password, &totp_salt)?;
         if !totp::verify(&secret, code, now_unix() as u64) {
+            failures.push_back(Instant::now());
             return Err(AuthError::InvalidTwoFactor);
         }
 
@@ -354,10 +366,13 @@ impl LocalAuth {
         }
         transaction.execute("UPDATE local_totp SET enabled=1 WHERE singleton=1", [])?;
         transaction.commit()?;
+        failures.clear();
+        drop(failures);
         Ok(recovery_codes)
     }
 
     pub fn disable_two_factor(&self, password: &str, code: &str) -> Result<(), AuthError> {
+        let mut failures = self.begin_auth_attempt()?;
         let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (salt, expected): (Vec<u8>, Vec<u8>) = transaction
@@ -372,6 +387,7 @@ impl LocalAuth {
             || password.len() > 1024
             || !constant_time_eq(&hash_password(password, &salt), &expected)
         {
+            failures.push_back(Instant::now());
             return Err(AuthError::InvalidCredentials);
         }
         let (encrypted_secret, totp_salt): (Vec<u8>, Vec<u8>) = transaction
@@ -384,12 +400,15 @@ impl LocalAuth {
             .ok_or(AuthError::InvalidTwoFactor)?;
         let secret = decrypt_totp_secret(&encrypted_secret, password, &totp_salt)?;
         if !verify_two_factor_code(&transaction, &secret, code)? {
+            failures.push_back(Instant::now());
             return Err(AuthError::InvalidTwoFactor);
         }
         transaction.execute("DELETE FROM local_totp", [])?;
         transaction.execute("DELETE FROM local_recovery_codes", [])?;
         transaction.execute("DELETE FROM local_sessions", [])?;
         transaction.commit()?;
+        failures.clear();
+        drop(failures);
         Ok(())
     }
 
