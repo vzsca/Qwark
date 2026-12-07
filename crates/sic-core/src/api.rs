@@ -72,7 +72,7 @@ impl ApiState {
     }
 
     async fn runtimes(&self) -> Vec<RuntimeInfo> {
-        self.runtime.health().await
+        self.runtime.snapshot().await
     }
 }
 
@@ -87,6 +87,7 @@ pub fn router_with_runtime_config(registry: Registry, config: RuntimeConfig) -> 
 }
 
 fn router_with_state(state: ApiState) -> Router {
+    state.runtime.start_monitor();
     Router::new()
         .route("/health", get(health))
         .route("/v1/components", get(list_components))
@@ -204,6 +205,7 @@ mod tests {
     #[tokio::test]
     async fn runtime_status_reports_the_configured_docker_adapter() {
         let state = ApiState::new(Registry::default());
+        state.runtime.refresh().await;
         let runtimes = state.runtimes().await;
         assert_eq!(runtimes.len(), 2);
         assert_eq!(runtimes[0].kind, crate::runtime::RuntimeKind::Docker);
