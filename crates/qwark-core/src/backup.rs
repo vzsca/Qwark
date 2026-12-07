@@ -70,12 +70,12 @@ impl BackupManager {
     pub fn create(&self) -> Result<BackupInfo, BackupError> {
         let root = self.root();
         fs::create_dir_all(&root)?;
-        restrict_directory_permissions(&root)?;
         if fs::symlink_metadata(&root)?.file_type().is_symlink() {
             return Err(BackupError::Invalid(
                 "backup directory must not be a symlink",
             ));
         }
+        restrict_directory_permissions(&root)?;
 
         let database_metadata = fs::symlink_metadata(&self.paths.database)?;
         if database_metadata.file_type().is_symlink() || !database_metadata.is_file() {
