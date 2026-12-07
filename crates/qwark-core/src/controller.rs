@@ -160,6 +160,12 @@ impl RuntimeController {
             }
         }
 
+        // A model must resolve to exactly one managed container. Older or
+        // manually edited registries may contain duplicate model ownership;
+        // keep every container's resource lease, but leave that model offline
+        // rather than selecting an arbitrary container based on row order.
+        let mut model_candidates: BTreeMap<String, Option<String>> = BTreeMap::new();
+
         for record in records {
             let exists = match containers_by_component.get(&record.component_id) {
                 Some(Some(ids)) => ids.contains(&record.container_id),
@@ -182,10 +188,29 @@ impl RuntimeController {
                 .map_err(|_| ControllerError::ResourceLeaseLockPoisoned)?
                 .insert(record.container_id.clone(), lease.id);
             if let Some(model_id) = record.model_id {
-                self.model_containers
-                    .lock()
-                    .map_err(|_| ControllerError::InferenceEndpointLockPoisoned)?
-                    .insert(model_id, record.container_id);
+                match model_candidates.entry(model_id) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(Some(record.container_id));
+                    }
+                    std::collections::btree_map::Entry::Occupied(mut entry) => {
+                        entry.insert(None);
+                    }
+                }
+            }
+        }
+
+        let mut model_containers = self
+            .model_containers
+            .lock()
+            .map_err(|_| ControllerError::InferenceEndpointLockPoisoned)?;
+        for (model_id, candidate) in model_candidates {
+            if let Some(container_id) = candidate {
+                model_containers.insert(model_id, container_id);
+            } else {
+                tracing::warn!(
+                    model = %model_id,
+                    "Multiple managed containers claim the same model; leaving model unavailable until ownership is repaired"
+                );
             }
         }
         Ok(())
