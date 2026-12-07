@@ -16,7 +16,7 @@ This checklist defines the release gates for the first public GitHub prerelease.
 - [ ] Fresh install works on a clean Windows x86-64 machine.
 - [ ] Fresh install works on a clean Linux x86-64 machine.
 - [ ] The Core starts and the local web UI loads at the documented address.
-- [ ] Pairing, authenticated API requests, CSRF protection, session expiry and logout are tested end to end.
+- [ ] First-run account registration, login rate limiting, cookie sessions, CSRF protection, session expiry and logout are tested end to end.
 - [ ] GGUF import, validation, catalogue listing and removal work on both supported platforms.
 - [ ] Conversation creation, streaming, cancellation, history and deletion work end to end.
 - [ ] Application data survives a normal Core restart.
@@ -62,4 +62,4 @@ If these checks are not complete, the release must be described as a UI/Core pre
 - Managed container ownership, model associations and resource reservations are persisted and reconciled against Docker at Core startup. Existing reservations are restored even if current host capacity has fallen; this blocks new allocations until capacity is available. If Docker is temporarily unavailable at Core startup, Qwark keeps the durable records and reservations and still starts the UI. A running inference endpoint is deliberately not reused after restart; it must be re-verified through an approved start operation before chat can use it.
 - There is still a crash window between Docker container creation and writing its durable registry record; orphan discovery/cleanup needs real Docker integration coverage.
 - The committed lockfile is now validated with `cargo metadata --locked`; release packaging still needs to build with `--locked` on the exact tag.
-- RAG/document memory, persistent user accounts and plugin management are outside the first beta scope.
+- RAG/document memory, multi-user account management, account recovery and plugin management are outside the first beta scope.
