@@ -1,7 +1,7 @@
 [package]
-name = "sic-core"
+name = "qwark-core"
 version = "0.1.0"
-description = "Local core and component registry for Software IA Container"
+description = "Local core and component registry for Qwark"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
