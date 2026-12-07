@@ -111,7 +111,7 @@ fn contains_yaml_anchor_or_alias(input: &str) -> bool {
         if token_boundary
             && matches!(character, '&' | '*')
             && chars.peek().is_some_and(|next| {
-                next.is_ascii_alphanumeric() || matches!(next, '_' | '-')
+                next.is_ascii_alphanumeric() || matches!(*next, '_' | '-')
             })
         {
             return true;
