@@ -1,0 +1,236 @@
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::{
+    file_security::{configure_no_follow, validate_regular_file},
+    storage::{AppPaths, AppStorage, ModelRecord, StorageError},
+};
+
+const MAX_MODEL_BYTES: u64 = 512 * 1024 * 1024 * 1024;
+const COPY_BUFFER_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Error)]
+pub enum ModelManagerError {
+    #[error("model filesystem operation failed: {0}")]
+    Io(#[from] io::Error),
+    #[error("model catalogue operation failed: {0}")]
+    Storage(#[from] StorageError),
+    #[error("invalid model: {0}")]
+    InvalidInput(&'static str),
+    #[error("model '{0}' was not found")]
+    NotFound(String),
+}
+
+pub struct ModelManager {
+    paths: AppPaths,
+    storage: AppStorage,
+}
+
+impl ModelManager {
+    pub fn new(paths: AppPaths, storage: AppStorage) -> Self {
+        Self { paths, storage }
+    }
+
+    /// Import a local GGUF file into the private managed model directory.
+    /// The source is opened without following symlinks, copied to a new
+    /// create-new destination, hashed while copying, and catalogued only
+    /// after the copy has been flushed successfully.
+    pub fn import_gguf(
+        &self,
+        source: &Path,
+        display_name: &str,
+        license: Option<&str>,
+    ) -> Result<ModelRecord, ModelManagerError> {
+        let name = display_name.trim();
+        if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
+            return Err(ModelManagerError::InvalidInput("model name must be 1-256 printable bytes"));
+        }
+        if !source.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gguf")) {
+            return Err(ModelManagerError::InvalidInput("only .gguf files are supported"));
+        }
+        if let Some(value) = license {
+            if value.len() > 256 || value.chars().any(char::is_control) {
+                return Err(ModelManagerError::InvalidInput("license must be at most 256 printable bytes"));
+            }
+        }
+
+        let mut source_options = OpenOptions::new();
+        source_options.read(true);
+        configure_no_follow(&mut source_options);
+        let mut input = source_options.open(source)?;
+        let metadata = validate_regular_file(&input)?;
+        let expected_size = metadata.len();
+        if expected_size == 0 || expected_size > MAX_MODEL_BYTES {
+            return Err(ModelManagerError::InvalidInput("GGUF file is empty or exceeds the 512 GiB import limit"));
+        }
+
+        let id = Uuid::new_v4().to_string();
+        let filename = format!("{id}.gguf");
+        let destination = self.paths.models.join(&filename);
+        let mut output_options = OpenOptions::new();
+        output_options.write(true).create_new(true);
+        configure_no_follow(&mut output_options);
+        let mut output = output_options.open(&destination)?;
+
+        let copy_result = copy_and_hash(&mut input, &mut output, expected_size);
+        let (size_bytes, sha256) = match copy_result {
+            Ok(result) => result,
+            Err(error) => {
+                drop(output);
+                let _ = fs::remove_file(&destination);
+                return Err(error.into());
+            }
+        };
+        if let Err(error) = output.sync_all() {
+            drop(output);
+            let _ = fs::remove_file(&destination);
+            return Err(error.into());
+        }
+        drop(output);
+
+        let record = ModelRecord {
+            id: id.clone(),
+            name: name.to_owned(),
+            format: "gguf".into(),
+            relative_path: filename,
+            size_bytes,
+            sha256: Some(sha256),
+            license: license.map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned),
+            created_at: String::new(),
+        };
+        if let Err(error) = self.storage.upsert_model(&record) {
+            let _ = fs::remove_file(&destination);
+            return Err(error.into());
+        }
+        self.storage
+            .list_models()?
+            .into_iter()
+            .find(|model| model.id == id)
+            .ok_or(ModelManagerError::InvalidInput("imported model was not found in the catalogue"))
+    }
+
+    /// Remove a model only when its catalogue path is the expected managed
+    /// filename and the opened object is a regular non-reparse file.
+    pub fn remove(&self, id: &str) -> Result<(), ModelManagerError> {
+        let model = self.storage.list_models()?.into_iter()
+            .find(|model| model.id == id)
+            .ok_or_else(|| ModelManagerError::NotFound(id.to_owned()))?;
+        if model.format != "gguf" || model.relative_path != format!("{id}.gguf") {
+            return Err(ModelManagerError::InvalidInput("catalogue path is not a managed GGUF filename"));
+        }
+        let root = fs::canonicalize(&self.paths.models)?;
+        let path = root.join(&model.relative_path);
+        let mut options = OpenOptions::new();
+        options.read(true);
+        configure_no_follow(&mut options);
+        let file = options.open(&path)?;
+        validate_regular_file(&file)?;
+        let canonical = fs::canonicalize(&path)?;
+        if canonical.parent() != Some(root.as_path()) {
+            return Err(ModelManagerError::InvalidInput("model file escaped the managed directory"));
+        }
+        drop(file);
+        fs::remove_file(&path)?;
+        self.storage.delete_model(id)?;
+        Ok(())
+    }
+
+    pub fn list(&self) -> Result<Vec<ModelRecord>, ModelManagerError> {
+        Ok(self.storage.list_models()?)
+    }
+}
+
+fn copy_and_hash(
+    input: &mut File,
+    output: &mut File,
+    expected_size: u64,
+) -> io::Result<(u64, String)> {
+    let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
+    let mut hasher = Sha256::new();
+    let mut copied = 0_u64;
+    loop {
+        let read = input.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        copied = copied.checked_add(read as u64)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "model size overflow"))?;
+        if copied > expected_size || copied > MAX_MODEL_BYTES {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "source changed or exceeds the import limit"));
+        }
+        hasher.update(&buffer[..read]);
+        output.write_all(&buffer[..read])?;
+    }
+    if copied != expected_size {
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "source size changed during import"));
+    }
+    let digest = format!("{:x}", hasher.finalize());
+    Ok((copied, digest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{env, time::{SystemTime, UNIX_EPOCH}};
+
+    fn temp_root() -> PathBuf {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        env::temp_dir().join(format!("sic-model-manager-{}-{nonce}", std::process::id()))
+    }
+
+    #[test]
+    fn imports_lists_and_removes_a_gguf_file() {
+        let root = temp_root();
+        fs::create_dir_all(&root).unwrap();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let manager = ModelManager::new(paths.clone(), storage.clone());
+        let source = root.join("tiny.gguf");
+        fs::write(&source, b"GGUF-test-model").unwrap();
+
+        let imported = manager.import_gguf(&source, "Tiny model", Some("test")).unwrap();
+        assert_eq!(imported.format, "gguf");
+        assert_eq!(imported.size_bytes, 15);
+        assert_eq!(manager.list().unwrap().len(), 1);
+        assert!(paths.models.join(&imported.relative_path).is_file());
+
+        manager.remove(&imported.id).unwrap();
+        assert!(manager.list().unwrap().is_empty());
+        assert!(!paths.models.join(&imported.relative_path).exists());
+
+        drop(manager);
+        drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_non_gguf_and_symlink_sources() {
+        let root = temp_root();
+        fs::create_dir_all(&root).unwrap();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let manager = ModelManager::new(paths, storage.clone());
+        let wrong = root.join("model.bin");
+        fs::write(&wrong, b"data").unwrap();
+        assert!(manager.import_gguf(&wrong, "model", None).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = root.join("linked.gguf");
+            symlink(&wrong, &link).unwrap();
+            assert!(manager.import_gguf(&link, "model", None).is_err());
+        }
+
+        drop(manager);
+        drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
