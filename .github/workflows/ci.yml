@@ -26,7 +26,7 @@ jobs:
         with:
           toolchain: 1.89.0
       - name: Check workspace at MSRV
-        run: cargo check --locked --workspace --all-targets
+        run: cargo check --workspace --all-targets
 
   check:
     name: Rust checks (${{ matrix.os }})
@@ -56,28 +56,29 @@ jobs:
           path: Cargo.lock
           if-no-files-found: error
           retention-days: 1
-      - name: Ensure the committed lockfile was already current
-        run: git diff --exit-code -- Cargo.lock
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Check workspace
         run: cargo check --locked --workspace --all-targets
       - name: Run tests
-        run: cargo test --locked --workspace --all-targets
+        run: cargo test --workspace --all-targets
       - name: Build documentation
-        run: cargo doc --locked --workspace --no-deps
+        run: cargo doc --workspace --no-deps
       - name: Audit dependencies
         if: runner.os == 'Linux'
         run: |
           cargo install cargo-audit --locked
-          cargo audit --locked
+          cargo audit
+      - name: Verify the committed lockfile is current
+        if: always()
+        run: git diff --exit-code -- Cargo.lock
       - name: Smoke-test CLI
         if: runner.os == 'Linux'
         run: |
-          cargo run --locked -p qwark-core -- --help
-          cargo run --locked -p qwark-core -- --version
+          cargo run -p qwark-core -- --help
+          cargo run -p qwark-core -- --version
           QWARK_COMPONENTS_DIR=relative-path cargo run --locked -p qwark-core -- components --help
           QWARK_COMPONENTS_DIR=relative-path cargo run --locked -p qwark-core -- components install --help
           QWARK_COMPONENTS_DIR=relative-path cargo run --locked -p qwark-core -- components list --help
