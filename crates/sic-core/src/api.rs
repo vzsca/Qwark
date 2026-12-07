@@ -27,7 +27,11 @@ pub struct ApiState {
 
 impl ApiState {
     pub fn new(registry: Registry) -> Self {
-        Self::with_providers(registry, SystemHostResourceProvider, DockerRuntime::default())
+        Self::with_providers(
+            registry,
+            SystemHostResourceProvider,
+            DockerRuntime::default(),
+        )
     }
 
     pub fn with_host_resources(
