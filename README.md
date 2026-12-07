@@ -10,7 +10,7 @@ Software IA Container (SIC) aims to provide one application and control plane wh
 
 SIC must not mandate a specific AI provider, model, tool catalogue or runtime. It should work as a personal local setup and remain extensible enough for other users and community integrations.
 
-The core and user interface should remain available while models, tools and execution environments are started only when needed. Containers are preferred when they provide a useful isolation boundary, but they are not a universal requirement. Runtime selection should depend on each component's requirements and the capabilities of the host.
+The core and user interface should remain available while models, tools and execution environments are started only when needed. Containers are preferred when they provide a useful isolation boundary, but they are not a universal requirement. Runtime selection should depend on each component's requirements and the capabilities of the host. Runtime adapters expose explicit capabilities, and selection considers only healthy adapters that satisfy every requested capability.
 
 ## Goals
 
