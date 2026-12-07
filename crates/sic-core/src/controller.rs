@@ -73,6 +73,7 @@ impl LifecycleOperation {
 /// exact operation payload is captured in the approval ticket and compared
 /// before dispatch. Permissions are reloaded immediately before execution so
 /// a revocation made after approval still blocks the operation.
+#[allow(dead_code)]
 pub(crate) struct ExecutionResult<T> {
     pub value: T,
     pub audit_warning: Option<String>,
