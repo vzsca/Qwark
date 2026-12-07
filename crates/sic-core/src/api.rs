@@ -57,6 +57,7 @@ pub struct ApiState {
     model_manager: Option<Arc<ModelManager>>,
     chat: Option<Arc<ChatService>>,
     active_chat_requests: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
+    chat_generation_slots: Arc<Semaphore>,
 }
 
 impl ApiState {
@@ -129,6 +130,7 @@ impl ApiState {
             model_manager: None,
             chat: None,
             active_chat_requests: Arc::new(Mutex::new(HashMap::new())),
+            chat_generation_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_CHAT_GENERATIONS)),
         }
     }
 
@@ -241,6 +243,7 @@ impl ApiState {
 }
 
 static API_CONCURRENCY: Semaphore = Semaphore::const_new(32);
+const MAX_CONCURRENT_CHAT_GENERATIONS: usize = 2;
 
 pub fn router_with_storage(
     mut registry: Registry,
@@ -847,6 +850,19 @@ async fn delete_conversation(
     }
 }
 
+struct ActiveChatRequestGuard {
+    requests: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
+    request_id: String,
+}
+
+impl Drop for ActiveChatRequestGuard {
+    fn drop(&mut self) {
+        if let Ok(mut requests) = self.requests.lock() {
+            requests.remove(&self.request_id);
+        }
+    }
+}
+
 async fn send_message(
     State(state): State<ApiState>,
     Path(conversation_id): Path<String>,
@@ -862,6 +878,9 @@ async fn send_message(
         return Err(StatusCode::BAD_REQUEST);
     }
     let chat = state.chat.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let generation_permit = Arc::clone(&state.chat_generation_slots)
+        .try_acquire_owned()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
     let request_id = uuid::Uuid::new_v4().simple().to_string();
     let (events_tx, events_rx) = tokio::sync::mpsc::channel(32);
     let (cancel_tx, cancel_rx) = watch::channel(false);
@@ -871,9 +890,13 @@ async fn send_message(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .insert(request_id.clone(), cancel_tx);
 
-    let active_requests = Arc::clone(&state.active_chat_requests);
-    let task_request_id = request_id.clone();
+    let request_guard = ActiveChatRequestGuard {
+        requests: Arc::clone(&state.active_chat_requests),
+        request_id: request_id.clone(),
+    };
     tokio::spawn(async move {
+        let _request_guard = request_guard;
+        let _generation_permit = generation_permit;
         if let Err(error) = chat
             .send_message_with_events(
                 &conversation_id,
@@ -897,9 +920,6 @@ async fn send_message(
                     message: message.into(),
                 })
                 .await;
-        }
-        if let Ok(mut requests) = active_requests.lock() {
-            requests.remove(&task_request_id);
         }
     });
 
