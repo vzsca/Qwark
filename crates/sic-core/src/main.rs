@@ -401,10 +401,9 @@ async fn run() -> Result<(), Box<dyn Error>> {
             let runtime_config = RuntimeConfig::load(&runtime_path)?;
             tracing::info!(path = %runtime_path.display(), "Runtime configuration loaded");
 
-            let (operator_sessions, pairing_code) = sic_core::operator_session::OperatorSessions::new();
-            println!(
-                "Local operator pairing code (one-time; keep it private): {pairing_code}"
-            );
+            let (operator_sessions, pairing_code) =
+                sic_core::operator_session::OperatorSessions::new();
+            println!("Local operator pairing code (one-time; keep it private): {pairing_code}");
             let operator_sessions = Arc::new(operator_sessions);
 
             let address = SocketAddr::from(([127, 0, 0, 1], 4317));
