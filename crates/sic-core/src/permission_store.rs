@@ -518,7 +518,7 @@ mod tests {
 
     fn test_path() -> PathBuf {
         std::env::temp_dir().join(format!(
-            "sic-permissions-{}-{}.json",
+            "qwark-permissions-{}-{}.json",
             std::process::id(),
             NEXT_ID.fetch_add(1, Ordering::Relaxed)
         ))
