@@ -64,9 +64,9 @@ The memory service is a separate capability, not a second model-serving runtime.
 - workspace-scoped search and retrieval;
 - returning source identifiers and bounded excerpts.
 
-The memory service has its own persistent data volume and internal schema. It does not share the inference container's filesystem or model mount. It cannot choose a workspace or document scope on behalf of the user: the Core supplies an authorized scope with every request.
+The memory service has its own encrypted persistent Docker volume and internal schema. It does not share the inference container's filesystem or model mount. It cannot choose a workspace or document scope on behalf of the user: the Core supplies an authorized scope with every request.
 
-The original imported files remain under Core-managed storage. Derived text, chunks, embeddings and indexes are sensitive data too and must receive equivalent workspace access controls and encryption protection.
+Imported originals, extracted text, chunks, embeddings and indexes live in the memory service's dedicated persistent Docker volume, separate from model storage and mounted only into memory containers. That volume is encrypted at rest with workspace-scoped data keys. The Core owns the master-key boundary and brokers short-lived workspace keys to the memory service only after authorization; the service keeps them in process memory only while needed. The inference container never mounts this volume and never receives its keys.
 
 ## Data flow
 
@@ -83,8 +83,8 @@ The original imported files remain under Core-managed storage. Derived text, chu
 ### Document import and retrieval
 
 1. The user imports a file into a workspace through the Core.
-2. The Core verifies the workspace permission, validates the file, encrypts the original and stores it in the managed vault.
-3. The Core grants a narrowly scoped ingestion operation to the memory service. Plaintext is supplied only for the duration and scope required for parsing/indexing.
+2. The Core verifies workspace permissions, validates the file and streams it to the memory service over the private network using a scoped ingestion operation.
+3. The Core brokers the workspace data key to the memory service through a protected, short-lived channel. The memory service encrypts the original and derived data into its dedicated volume; plaintext and keys are not written to ordinary temporary files or logs.
 4. The memory service returns document IDs, indexing status and bounded metadata. The Core persists ownership, workspace scope, digest and audit events.
 5. On a chat retrieval request, the Core authorizes the workspace and document scope before asking memory to search.
 6. The Core validates returned source IDs against its own metadata and only then includes permitted excerpts in the inference request.
@@ -96,8 +96,8 @@ The original imported files remain under Core-managed storage. Derived text, chu
 - Use envelope encryption: a random data-encryption key per file or bounded data object, wrapped by a master key held through an OS-backed secret store where available.
 - Prefer Windows DPAPI, macOS Keychain and a supported Linux secret-service/keyring integration. Do not silently fall back to plaintext key files. If secure key storage is unavailable, require an explicit setup decision and clearly communicate the reduced protection.
 - Keep key material out of SQLite settings, container images, Docker environment variables, command lines, logs, crash reports and source control.
-- The Core performs decryption and brokers plaintext through bounded streams or short-lived protected staging. Do not persist decrypted copies in ordinary temporary directories.
-- Encrypt derived chunks, metadata containing sensitive content, embeddings and vector indexes, not only the original file. Evaluate whether the memory engine supports encrypted storage natively; otherwise isolate its volume and keep the encryption boundary in a Core-controlled service layer.
+- The Core brokers workspace-scoped data keys to the memory service only after checking the caller's permissions. The memory service decrypts only while processing an authorized request and keeps plaintext/keys in process memory; it must not persist decrypted copies in ordinary temporary directories. The inference container receives only the authorized excerpts needed for a specific generation, never a workspace key or full vault mount.
+- Encrypt derived chunks, metadata containing sensitive content, embeddings and vector indexes, not only the original file. If the selected vector engine cannot encrypt its index natively, wrap its persistence layer or use an encrypted volume whose key is brokered by the Core; do not silently store plaintext indexes.
 - Rotate keys by rewrapping data keys where possible. Record key version identifiers, never key material.
 - Be explicit about the limit: once plaintext is supplied to a running memory or inference process, that process can access it while processing. Encryption at rest does not protect data from a compromised service or host administrator.
 
