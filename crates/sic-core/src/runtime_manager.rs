@@ -30,7 +30,7 @@ impl RuntimeManager {
                 .iter()
                 .find(|status| status.kind == adapter.kind())?;
             (status.health == RuntimeHealth::Available
-                && adapter.capabilities().satisfies(requirements))
+                && status.capabilities.satisfies(requirements))
             .then(|| adapter.kind())
         })
     }
