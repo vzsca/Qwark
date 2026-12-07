@@ -237,7 +237,13 @@ impl RuntimeController {
             .audit_execution_start(&approved, "create_container")
             .await
         {
-            let _ = self.resources.release(&lease.id);
+            if let Err(release_error) = self.resources.release(&lease.id) {
+                tracing::error!(
+                    component = %component_id,
+                    error = %release_error,
+                    "Failed to release resource reservation after audit-start failure"
+                );
+            }
             return Err(error);
         }
 
@@ -277,10 +283,23 @@ impl RuntimeController {
                 })
             }
             Err(error) => {
-                self.resources.release(&lease.id)?;
-                let _audit_warning = self
+                if let Err(release_error) = self.resources.release(&lease.id) {
+                    tracing::error!(
+                        component = %component_id,
+                        error = %release_error,
+                        "Failed to release resource reservation after container creation failure"
+                    );
+                }
+                if let Some(audit_warning) = self
                     .audit_execution_result(&approved, "create_container", "failure")
-                    .await;
+                    .await
+                {
+                    tracing::error!(
+                        component = %component_id,
+                        error = %audit_warning,
+                        "Failed to record container creation failure in the audit log"
+                    );
+                }
                 Err(error.into())
             }
         }
@@ -395,9 +414,17 @@ impl RuntimeController {
                 })
             }
             Err(error) => {
-                let _audit_warning = self
+                if let Some(audit_warning) = self
                     .audit_execution_result(&approved, operation.as_str(), "failure")
-                    .await;
+                    .await
+                {
+                    tracing::error!(
+                        component = %component_id,
+                        operation = operation.as_str(),
+                        error = %audit_warning,
+                        "Failed to record runtime operation failure in the audit log"
+                    );
+                }
                 Err(error.into())
             }
         }
