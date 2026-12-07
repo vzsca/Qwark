@@ -13,7 +13,10 @@ use axum::{
     extract::{DefaultBodyLimit, Path, State},
     http::{Request, StatusCode, header},
     middleware::{self, Next},
-    response::{IntoResponse, Response, sse::{Event, KeepAlive, Sse}},
+    response::{
+        IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
     routing::{get, post},
 };
 use tokio::sync::{RwLock, Semaphore};
@@ -374,14 +377,8 @@ fn router_with_state(state: ApiState) -> Router {
         .route("/v1/models", get(list_models))
         .route("/v1/host/resources", get(host_resources))
         .route("/v1/runtimes", get(runtime_status))
-        .route(
-            "/v1/inference/requests",
-            post(request_inference_create),
-        )
-        .route(
-            "/v1/approvals/{approval_id}/approve",
-            post(approve_action),
-        )
+        .route("/v1/inference/requests", post(request_inference_create))
+        .route("/v1/approvals/{approval_id}/approve", post(approve_action))
         .route(
             "/v1/inference/requests/{approval_id}/execute",
             post(execute_inference_create),
@@ -656,11 +653,7 @@ async fn execute_inference_start(
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let result = controller
-        .execute_start(
-            &request.approval_id,
-            INFERENCE_COMPONENT_ID,
-            &container_id,
-        )
+        .execute_start(&request.approval_id, INFERENCE_COMPONENT_ID, &container_id)
         .await
         .map_err(|error| controller_status(&error))?;
     Ok(Json(serde_json::json!({
@@ -674,10 +667,11 @@ async fn create_conversation(
     Json(request): Json<ConversationCreateRequest>,
 ) -> Result<(StatusCode, Json<Conversation>), StatusCode> {
     let chat = state.chat.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let conversation = tokio::task::spawn_blocking(move || chat.create_conversation(&request.title))
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let conversation =
+        tokio::task::spawn_blocking(move || chat.create_conversation(&request.title))
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
     Ok((StatusCode::CREATED, Json(conversation)))
 }
 
