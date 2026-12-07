@@ -3,25 +3,15 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::process::Command;
 
-use crate::manifest::Permission;
+use crate::{manifest::Permission, permission::PermissionSet};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
-pub enum RuntimeKind {
-    Docker,
-    Podman,
-    Native,
-    VirtualMachine,
-    Remote,
-}
+pub enum RuntimeKind { Docker, Podman, Native, VirtualMachine, Remote }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum RuntimeHealth {
-    Available,
-    Unavailable,
-    Degraded,
-}
+pub enum RuntimeHealth { Available, Unavailable, Degraded }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RuntimeInfo {
@@ -64,9 +54,7 @@ pub struct DockerRuntime {
 }
 
 impl Default for DockerRuntime {
-    fn default() -> Self {
-        Self::new("docker")
-    }
+    fn default() -> Self { Self::new("docker") }
 }
 
 impl DockerRuntime {
@@ -83,11 +71,10 @@ impl DockerRuntime {
             .map_err(|error| RuntimeError::Operation(format!("unable to launch Docker CLI: {error}")))?;
 
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(RuntimeError::Operation(format!(
                 "Docker command failed ({}): {}",
                 output.status,
-                stderr.trim()
+                String::from_utf8_lossy(&output.stderr).trim()
             )));
         }
 
@@ -118,9 +105,9 @@ impl DockerRuntime {
     pub async fn start_container(
         &self,
         id: &str,
-        granted: &[Permission],
+        permissions: &PermissionSet,
     ) -> Result<(), RuntimeError> {
-        Self::require_container_permission(granted)?;
+        Self::require_container_permission(permissions)?;
         Self::validate_container_id(id)?;
         self.run(&["start", id]).await?;
         Ok(())
@@ -129,16 +116,16 @@ impl DockerRuntime {
     pub async fn stop_container(
         &self,
         id: &str,
-        granted: &[Permission],
+        permissions: &PermissionSet,
     ) -> Result<(), RuntimeError> {
-        Self::require_container_permission(granted)?;
+        Self::require_container_permission(permissions)?;
         Self::validate_container_id(id)?;
         self.run(&["stop", "--time", "10", id]).await?;
         Ok(())
     }
 
-    fn require_container_permission(granted: &[Permission]) -> Result<(), RuntimeError> {
-        if granted.contains(&Permission::ContainerManagement) {
+    fn require_container_permission(permissions: &PermissionSet) -> Result<(), RuntimeError> {
+        if permissions.allows(&Permission::ContainerManagement) {
             Ok(())
         } else {
             Err(RuntimeError::PermissionDenied(
@@ -158,9 +145,7 @@ impl DockerRuntime {
 
 #[async_trait]
 impl RuntimeAdapter for DockerRuntime {
-    fn kind(&self) -> RuntimeKind {
-        RuntimeKind::Docker
-    }
+    fn kind(&self) -> RuntimeKind { RuntimeKind::Docker }
 
     async fn health(&self) -> Result<RuntimeInfo, RuntimeError> {
         match self.run(&["info", "--format", "{{.ServerVersion}}"]).await {
@@ -195,9 +180,9 @@ mod tests {
 
     #[test]
     fn requires_explicit_container_permission() {
-        assert!(DockerRuntime::require_container_permission(&[]).is_err());
-        assert!(DockerRuntime::require_container_permission(&[
-            Permission::ContainerManagement
-        ]).is_ok());
+        assert!(DockerRuntime::require_container_permission(&PermissionSet::default()).is_err());
+        let mut permissions = PermissionSet::default();
+        permissions.grant(Permission::ContainerManagement);
+        assert!(DockerRuntime::require_container_permission(&permissions).is_ok());
     }
 }
