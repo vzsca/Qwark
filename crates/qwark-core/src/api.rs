@@ -422,6 +422,8 @@ pub fn router_with_runtime_config_and_component_root_and_permissions(
     )
 }
 
+mod ui_pages;
+
 fn router_with_state(state: ApiState) -> Router {
     state.runtime.start_monitor();
     state.start_registry_monitor();
@@ -433,6 +435,7 @@ fn router_with_state(state: ApiState) -> Router {
         .route("/skills-tools", get(ui_skills_tools))
         .route("/chat/{conversation_id}", get(ui_chat_conversation))
         .route("/assets/{*path}", get(ui_asset))
+        .merge(ui_pages::router())
         .route("/health", get(health))
         .route("/v1/auth/status", get(auth_status))
         .route("/v1/auth/register", post(auth_register))
@@ -1353,9 +1356,10 @@ const UI_ASSETS: &[(&str, &str, &str)] = &[
 /// Paths that serve the workspace shell or its static files. They carry no user
 /// data, so they are reachable before sign-in; everything under `/v1` is not.
 fn is_ui_path(path: &str) -> bool {
-    matches!(path, "/" | "/models" | "/status" | "/skills-tools")
+    matches!(path, "/" | "/signin" | "/dashboard" | "/models" | "/status" | "/health" | "/skills-tools" | "/settings" | "/library" | "/skills" | "/tools")
         || path.starts_with("/chat/")
         || path.starts_with("/assets/")
+        || path.starts_with("/pages-assets/")
 }
 
 async fn ui_asset(Path(path): Path<String>) -> Response {

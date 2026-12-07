@@ -14,9 +14,9 @@ async function mountCurrentPage() {
   const root = $("page");
   const page = root?.dataset.page;
   if (!page || !/^[a-z-]+$/.test(page)) throw Error("Unknown Qwark page.");
-  const titles = { chat: "Chat", models: "Models", "skills-tools": "Skills & tools", status: "Qwark Health" };
+  const titles = { chat: "Chat", dashboard: "Dashboard", models: "Models", "skills-tools": "Skills & tools", status: "Qwark Health", settings: "Settings", library: "Library", skills: "Skills", tools: "Tools" };
   setTitle(titles[page] || "Qwark");
-  const module = await import(`./pages/${page}.js`);
+  const module = await import(["dashboard","settings","library","skills","tools"].includes(page) ? `/pages-assets/js/pages/${page}.js` : `./pages/${page}.js`);
   await module.mount(root, { id: root.dataset.conversationId || null });
   pageMounted = true;
 }

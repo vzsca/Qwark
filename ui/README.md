@@ -1,17 +1,19 @@
 # Qwark workspace UI
 
-The UI is served by Qwark Core as **separate HTML document navigations**. Each route returns the shared shell from `index.html` with one page fragment inserted by Core; the browser performs a normal navigation when a sidebar link is followed. Page content, stylesheets and JavaScript modules remain separate files.
+Qwark Core serves a multi-page local web application. Each URL is a separate HTML document navigation; the shared shell and navigation are reused, while page markup, styles and JavaScript modules remain separate.
 
-| URL | Page fragment | Stylesheet | Module |
-|---|---|---|---|
-| `/` | `pages/chat.html` | `css/chat.css` | `js/pages/chat.js` |
-| `/chat/<uuid>` | `pages/chat.html` | `css/chat.css` | `js/pages/chat.js` |
-| `/skills-tools` | `pages/skills-tools.html` | `css/skills-tools.css` | `js/pages/skills-tools.js` |
-| `/models` | `pages/models.html` | `css/models.css` | `js/pages/models.js` |
-| `/status` | `pages/status.html` | `css/status.css` | `js/pages/status.js` |
+| Route | Page |
+|---|---|
+| `/signin` | Sign in / first-run account setup |
+| `/dashboard` | Workspace dashboard |
+| `/` and `/chat/<uuid>` | New or existing conversation |
+| `/models` | Local model management |
+| `/library` | Knowledge base |
+| `/skills` | Installed skills |
+| `/tools` | Installed tools |
+| `/health` | Core and host health |
+| `/settings` | Application settings |
 
-`index.html` is the shared document template (authentication screen, sidebar, header and approval dialog). Core inserts the selected page fragment and fills the page metadata before returning the document. `css/base.css` and the shared JavaScript modules provide common behavior.
+Shared layout is in `index.html`; authentication has its own document under `signin/`. Each page has its own fragment, stylesheet and module. Some pages are UI workspaces whose backend functionality is not implemented yet.
 
-Each page module exports `mount(root, params)`. Only the module for the requested page is loaded. Conversation IDs are kept in `/chat/<uuid>` so direct links and browser refreshes reopen the same conversation.
-
-When adding a UI file, register it in `UI_ASSETS` in `crates/qwark-core/src/api.rs`. A unit test checks that every UI source file (except this README and the shared `index.html` template) is embedded.
+New page assets are served from `/pages-assets/` by `api/ui_pages.rs`; existing page assets remain embedded by `api.rs`.

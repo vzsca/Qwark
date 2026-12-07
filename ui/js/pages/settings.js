@@ -1,0 +1,1 @@
+import {api} from "../core.js";export async function mount(){document.getElementById("settings-signout")?.addEventListener("click",async()=>{try{await api("/v1/auth/logout",{method:"POST"});}finally{location.replace("/signin");}});}
