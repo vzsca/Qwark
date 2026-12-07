@@ -554,7 +554,11 @@ mod tests {
         let mut value = spec();
         value.resources.gpu_memory_bytes = 1024;
         let error = DockerRuntime::build_create_args(&value).unwrap_err();
-        assert!(error.to_string().contains("does not support GPU memory limits"));
+        assert!(
+            error
+                .to_string()
+                .contains("does not support GPU memory limits")
+        );
     }
 
     #[test]
