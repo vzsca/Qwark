@@ -303,7 +303,7 @@ impl LocalAuth {
         }
 
         let recovery_codes = (0..10)
-            .map(|_| random_hex(8).map(|code| code.to_ascii_uppercase()))
+            .map(|_| random_hex(16).map(|code| code.to_ascii_uppercase()))
             .collect::<Result<Vec<_>, _>>()?;
         for recovery_code in &recovery_codes {
             let normalized = recovery_code.to_ascii_lowercase();
@@ -469,7 +469,7 @@ fn verify_two_factor_code(
         .filter(|character| *character != '-')
         .collect::<String>()
         .to_ascii_lowercase();
-    if normalized.len() != 16 || !normalized.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if normalized.len() != 32 || !normalized.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Ok(false);
     }
     let changed = connection.execute(
