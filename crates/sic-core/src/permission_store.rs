@@ -9,7 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    manifest::{valid_id, ComponentManifest, Permission},
+    manifest::{ComponentManifest, Permission, valid_id},
     permission::PermissionSet,
 };
 
@@ -119,7 +119,10 @@ impl PermissionStore {
         if !valid_id(component_id) {
             return Err(PermissionStoreError::InvalidComponentId);
         }
-        let mut data = self.data.lock().map_err(|_| PermissionStoreError::LockPoisoned)?;
+        let mut data = self
+            .data
+            .lock()
+            .map_err(|_| PermissionStoreError::LockPoisoned)?;
         let was_requested = data
             .requested
             .get(component_id)
@@ -142,7 +145,10 @@ impl PermissionStore {
         if !valid_id(component_id) {
             return Err(PermissionStoreError::InvalidComponentId);
         }
-        let mut data = self.data.lock().map_err(|_| PermissionStoreError::LockPoisoned)?;
+        let mut data = self
+            .data
+            .lock()
+            .map_err(|_| PermissionStoreError::LockPoisoned)?;
         let removed = data
             .granted
             .get_mut(component_id)
@@ -176,7 +182,10 @@ impl PermissionStore {
     pub fn pending_requests(
         &self,
     ) -> Result<BTreeMap<String, Vec<Permission>>, PermissionStoreError> {
-        let data = self.data.lock().map_err(|_| PermissionStoreError::LockPoisoned)?;
+        let data = self
+            .data
+            .lock()
+            .map_err(|_| PermissionStoreError::LockPoisoned)?;
         let mut pending = BTreeMap::new();
         for (component_id, requested) in &data.requested {
             let granted = data.granted.get(component_id);
