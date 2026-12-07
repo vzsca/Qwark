@@ -204,7 +204,7 @@ The repository contains an initial technical foundation. Technologies and integr
 | Podman / native / VM adapters | To be evaluated and implemented incrementally |
 | Model adapters | To be designed |
 | Tool and skill execution | To be specified |
-| Permissions and isolation | Persistent request/grant/revoke store; expiring one-time approval queue and append-only local audit log are library primitives; no UI/API/runtime integration |
+| Permissions and isolation | Persistent permission store, expiring approval queue, append-only audit log and permission/approval-gated runtime controller; no UI/API/AI-dispatch integration |
 | Resource management | Not started |
 | Tests, documentation and examples | Initial unit tests, CI, architecture documentation and a skill example |
 
@@ -259,7 +259,9 @@ cargo run -p sic-core -- --version
 
 Docker lifecycle methods are not exposed through the HTTP API. The adapter can check Docker Engine availability, list containers, create containers with a fixed restrictive profile, and start, stop or remove a container by ID. A runtime-neutral `ContainerRuntimeAdapter` contract keeps the lifecycle API independent of Docker. Creation and lifecycle operations require an explicitly granted `container_management` permission. A manifest request never grants a permission automatically. The persistent permission store records component-scoped requests, approvals and revocations, but is not yet connected to the CLI, HTTP API or runtime dispatcher.
 
-The core also provides an append-only JSONL audit log and an in-memory approval queue for sensitive actions. Approval requests capture the proposed JSON payload, require an explicit operator decision, expire within 15 minutes and can be consumed only once. Pending approvals are lost when the process exits. These are library-level primitives only: they are not connected to the permission store or execution dispatcher, actor identities are not authenticated, and the audit log is not tamper-proof or protected by cross-process locking. A caller must verify persistent permission grants separately and execute only the exact payload returned by the approval queue.
+The core provides an append-only JSONL audit log, an in-memory approval queue and a `RuntimeController` that connects them to the persistent permission store and container runtime adapter. Runtime mutations require an existing `container_management` grant and a separate explicit approval. Tickets expire within 15 minutes, are bound to the exact operation payload, and can be consumed once. Grants are reloaded immediately before dispatch, so revoking a permission after approval still blocks execution. Runtime dispatch start and completion are audited. Pending approvals are lost when the process exits.
+
+The controller is currently an internal library boundary only: it is not wired to startup, the CLI, HTTP API or AI/tool dispatcher. Actor identities are caller-supplied and are not authenticated. The audit log is not tamper-proof or protected by cross-process locking. Do not expose this controller to untrusted callers until API authentication and request-origin protections are implemented.
 
 Container creation currently requires a locally available image pinned by SHA-256 digest. It disables networking, uses a read-only root filesystem, drops all Linux capabilities, enables `no-new-privileges`, runs as a non-root numeric user, and applies fixed CPU, memory, PID and file-descriptor limits. Only a restricted temporary filesystem is writable. Host mounts, published ports and privileged mode are not exposed by this initial API. Docker CLI calls have a 30-second timeout and bounded output. Container JSON logs are rotated at 10 MiB per file with at most three files. This is a hardened starting profile, not a complete sandbox; daemon access and the host kernel remain trusted parts of the security boundary.
 
