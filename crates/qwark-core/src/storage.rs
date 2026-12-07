@@ -81,6 +81,7 @@ impl AppPaths {
             ));
         }
         let root = fs::canonicalize(root)?;
+        restrict_directory_permissions(&root)?;
 
         let paths = Self {
             database: root.join("state.sqlite3"),
@@ -117,6 +118,17 @@ fn restrict_directory_permissions(path: &Path) -> std::io::Result<()> {
 
 #[cfg(not(unix))]
 fn restrict_directory_permissions(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn restrict_file_permissions(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn restrict_file_permissions(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -179,6 +191,7 @@ impl AppStorage {
         }
 
         let connection = Connection::open(&paths.database)?;
+        restrict_file_permissions(&paths.database)?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         connection.execute_batch(
             "PRAGMA foreign_keys = ON;
@@ -704,6 +717,12 @@ mod tests {
         let storage = AppStorage::open(&paths).unwrap();
         assert!(storage.list_models().unwrap().is_empty());
         assert!(paths.database.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&paths.root).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(fs::metadata(&paths.database).unwrap().permissions().mode() & 0o777, 0o600);
+        }
         drop(storage);
         fs::remove_dir_all(paths.root).unwrap();
     }
