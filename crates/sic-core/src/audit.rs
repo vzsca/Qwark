@@ -112,7 +112,7 @@ impl AuditLog {
     /// Opens an append-only JSONL audit log. The parent directory must already exist.
     /// The file is capped at 64 MiB. Archiving remains an explicit operator action.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, AuditError> {
-        let path = path.into();
+        let path = resolve_file_path(path.into())?;
         match fs::symlink_metadata(&path) {
             Ok(metadata) => Self::validate_metadata(&metadata)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -278,6 +278,14 @@ impl AuditLog {
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+fn resolve_file_path(path: PathBuf) -> Result<PathBuf, AuditError> {
+    let file_name = path.file_name().ok_or_else(|| {
+        AuditError::InvalidLog("audit path must name a file".into())
+    })?;
+    let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    Ok(parent.canonicalize()?.join(file_name))
 }
 
 fn hash_hex(bytes: &[u8]) -> String {
