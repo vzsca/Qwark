@@ -1058,7 +1058,7 @@ mod tests {
             &sessions,
             &credentials.token,
             false,
-            Some(&credentials.csrf_token)
+            Some(&csrf_token)
         ));
     }
 
@@ -1252,7 +1252,7 @@ mod tests {
                     .header(header::HOST, "127.0.0.1:4317")
                     .header(
                         header::AUTHORIZATION,
-                        format!("Bearer {}", credentials.token),
+                        format!("Bearer {token}"),
                     )
                     .body(Body::empty())
                     .unwrap(),
