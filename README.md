@@ -195,11 +195,11 @@ The repository contains an initial technical foundation. Technologies and integr
 | Vision and overall architecture | Under design |
 | Rust core and local API | Loopback API and read-only registry |
 | Permission policy | Explicit grants are separate from manifest requests |
-| Docker adapter | Engine health check, container listing and permission-gated start/stop |
+| Docker adapter | Engine health check, container listing, restrictive creation and permission-gated start/stop/removal |
 | User interface | Not started |
 | Component registry and manifest | Initial `sic/v1` schema, local discovery and declared dependencies |
 | Component manager | Controlled local installation, listing, dependency ordering and protected uninstall |
-| Runtime abstraction | Initial contract defined |
+| Runtime abstraction | Runtime-neutral container lifecycle contract implemented for Docker |
 | Docker orchestration | Initial CLI adapter; hardening and integration tests remain |
 | Podman / native / VM adapters | To be evaluated and implemented incrementally |
 | Model adapters | To be designed |
@@ -257,9 +257,9 @@ cargo run -p sic-core -- --version
 - `GET /health`: service health.
 - `GET /v1/components`: discovered and validated component manifests.
 
-Docker lifecycle methods are not exposed through the HTTP API. The adapter can check Docker Engine availability, list containers, create containers with a fixed restrictive profile, and start or stop a container by ID. Creation and lifecycle operations require an explicitly granted `container_management` permission. A manifest request never grants a permission automatically.
+Docker lifecycle methods are not exposed through the HTTP API. The adapter can check Docker Engine availability, list containers, create containers with a fixed restrictive profile, and start, stop or remove a container by ID. A runtime-neutral `ContainerRuntimeAdapter` contract keeps the lifecycle API independent of Docker. Creation and lifecycle operations require an explicitly granted `container_management` permission. A manifest request never grants a permission automatically.
 
-Container creation currently requires a locally available image pinned by SHA-256 digest. It disables networking, uses a read-only root filesystem, drops all Linux capabilities, enables `no-new-privileges`, runs as a non-root numeric user, and applies fixed CPU, memory, PID and file-descriptor limits. Only a restricted temporary filesystem is writable. Host mounts, published ports and privileged mode are not exposed by this initial API. Docker CLI calls have a 30-second timeout and bounded output. This is a hardened starting profile, not a complete sandbox; daemon access and the host kernel remain trusted parts of the security boundary.
+Container creation currently requires a locally available image pinned by SHA-256 digest. It disables networking, uses a read-only root filesystem, drops all Linux capabilities, enables `no-new-privileges`, runs as a non-root numeric user, and applies fixed CPU, memory, PID and file-descriptor limits. Only a restricted temporary filesystem is writable. Host mounts, published ports and privileged mode are not exposed by this initial API. Docker CLI calls have a 30-second timeout and bounded output. Container JSON logs are rotated at 10 MiB per file with at most three files. This is a hardened starting profile, not a complete sandbox; daemon access and the host kernel remain trusted parts of the security boundary.
 
 ## Roadmap
 
