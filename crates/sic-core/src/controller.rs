@@ -223,10 +223,12 @@ impl RuntimeController {
                     Ok(mut leases) => {
                         leases.insert(container_id.clone(), lease.id.clone());
                     }
-                    Err(error) => {
+                    Err(_) => {
                         // The container exists, so retain its reservation rather
                         // than releasing capacity that may already be in use.
-                        return Err(error);
+                        let warning = Some("container was created but its resource lease could not be indexed because the tracking lock is poisoned".to_owned());
+                        let audit_warning = self.audit_execution_result(&approved, "create_container", "success").await;
+                        return Ok(ExecutionResult { value: container_id, audit_warning: audit_warning.or(warning) });
                     }
                 }
                 let audit_warning = self.audit_execution_result(&approved, "create_container", "success").await;
@@ -260,7 +262,7 @@ impl RuntimeController {
         approval_id: &str,
         component_id: &str,
         container_id: &str,
-    ) -> Result<(), ControllerError> {
+    ) -> Result<ExecutionResult<()>, ControllerError> {
         self.execute_lifecycle(
             approval_id,
             component_id,
@@ -275,7 +277,7 @@ impl RuntimeController {
         approval_id: &str,
         component_id: &str,
         container_id: &str,
-    ) -> Result<(), ControllerError> {
+    ) -> Result<ExecutionResult<()>, ControllerError> {
         self.execute_lifecycle(
             approval_id,
             component_id,
