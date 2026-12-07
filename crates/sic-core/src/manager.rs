@@ -7,7 +7,7 @@ use std::{
 
 use thiserror::Error;
 
-use crate::{manifest::{ComponentManifest, MAX_MANIFEST_BYTES, valid_id}, permission_store::{PermissionStore, PermissionStoreError}};
+use crate::{manifest::{ComponentManifest, MAX_MANIFEST_BYTES, parse_manifest, valid_id}, permission_store::{PermissionStore, PermissionStoreError}};
 
 const MAX_PACKAGE_FILES: usize = 2_048;
 const MAX_PACKAGE_ENTRIES: usize = 8_192;
@@ -95,11 +95,7 @@ impl ComponentManager {
             return Err(ComponentManagerError::UnsupportedEntry(manifest_path));
         }
         let manifest_text = read_bounded_file(&manifest_path, MAX_MANIFEST_BYTES)?;
-        let manifest: ComponentManifest = serde_yaml::from_str(&manifest_text)
-            .map_err(|error| ComponentManagerError::InvalidManifest(error.to_string()))?;
-        manifest
-            .validate()
-            .map_err(ComponentManagerError::InvalidManifest)?;
+        let manifest = parse_manifest(&manifest_text).map_err(ComponentManagerError::InvalidManifest)?;
 
         let installed = self.list()?;
         if installed.contains_key(&manifest.id) {
@@ -143,9 +139,7 @@ impl ComponentManager {
             return Err(ComponentManagerError::InvalidManifest("staged manifest failed validation".into()));
         }
         let staged_text = read_bounded_file(&staged_manifest_path, MAX_MANIFEST_BYTES)?;
-        let staged_parsed: ComponentManifest = serde_yaml::from_str(&staged_text)
-            .map_err(|error| ComponentManagerError::InvalidManifest(error.to_string()))?;
-        staged_parsed.validate().map_err(ComponentManagerError::InvalidManifest)?;
+        let staged_parsed = parse_manifest(&staged_text).map_err(ComponentManagerError::InvalidManifest)?;
         if staged_parsed.id != manifest.id {
             let _ = fs::remove_dir_all(&staging);
             return Err(ComponentManagerError::InvalidManifest("staged manifest identity changed during installation".into()));
@@ -192,8 +186,7 @@ impl ComponentManager {
                 continue;
             }
             let contents = match read_bounded_file(&path, MAX_MANIFEST_BYTES) { Ok(contents) => contents, Err(_) => continue };
-            let manifest: ComponentManifest = match serde_yaml::from_str(&contents) { Ok(manifest) => manifest, Err(_) => continue };
-            if manifest.validate().is_err() { continue; }
+            let manifest = match parse_manifest(&contents) { Ok(manifest) => manifest, Err(_) => continue };
             if manifest.id != name {
                 continue;
             }
