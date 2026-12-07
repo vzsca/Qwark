@@ -1,8 +1,8 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        atomic::{AtomicU64, Ordering},
         Mutex,
+        atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::{
     audit::{AuditEvent, AuditLog},
-    manifest::{valid_id, Permission},
+    manifest::{Permission, valid_id},
 };
 
 const MAX_APPROVAL_TTL_MS: u64 = 15 * 60 * 1000;
@@ -75,8 +75,11 @@ impl ApprovalQueue {
         payload: Value,
         ttl_ms: u64,
     ) -> Result<PendingApproval, ApprovalError> {
-        if !valid_id(component_id) || summary.trim().is_empty()
-            || summary.len() > 500 || ttl_ms == 0 || ttl_ms > MAX_APPROVAL_TTL_MS
+        if !valid_id(component_id)
+            || summary.trim().is_empty()
+            || summary.len() > 500
+            || ttl_ms == 0
+            || ttl_ms > MAX_APPROVAL_TTL_MS
         {
             return Err(ApprovalError::InvalidRequest(
                 "component ID, summary or expiry is invalid (maximum expiry is 15 minutes)".into(),
@@ -95,14 +98,14 @@ impl ApprovalQueue {
         };
 
         self.audit.append(&AuditEvent::new(
-                "action_approval_requested",
-                Some(component_id.to_owned()),
-                "sensitive_action",
-                "pending",
-                "component",
-                Some(id.clone()),
-                "A sensitive action is awaiting explicit operator approval",
-            )?)?;
+            "action_approval_requested",
+            Some(component_id.to_owned()),
+            "sensitive_action",
+            "pending",
+            "component",
+            Some(id.clone()),
+            "A sensitive action is awaiting explicit operator approval",
+        )?)?;
 
         self.pending
             .lock()
@@ -120,9 +123,14 @@ impl ApprovalQueue {
 
     pub fn approve(&self, id: &str, actor: &str) -> Result<bool, ApprovalError> {
         if actor.trim().is_empty() || actor.len() > 128 {
-            return Err(ApprovalError::InvalidRequest("invalid approval actor".into()));
+            return Err(ApprovalError::InvalidRequest(
+                "invalid approval actor".into(),
+            ));
         }
-        let mut pending = self.pending.lock().map_err(|_| ApprovalError::LockPoisoned)?;
+        let mut pending = self
+            .pending
+            .lock()
+            .map_err(|_| ApprovalError::LockPoisoned)?;
         let Some(record) = pending.get_mut(id) else {
             return Ok(false);
         };
@@ -221,7 +229,10 @@ impl ApprovalQueue {
     }
 
     pub fn list_pending(&self) -> Result<Vec<PendingApproval>, ApprovalError> {
-        let pending = self.pending.lock().map_err(|_| ApprovalError::LockPoisoned)?;
+        let pending = self
+            .pending
+            .lock()
+            .map_err(|_| ApprovalError::LockPoisoned)?;
         let now = now_ms();
         Ok(pending
             .values()
@@ -243,7 +254,11 @@ fn now_ms() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, path::PathBuf, sync::atomic::{AtomicU64, Ordering}};
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
 
     static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
 
@@ -260,13 +275,15 @@ mod tests {
     fn action_requires_approval_and_is_consumed_once() {
         let (audit, path) = audit_log();
         let queue = ApprovalQueue::new(audit);
-        let request = queue.request(
-            "demo-tool",
-            Permission::FilesystemWrite,
-            "Write a generated report",
-            serde_json::json!({"path":"report.txt","content":"example"}),
-            60_000,
-        ).unwrap();
+        let request = queue
+            .request(
+                "demo-tool",
+                Permission::FilesystemWrite,
+                "Write a generated report",
+                serde_json::json!({"path":"report.txt","content":"example"}),
+                60_000,
+            )
+            .unwrap();
 
         assert!(queue.take_approved(&request.id).unwrap().is_none());
         assert!(queue.approve(&request.id, "local_user").unwrap());
@@ -282,13 +299,15 @@ mod tests {
     fn denied_action_cannot_be_consumed() {
         let (audit, path) = audit_log();
         let queue = ApprovalQueue::new(audit);
-        let request = queue.request(
-            "demo-tool",
-            Permission::Network,
-            "Call an external endpoint",
-            serde_json::json!({"url":"https://example.invalid"}),
-            60_000,
-        ).unwrap();
+        let request = queue
+            .request(
+                "demo-tool",
+                Permission::Network,
+                "Call an external endpoint",
+                serde_json::json!({"url":"https://example.invalid"}),
+                60_000,
+            )
+            .unwrap();
         assert!(queue.deny(&request.id, "local_user").unwrap());
         assert!(queue.take_approved(&request.id).unwrap().is_none());
         let _ = fs::remove_file(path);
@@ -298,20 +317,28 @@ mod tests {
     fn rejects_unbounded_expiry_and_empty_summaries() {
         let (audit, path) = audit_log();
         let queue = ApprovalQueue::new(audit);
-        assert!(queue.request(
-            "demo-tool",
-            Permission::Network,
-            "",
-            serde_json::Value::Null,
-            60_000,
-        ).is_err());
-        assert!(queue.request(
-            "demo-tool",
-            Permission::Network,
-            "Long-lived approval",
-            serde_json::Value::Null,
-            MAX_APPROVAL_TTL_MS + 1,
-        ).is_err());
+        assert!(
+            queue
+                .request(
+                    "demo-tool",
+                    Permission::Network,
+                    "",
+                    serde_json::Value::Null,
+                    60_000,
+                )
+                .is_err()
+        );
+        assert!(
+            queue
+                .request(
+                    "demo-tool",
+                    Permission::Network,
+                    "Long-lived approval",
+                    serde_json::Value::Null,
+                    MAX_APPROVAL_TTL_MS + 1,
+                )
+                .is_err()
+        );
         let _ = fs::remove_file(path);
     }
 }
