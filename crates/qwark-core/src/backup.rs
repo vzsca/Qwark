@@ -196,8 +196,12 @@ impl BackupManager {
         let rollback = self.paths.root.join(format!(".rollback-{}", Uuid::new_v4()));
         fs::create_dir(&stage)?;
         fs::create_dir(&rollback)?;
+        let names = ["state.sqlite3", "models", "logs"];
+        let mut moved_old: Vec<&str> = Vec::new();
+        let mut installed: Vec<&str> = Vec::new();
+
         let result = (|| {
-            for name in ["state.sqlite3", "models", "logs"] {
+            for name in names {
                 let from = source.join(name);
                 let to = stage.join(name);
                 if from.is_dir() {
@@ -208,29 +212,17 @@ impl BackupManager {
                 }
             }
 
-            let names = ["state.sqlite3", "models", "logs"];
-            let mut moved_old = Vec::new();
-            let mut installed = Vec::new();
+            // Preserve the current installation until every replacement is
+            // staged. Any failed rename is rolled back below.
             for name in names {
                 let current = self.paths.root.join(name);
                 if current.exists() {
-                    let saved = rollback.join(name);
-                    fs::rename(&current, &saved)?;
+                    fs::rename(&current, rollback.join(name))?;
                     moved_old.push(name);
                 }
             }
             for name in names {
-                let staged = stage.join(name);
-                if let Err(error) = fs::rename(&staged, self.paths.root.join(name)) {
-                    for installed_name in installed.iter().rev() {
-                        let _ = fs::remove_dir_all(self.paths.root.join(installed_name));
-                        let _ = fs::remove_file(self.paths.root.join(installed_name));
-                    }
-                    for old_name in moved_old.iter().rev() {
-                        let _ = fs::rename(rollback.join(old_name), self.paths.root.join(old_name));
-                    }
-                    return Err(BackupError::Io(error));
-                }
+                fs::rename(stage.join(name), self.paths.root.join(name))?;
                 installed.push(name);
             }
             Ok(())
@@ -245,6 +237,17 @@ impl BackupManager {
                 Ok(())
             }
             Err(error) => {
+                for name in installed.iter().rev() {
+                    let target = self.paths.root.join(name);
+                    if target.is_dir() {
+                        let _ = fs::remove_dir_all(&target);
+                    } else {
+                        let _ = fs::remove_file(&target);
+                    }
+                }
+                for name in moved_old.iter().rev() {
+                    let _ = fs::rename(rollback.join(name), self.paths.root.join(name));
+                }
                 let _ = fs::remove_dir_all(&rollback);
                 Err(error)
             }
