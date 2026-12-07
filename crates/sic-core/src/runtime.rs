@@ -257,9 +257,10 @@ impl DockerRuntime {
         if spec.resources.cpu_millis == 0
             || spec.resources.memory_bytes == 0
             || spec.resources.pids == 0
+            || spec.resources.gpu_memory_bytes > 0
         {
             return Err(RuntimeError::InvalidContainerSpec(
-                "CPU, memory and PID limits must be non-zero".into(),
+                "CPU, memory and PID limits must be non-zero; this Docker adapter does not support GPU memory limits".into(),
             ));
         }
         let cpu_limit = format!("{:.3}", spec.resources.cpu_millis as f64 / 1_000.0);
