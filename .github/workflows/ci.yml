@@ -57,19 +57,19 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo run --locked -p sic-core -- --help
-          cargo run -p sic-core -- --version
-          SIC_COMPONENTS_DIR=relative-path cargo run -p sic-core -- components --help
-          SIC_COMPONENTS_DIR=relative-path cargo run -p sic-core -- components install --help
-          SIC_COMPONENTS_DIR=relative-path cargo run -p sic-core -- components list --help
-          if SIC_COMPONENTS_DIR=relative-path cargo run -p sic-core -- components list; then
+          cargo run --locked -p sic-core -- --version
+          SIC_COMPONENTS_DIR=relative-path cargo run --locked -p sic-core -- components --help
+          SIC_COMPONENTS_DIR=relative-path cargo run --locked -p sic-core -- components install --help
+          SIC_COMPONENTS_DIR=relative-path cargo run --locked -p sic-core -- components list --help
+          if SIC_COMPONENTS_DIR=relative-path cargo run --locked -p sic-core -- components list; then
             echo "CLI unexpectedly accepted a relative SIC_COMPONENTS_DIR"
             exit 1
           fi
-          if cargo run -p sic-core -- unknown-command; then
+          if cargo run --locked -p sic-core -- unknown-command; then
             echo "CLI unexpectedly accepted an unknown command"
             exit 1
           fi
-          cargo run -p sic-core -- components list
-          cargo run -p sic-core -- components install ./examples/hello-skill
-          cargo run -p sic-core -- components order
-          cargo run -p sic-core -- components uninstall hello-skill
+          cargo run --locked -p sic-core -- components list
+          cargo run --locked -p sic-core -- components install ./examples/hello-skill
+          cargo run --locked -p sic-core -- components order
+          cargo run --locked -p sic-core -- components uninstall hello-skill
