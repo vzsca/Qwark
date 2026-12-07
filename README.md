@@ -230,7 +230,7 @@ The `examples/hello-skill` directory demonstrates the manifest format but is not
 
 ### Component CLI
 
-The component manager installs a local package directory containing `component.yaml` or `component.yml`. It validates the manifest and declared dependencies, copies regular files to a staging directory using no-follow opens and owner-only file permissions, revalidates the staged manifest, then renames it into place. Invalid installed manifests are skipped by listing so one corrupt package does not block unrelated management; a corrupt package can still be removed. CLI uninstall removes all stored permission requests and grants before deleting the package. It does not execute package code, download packages, pull container images or grant permissions.
+The component manager installs a local package directory containing `component.yaml` or `component.yml`. It validates the manifest and declared dependencies, rejects YAML anchors and aliases to prevent alias-expansion amplification, copies regular files to a private staging directory using bounded no-follow opens and owner-only file permissions, revalidates the staged manifest, then renames it into place. Invalid installed manifests are skipped by listing so one corrupt package does not block unrelated management; a corrupt package can still be removed. CLI uninstall removes all stored permission requests and grants before deleting the package. It does not execute package code, download packages, pull container images or grant permissions.
 
 Initial package limits are 2,048 files, 8,192 directory entries, 256 MiB total size, a 1 MiB manifest and 32 directory levels. Symbolic links and unsupported filesystem entries are rejected.
 
