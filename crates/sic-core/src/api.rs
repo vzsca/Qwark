@@ -928,7 +928,11 @@ mod tests {
         );
         state.start_registry_monitor();
         for _ in 0..50 {
-            let component_loaded = state.components().await.len() == 1;
+            let component_loaded = state
+                .components()
+                .await
+                .iter()
+                .any(|component| component.id == "sample-skill");
             let permission_request_recorded = permissions
                 .pending_requests()
                 .unwrap()
@@ -939,8 +943,12 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
 
-        assert_eq!(state.components().await.len(), 1);
-        assert_eq!(state.components().await[0].id, "sample-skill");
+        let components = state.components().await;
+        assert_eq!(components.len(), 2);
+        assert!(components.iter().any(|component| component.id == "sample-skill"));
+        assert!(components
+            .iter()
+            .any(|component| component.id == INFERENCE_COMPONENT_ID));
         permissions
             .approve("sample-skill", Permission::Network)
             .unwrap();
