@@ -17,7 +17,7 @@ The manifest declares a runtime, requested permissions and optional component de
 
 `ComponentManager` installs a local package directory containing `component.yaml` into the configured component root. Installation validates the manifest, verifies that declared dependencies are already installed, copies files to a staging directory and renames the staging directory into place.
 
-The initial installer rejects symbolic links and unsupported filesystem entries, and enforces limits of 2,048 files and 256 MiB per package. It does not download packages, execute install hooks, pull images or grant permissions. Uninstallation is refused while another installed component depends on the target.
+The initial installer rejects symbolic links and unsupported filesystem entries. It enforces limits of 2,048 files, 8,192 filesystem entries, 256 MiB total package size, a 1 MiB manifest and 32 directory levels. Unknown manifest fields are rejected, and the manifest ID must match its containing component directory. It does not download packages, execute install hooks, pull images or grant permissions. The CLI exposes `components list`, `components install`, `components uninstall` and `components order`. Uninstallation is refused while another installed component depends on the target.
 
 `installation_order()` resolves the installed dependency graph and returns dependencies before dependents. Missing dependencies and cycles are errors.
 
