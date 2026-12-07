@@ -1087,9 +1087,7 @@ mod tests {
                 60_000,
             )
             .unwrap();
-        assert!(
-            approve_for_test(&controller, &mismatch_request.id)
-        );
+        assert!(approve_for_test(&controller, &mismatch_request.id));
         assert!(matches!(
             controller
                 .execute_inference_create(
@@ -1115,9 +1113,7 @@ mod tests {
                 60_000,
             )
             .unwrap();
-        assert!(
-            approve_for_test(&controller, &model_mismatch_request.id)
-        );
+        assert!(approve_for_test(&controller, &model_mismatch_request.id));
         assert!(matches!(
             controller
                 .execute_inference_create(
