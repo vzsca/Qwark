@@ -373,9 +373,8 @@ mod tests {
         )
         .unwrap();
 
-        let permissions = Arc::new(
-            PermissionStore::open(state_root.join("permissions.json")).unwrap(),
-        );
+        let permissions =
+            Arc::new(PermissionStore::open(state_root.join("permissions.json")).unwrap());
         let state = ApiState::with_runtime_config_and_component_root_and_permissions(
             Registry::default(),
             RuntimeConfig::default(),
