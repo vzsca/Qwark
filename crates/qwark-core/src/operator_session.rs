@@ -134,6 +134,15 @@ impl OperatorSessions {
         }
     }
 
+    pub fn actor_id(&self, token: &str) -> Option<String> {
+        if token.is_empty() || token.len() > 128 { return None; }
+        let state = self.state.lock().ok()?;
+        let token_hash = digest(token);
+        let session = state.sessions.get(&token_hash)?;
+        if Instant::now() >= session.expires_at { return None; }
+        Some(format!("operator:{}", token_hash[..8].iter().map(|b| format!("{b:02x}")).collect::<String>()))
+    }
+
     pub fn revoke(&self, token: &str) -> bool {
         if token.is_empty() || token.len() > 128 {
             return false;
