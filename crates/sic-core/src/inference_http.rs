@@ -157,7 +157,12 @@ impl LocalOpenAiBackend {
 
 #[async_trait]
 impl InferenceBackend for LocalOpenAiBackend {
-    async fn generate(&self, model: &ModelRecord, context: &[Message]) -> Result<String, String> {
+    async fn generate(
+        &self,
+        model: &ModelRecord,
+        context: &[Message],
+        events: Option<mpsc::Sender<ChatStreamEvent>>,
+    ) -> Result<String, String> {
         let messages = context
             .iter()
             .map(|message| {
@@ -216,12 +221,12 @@ impl InferenceBackend for LocalOpenAiBackend {
             }
             pending.extend_from_slice(&chunk);
 
-            while let Some(line_end) = pending.iter().position(|byte| *byte == b'\\n') {
+            while let Some(line_end) = pending.iter().position(|byte| *byte == b'\n') {
                 let mut line: Vec<u8> = pending.drain(..=line_end).collect();
                 if line.last() == Some(&b'\\n') {
                     line.pop();
                 }
-                if line.last() == Some(&b'\\r') {
+                if line.last() == Some(&b'\r') {
                     line.pop();
                 }
                 let Some(data) = line.strip_prefix(b"data:") else {
