@@ -205,7 +205,7 @@ pub(crate) trait ContainerRuntimeAdapter: RuntimeAdapter {
     async fn create_inference_container(
         &self,
         profile: &crate::workload::WorkloadProfile,
-        model_directory: &Path,
+        model_file: &Path,
         permissions: &PermissionSet,
         component_id: &str,
         approval_id: &str,
@@ -734,7 +734,7 @@ impl DockerRuntime {
     /// storage and key brokering are implemented.
     pub(crate) fn build_inference_workload_args(
         profile: &crate::workload::WorkloadProfile,
-        model_directory: &Path,
+        model_file: &Path,
         component_id: &str,
         approval_id: &str,
     ) -> Result<Vec<String>, RuntimeError> {
@@ -762,41 +762,41 @@ impl DockerRuntime {
             })?;
         if model_mount.source_id != "managed-models"
             || model_mount.access != crate::workload::MountAccess::ReadOnly
-            || model_mount.container_target != "/models"
+            || model_mount.container_target != "/model.gguf"
         {
             return Err(RuntimeError::InvalidContainerSpec(
-                "inference model mount must be read-only at /models".into(),
+                "inference model mount must be read-only at /model.gguf".into(),
             ));
         }
 
-        let metadata = std::fs::symlink_metadata(model_directory).map_err(|error| {
+        let metadata = std::fs::symlink_metadata(model_file).map_err(|error| {
             RuntimeError::InvalidContainerSpec(format!(
-                "unable to inspect Core-resolved model directory: {error}"
+                "unable to inspect Core-resolved model file: {error}"
             ))
         })?;
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
             return Err(RuntimeError::InvalidContainerSpec(
-                "model mount source must be a real directory, not a symlink".into(),
+                "model mount source must be a regular file, not a symlink".into(),
             ));
         }
-        let canonical = std::fs::canonicalize(model_directory).map_err(|error| {
+        let canonical = std::fs::canonicalize(model_file).map_err(|error| {
             RuntimeError::InvalidContainerSpec(format!(
-                "unable to canonicalize model mount source: {error}"
+                "unable to canonicalize model file source: {error}"
             ))
         })?;
-        if canonical != model_directory {
+        if canonical != model_file {
             return Err(RuntimeError::InvalidContainerSpec(
-                "model mount source must already be canonical".into(),
+                "model file source must already be canonical".into(),
             ));
         }
         let source = canonical.to_str().ok_or_else(|| {
             RuntimeError::InvalidContainerSpec(
-                "model mount source contains non-UTF-8 path data".into(),
+                "model file source contains non-UTF-8 path data".into(),
             )
         })?;
         if source.contains(',') || source.contains('\n') || source.contains('\r') {
             return Err(RuntimeError::InvalidContainerSpec(
-                "model mount source contains characters unsupported by Docker mount syntax".into(),
+                "model file source contains characters unsupported by Docker mount syntax".into(),
             ));
         }
 
@@ -830,7 +830,8 @@ impl DockerRuntime {
             "--log-opt=max-size=10m".into(),
             "--log-opt=max-file=3".into(),
             "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m".into(),
-            format!("--mount=type=bind,source={source},target=/models,readonly"),
+            "--env=SIC_MODEL_PATH=/model.gguf".into(),
+            format!("--mount=type=bind,source={source},target=/model.gguf,readonly"),
             "--".into(),
             profile.image.clone(),
         ];
@@ -846,7 +847,7 @@ impl DockerRuntime {
     pub(crate) async fn create_inference_container(
         &self,
         profile: &crate::workload::WorkloadProfile,
-        model_directory: &Path,
+        model_file: &Path,
         permissions: &PermissionSet,
         component_id: &str,
         approval_id: &str,
@@ -860,7 +861,7 @@ impl DockerRuntime {
         self.require_secure_inference_engine().await?;
         let args = Self::build_inference_workload_args(
             profile,
-            model_directory,
+            model_file,
             component_id,
             approval_id,
         )?;
@@ -930,7 +931,7 @@ impl DockerRuntime {
             Ok(output) => Self::validate_inference_inspect(
                 &output,
                 profile,
-                model_directory,
+                model_file,
                 component_id,
                 approval_id,
                 &network_name,
@@ -960,7 +961,7 @@ impl DockerRuntime {
     fn validate_inference_inspect(
         output: &str,
         profile: &crate::workload::WorkloadProfile,
-        model_directory: &Path,
+        model_file: &Path,
         component_id: &str,
         approval_id: &str,
         network_name: &str,
@@ -998,13 +999,13 @@ impl DockerRuntime {
                 .and_then(serde_json::Value::as_array)
                 .is_some_and(|values| values.iter().any(|value| value.as_str() == Some(expected)))
         };
-        let mount_source = std::fs::canonicalize(model_directory).map_err(|error| {
+        let mount_source = std::fs::canonicalize(model_file).map_err(|error| {
             RuntimeError::InvalidContainerSpec(format!(
-                "unable to revalidate model mount source: {error}"
+                "unable to revalidate model file source: {error}"
             ))
         })?;
         let mount_source = mount_source.to_str().ok_or_else(|| {
-            RuntimeError::InvalidContainerSpec("model mount source is not valid UTF-8".into())
+            RuntimeError::InvalidContainerSpec("model file source is not valid UTF-8".into())
         })?;
         let mount_matches = container
             .get("Mounts")
@@ -1014,7 +1015,7 @@ impl DockerRuntime {
                 let only_expected_mounts = mounts.iter().all(|mount| {
                     let mount_type = mount.get("Type").and_then(serde_json::Value::as_str);
                     let destination = mount.get("Destination").and_then(serde_json::Value::as_str);
-                    if mount_type == Some("bind") && destination == Some("/models") {
+                    if mount_type == Some("bind") && destination == Some("/model.gguf") {
                         model_mount_count += 1;
                         mount.get("Source").and_then(serde_json::Value::as_str)
                             == Some(mount_source)
@@ -1367,7 +1368,7 @@ impl ContainerRuntimeAdapter for DockerRuntime {
     async fn create_inference_container(
         &self,
         profile: &crate::workload::WorkloadProfile,
-        model_directory: &Path,
+        model_file: &Path,
         permissions: &PermissionSet,
         component_id: &str,
         approval_id: &str,
@@ -1375,7 +1376,7 @@ impl ContainerRuntimeAdapter for DockerRuntime {
         DockerRuntime::create_inference_container(
             self,
             profile,
-            model_directory,
+            model_file,
             permissions,
             component_id,
             approval_id,
@@ -1594,7 +1595,7 @@ mod tests {
                 source: crate::workload::DataSource::ModelArtifacts,
                 source_id: "managed-models".into(),
                 access: crate::workload::MountAccess::ReadOnly,
-                container_target: "/models".into(),
+                container_target: "/model.gguf".into(),
             }],
             cpu_millis: 2_000,
             memory_bytes: 2 * 1024 * 1024 * 1024,
@@ -1618,7 +1619,9 @@ mod tests {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&directory).unwrap();
-        let canonical = std::fs::canonicalize(&directory).unwrap();
+        let model_path = directory.join("selected.gguf");
+        std::fs::write(&model_path, b"GGUF model fixture").unwrap();
+        let canonical = std::fs::canonicalize(&model_path).unwrap();
         let args = DockerRuntime::build_inference_workload_args(
             &inference_profile(),
             &canonical,
@@ -1645,7 +1648,7 @@ mod tests {
             .iter()
             .find(|argument| argument.starts_with("--mount="))
             .unwrap();
-        assert!(mount.contains("target=/models,readonly"));
+        assert!(mount.contains("target=/model.gguf,readonly"));
         assert!(mount.contains(canonical.to_str().unwrap()));
         assert_eq!(args.last().unwrap(), &inference_profile().image);
         assert!(
@@ -1653,6 +1656,7 @@ mod tests {
                 .any(|argument| argument == "--publish=127.0.0.1::8080/tcp")
         );
 
+        std::fs::remove_file(model_path).unwrap();
         std::fs::remove_dir_all(directory).unwrap();
     }
 
@@ -1661,7 +1665,9 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("sic-inference-inspect-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
-        let canonical = std::fs::canonicalize(&directory).unwrap();
+        let model_path = directory.join("selected.gguf");
+        std::fs::write(&model_path, b"GGUF model fixture").unwrap();
+        let canonical = std::fs::canonicalize(&model_path).unwrap();
         let source = canonical.to_str().unwrap();
         let profile = inference_profile();
         // Serialize the fixture instead of interpolating a Windows path into JSON:
@@ -1699,7 +1705,7 @@ mod tests {
                 }
             },
             "Mounts": [
-                {"Type": "bind", "Source": source, "Destination": "/models", "RW": false},
+                {"Type": "bind", "Source": source, "Destination": "/model.gguf", "RW": false},
                 {"Type": "tmpfs", "Source": "tmpfs", "Destination": "/tmp", "RW": true}
             ]
         }])
@@ -1728,6 +1734,7 @@ mod tests {
             )
             .is_err()
         );
+        std::fs::remove_file(model_path).unwrap();
         std::fs::remove_dir_all(directory).unwrap();
     }
 
@@ -1763,9 +1770,10 @@ mod tests {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        let target = root.join("target");
-        let link = root.join("link");
-        std::fs::create_dir_all(&target).unwrap();
+        let target = root.join("target.gguf");
+        let link = root.join("link.gguf");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&target, b"GGUF model fixture").unwrap();
         symlink(&target, &link).unwrap();
 
         assert!(
@@ -1779,6 +1787,7 @@ mod tests {
         );
 
         std::fs::remove_file(link).unwrap();
+        std::fs::remove_file(target).unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
 
