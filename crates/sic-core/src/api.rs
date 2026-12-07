@@ -475,9 +475,9 @@ async fn protect_local_api(
     let Ok(_permit) = API_CONCURRENCY.try_acquire() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let request_timeout = if request.uri().path().contains("/messages") {
-        Duration::from_secs(5 * 60 + 30)
-    } else if request.uri().path().contains("/start/execute") {
+    let long_running = request.uri().path().contains("/messages")
+        || request.uri().path().contains("/start/execute");
+    let request_timeout = if long_running {
         Duration::from_secs(5 * 60 + 30)
     } else {
         Duration::from_secs(10)
