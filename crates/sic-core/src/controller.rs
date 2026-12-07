@@ -499,7 +499,7 @@ mod tests {
                 return Err(RuntimeError::PermissionDenied("missing grant".into()));
             }
             self.calls.lock().unwrap().push("create".into());
-            Ok("0123456789ab".into())
+            Ok("0000000000000000000000000000000000000000000000000000000000000000".into())
         }
 
         async fn start_container(
@@ -669,17 +669,17 @@ mod tests {
     async fn approved_action_executes_once_and_is_audited() {
         let (controller, runtime, _permissions, permission_path, audit_path) = setup();
         let request = controller
-            .request_start("controller-test", "0123456789ab", 60_000)
+            .request_start("controller-test", "0000000000000000000000000000000000000000000000000000000000000000", 60_000)
             .unwrap();
         assert!(controller.approve(&request.id, "local_operator").unwrap());
         controller
-            .execute_start(&request.id, "controller-test", "0123456789ab")
+            .execute_start(&request.id, "controller-test", "0000000000000000000000000000000000000000000000000000000000000000")
             .await
             .unwrap();
         assert_eq!(*runtime.calls.lock().unwrap(), vec!["start"]);
         assert!(matches!(
             controller
-                .execute_start(&request.id, "controller-test", "0123456789ab")
+                .execute_start(&request.id, "controller-test", "0000000000000000000000000000000000000000000000000000000000000000")
                 .await,
             Err(ControllerError::ApprovalUnavailable)
         ));
@@ -694,7 +694,7 @@ mod tests {
     async fn revoking_permission_after_approval_blocks_dispatch() {
         let (controller, runtime, permissions, permission_path, audit_path) = setup();
         let request = controller
-            .request_stop("controller-test", "0123456789ab", 60_000)
+            .request_stop("controller-test", "0000000000000000000000000000000000000000000000000000000000000000", 60_000)
             .unwrap();
         assert!(controller.approve(&request.id, "local_operator").unwrap());
         permissions
@@ -702,7 +702,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             controller
-                .execute_stop(&request.id, "controller-test", "0123456789ab")
+                .execute_stop(&request.id, "controller-test", "0000000000000000000000000000000000000000000000000000000000000000")
                 .await,
             Err(ControllerError::PermissionNotGranted)
         ));
