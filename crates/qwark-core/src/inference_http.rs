@@ -227,8 +227,8 @@ impl InferenceBackend for LocalOpenAiBackend {
                 }
                 if line.is_empty() {
                     if !event_data.is_empty() {
-                        finished = process_sse_data(&event_data, &mut generated, events.as_ref())
-                            .await?;
+                        finished =
+                            process_sse_data(&event_data, &mut generated, events.as_ref()).await?;
                         event_data.clear();
                         if finished {
                             break;
