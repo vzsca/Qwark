@@ -9,6 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    audit::{AuditEvent, AuditLog},
     manifest::{ComponentManifest, Permission, valid_id},
     permission::PermissionSet,
 };
@@ -29,6 +30,8 @@ pub enum PermissionStoreError {
     PermissionNotRequested,
     #[error("permission store lock is poisoned")]
     LockPoisoned,
+    #[error("permission audit failed: {0}")]
+    Audit(#[from] crate::audit::AuditError),
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -43,6 +46,7 @@ struct StoreData {
 pub struct PermissionStore {
     path: PathBuf,
     data: Mutex<StoreData>,
+    audit: AuditLog,
 }
 
 impl PermissionStore {
@@ -51,6 +55,8 @@ impl PermissionStore {
     /// by group or other users.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, PermissionStoreError> {
         let path = path.into();
+        let audit_path = path.with_extension("audit.jsonl");
+        let audit = AuditLog::open(audit_path)?;
         let data = match fs::symlink_metadata(&path) {
             Ok(metadata) => {
                 if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -93,6 +99,7 @@ impl PermissionStore {
         Ok(Self {
             path,
             data: Mutex::new(data),
+            audit,
         })
     }
 
@@ -108,6 +115,14 @@ impl PermissionStore {
         let mut candidate = data.clone();
         let requested = candidate.requested.entry(manifest.id.clone()).or_default();
         requested.extend(manifest.permissions.iter().cloned());
+        self.audit.append(&AuditEvent::new(
+            "permission_request_attempted", Some(manifest.id.clone()), "permission_request", "requested", "component", None,
+            "Component permission declaration recorded as a request; no grant was created",
+        )?)?;
+        self.audit.append(&AuditEvent::new(
+            "permission_grant_attempted", Some(component_id.to_owned()), "permission_grant", "operator_approved", "local_operator", None,
+            "Operator grant was durably requested for a previously declared permission",
+        )?)?;
         self.persist(&candidate)?;
         *data = candidate;
         Ok(())
@@ -161,6 +176,10 @@ impl PermissionStore {
             .get_mut(component_id)
             .is_some_and(|granted| granted.remove(permission));
         if removed {
+            self.audit.append(&AuditEvent::new(
+                "permission_revocation_attempted", Some(component_id.to_owned()), "permission_revoke", "operator_revoked", "local_operator", None,
+                "Operator revocation was durably requested",
+            )?)?;
             self.persist(&candidate)?;
             *data = candidate;
         }
