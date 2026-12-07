@@ -1,6 +1,6 @@
 # Core architecture (initial contract)
 
-This document records the current implementation boundary. The core discovers and validates component manifests and exposes a loopback-only read API. A Docker adapter, an explicit permission-grant model and a local component package manager are present. No component code is executed by the installer.
+This document records the current implementation boundary. The core discovers and validates component manifests and exposes a loopback-only read API. A runtime manager with read-only Docker and Podman health probes, a Docker container adapter, an explicit permission-grant model and a local component package manager are present. No component code is executed by the installer.
 
 ## Component model
 
@@ -50,6 +50,14 @@ The `RuntimeController` now reserves the resource vector attached to a container
 This is still not host telemetry. Capacity is supplied by the caller; the module does not detect physical RAM, CPU topology, free disk space, GPU devices or VRAM, inspect live workload usage, persist leases, or schedule priorities. Storage reservations are accounting-only because this adapter does not configure a Docker storage quota. The current Docker adapter rejects non-zero GPU-memory limits because it cannot enforce them. Leases and container-to-lease tracking are in memory and are lost on process restart; existing containers are not automatically reconciled. The same resource integration is not yet available for inference engines, VMs, Podman or native processes.
 
 
+## Runtime discovery
+
+`RuntimeManager` owns the configured runtime adapters and probes each one with a three-second per-runtime deadline. The initial manager registers Docker and Podman and reports each result independently through `GET /v1/runtimes`; an unavailable or slow runtime does not prevent the other runtime from being reported. Probe failures are represented as runtime health states rather than failing the whole endpoint.
+
+The Docker adapter reports Docker Engine availability and server version. The Podman adapter performs a read-only `podman info --format json` probe and reports the detected version. Both probes require an absolute executable path, clear inherited environment variables, use null stdin, bound output and kill the child process if the probe is cancelled or times out.
+
+Podman support is deliberately limited to discovery. It does not create, start, stop, list or remove containers. The runtime manager does not yet select a runtime for a component: capability declarations, user preferences, deterministic fallback rules and runtime-specific policy checks must be designed first. A runtime being available is not equivalent to being authorized for workload execution.
+
 ## Initial Docker adapter
 
 The adapter uses the Docker CLI without invoking a shell. A runtime-neutral `ContainerRuntimeAdapter` contract defines listing, creation, start, stop and removal operations; Docker is the first implementation. It supports Docker Engine health detection, listing containers, creating containers with a fixed restrictive profile, and starting, stopping or removing containers by validated hexadecimal ID. Container creation and lifecycle operations require an explicit `container_management` grant. Removal is non-forced and does not request volume deletion.
@@ -65,6 +73,6 @@ The server binds to `127.0.0.1:4317` only. Component data is resolved relative t
 - `GET /health`: service health.
 - `GET /v1/components`: discovered and validated component manifests.
 - `GET /v1/host/resources`: current host CPU topology, memory and mounted-disk snapshot.
-- `GET /v1/runtimes`: health status for configured runtime adapters. The initial response reports Docker Engine availability and version when reachable; it does not start or mutate containers.
+- `GET /v1/runtimes`: independent read-only Docker and Podman health status. Unavailable runtimes are reported in the response; the endpoint does not start or mutate containers.
 
 The router rejects non-loopback Host and Origin headers, limits request bodies to 16 KiB, caps concurrent requests at 32 and applies a 10-second handler timeout. The API remains read-only and unauthenticated; do not add mutation endpoints before implementing authenticated operator capabilities and CSRF/request-origin controls.
