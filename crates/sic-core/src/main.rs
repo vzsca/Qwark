@@ -522,6 +522,58 @@ mod tests {
     }
 
     #[test]
+    fn model_subcommands_have_consistent_help_and_usage_errors() {
+        for values in [
+            &["models", "--help"][..],
+            &["models", "list", "--help"][..],
+            &["models", "import", "--help"][..],
+            &["models", "remove", "-h"][..],
+        ] {
+            assert!(matches!(
+                parse_args(&args(values)),
+                Ok(CliCommand::Models(ModelsCommand::Help))
+            ));
+        }
+
+        let missing_import_name = parse_args(&args(&["models", "import", "model.gguf"]));
+        assert!(missing_import_name
+            .unwrap_err()
+            .contains("sic-core models import <file.gguf> <display-name>"));
+
+        let extra_list_argument = parse_args(&args(&["models", "list", "extra"]));
+        assert!(extra_list_argument
+            .unwrap_err()
+            .contains("sic-core models list [--help]"));
+
+        assert!(parse_args(&args(&["models", "unknown"])).is_err());
+    }
+
+    #[test]
+    fn component_subcommands_reject_extra_arguments_and_accept_help() {
+        for values in [
+            &["components", "list", "-h"][..],
+            &["components", "install", "--help"][..],
+            &["components", "uninstall", "help"][..],
+            &["components", "order", "--help"][..],
+        ] {
+            assert!(matches!(
+                parse_args(&args(values)),
+                Ok(CliCommand::Components(ComponentsCommand::Help))
+            ));
+        }
+
+        assert!(parse_args(&args(&["components", "install", "package", "extra"])).is_err());
+        assert!(parse_args(&args(&["components", "order", "extra"])).is_err());
+        assert!(parse_args(&args(&["components", "help", "extra"])).is_err());
+    }
+
+    #[test]
+    fn global_help_rejects_trailing_arguments() {
+        assert!(parse_args(&args(&["--help", "extra"])).is_err());
+        assert!(parse_args(&args(&["help", "extra"])).is_err());
+    }
+
+    #[test]
     fn supports_help_and_version() {
         assert!(matches!(
             parse_args(&args(&["--help"])),
