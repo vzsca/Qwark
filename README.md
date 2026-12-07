@@ -2,7 +2,7 @@
 
 > A local-first, modular platform for orchestrating AI models, tools, skills and execution environments.
 
-**Project status:** SIC is an early Rust-core foundation, not yet a usable end-user AI application. The loopback API uses one-time local operator pairing and short-lived bearer sessions; the current HTTP surface is limited to health, component/model listings, host telemetry and runtime status. The repository also contains GGUF import, persistent conversation storage, component management, permission/approval controls and a hardened Docker inference-container lifecycle path. Chat, RAG, the desktop/web UI and end-to-end inference orchestration are not yet exposed as a complete workflow.
+**Project status:** SIC is an early Rust-core foundation, not yet a finished end-user application. The authenticated loopback API now exposes conversation CRUD, token-streaming chat, and an approval-controlled Docker inference lifecycle (create, start, stop and remove). GGUF import, persistent storage, operator sessions, permission grants, audit logging and isolated inference networking are implemented. The desktop/web UI, RAG/Memory service, reference inference image, live Docker integration tests and measured performance benchmarks remain outstanding.
 
 ## Vision
 
@@ -192,22 +192,22 @@ The repository contains an initial technical foundation. Technologies and integr
 | Area | Status |
 |---|---|
 | Vision and overall architecture | Under design |
-| Rust core and local API | Loopback API; one-time local operator pairing, 12-hour in-memory sessions, bearer authentication and CSRF checks for non-safe methods; component catalogue refreshed every 2 seconds; cached host telemetry and runtime status |
-| Local application state | Per-user data directory, SQLite schema migration v1, GGUF model catalogue/import, persistent conversations/messages and JSON settings; chat service exists but is not API-wired. Chat generation moves SQLite work to blocking workers and reads only bounded recent history |
+| Rust core and local API | Loopback API; one-time operator pairing, 12-hour in-memory bearer sessions, CSRF checks for non-safe methods; conversation CRUD and SSE chat; approval-controlled inference create/start/stop/remove; component catalogue, cached host telemetry and runtime status |
+| Local application state | Per-user data directory, SQLite schema migration v1, GGUF model catalogue/import, persistent conversations/messages and JSON settings; authenticated conversation API and streaming chat are wired. SQLite work is offloaded from Tokio workers and history reads are bounded |
 | Permission policy | Persistent grants are separate from manifest requests; the Core reconciles requests with the live catalogue and removes grants for removed or no-longer-declared permissions |
 | Docker adapter | Absolute executable path, minimal environment allowlist, inspected default context, rejection of remote endpoints, explicit local endpoint pinning, restrictive creation, owner labels and ownership checks on every lifecycle mutation |
 | User interface | Not started |
 | Component registry and manifest | Initial `sic/v1` schema, local discovery and declared dependencies |
 | Component manager | Controlled local installation, listing, dependency ordering and protected uninstall |
 | Runtime abstraction | Docker and Podman discovery, persisted executable configuration, 15-second background health monitoring, transition logs and deterministic healthy-runtime selection; Docker lifecycle only |
-| Docker orchestration | Internal Docker lifecycle adapter and approval controller; not exposed through the CLI or HTTP API |
+| Docker orchestration | Inference container create/start/stop/remove exposed through authenticated, CSRF-protected API routes; each mutation requires a one-time operator approval; generic component lifecycle remains internal |
 | Podman adapter | Read-only health discovery implemented; container lifecycle and controller integration are not implemented |
 | Native / VM adapters | To be evaluated and implemented incrementally |
 | Model adapters | To be designed |
 | Tool and skill execution | To be specified |
-| Permissions and isolation | Transactional, cross-process-locked grants; startup and live-catalogue reconciliation; stale component and undeclared grants are revoked; bounded random-ID approval queue; hash-chained audit records; internal-only runtime controller; no UI/API/AI-dispatch integration |
+| Permissions and isolation | Transactional, cross-process-locked grants; built-in Core inference component has a scoped container-management grant; every inference lifecycle mutation still requires explicit operator approval; bounded approval queue, hash-chained audit records, loopback-only sessions and CSRF enforcement |
 | Resource management | Host CPU topology, memory and disk telemetry; internal controller reserves resources around Docker create/remove; Docker applies CPU, RAM and PID limits; no GPU telemetry, persistent leases, startup reconciliation or storage quota |
-| Inference performance | Reusable HTTP client/connection pool per local endpoint; no streaming or benchmarked TTFT/throughput yet. Backlog: prompt/RAG deduplication and token budgeting, bounded asynchronous scheduling, VRAM-aware concurrency and dynamic batching |
+| Inference performance | OpenAI-compatible SSE token streaming and reusable HTTP connection pools; bounded response size and request timeouts. No TTFT/tokens-per-second benchmarks, cancellation endpoint, GPU telemetry, VRAM-aware scheduler or dynamic batching yet |
 | Tests, documentation and examples | Initial unit tests, CI, architecture documentation and a skill example |
 
 ## Building and running
@@ -255,21 +255,32 @@ cargo run --locked -p sic-core -- --help
 cargo run --locked -p sic-core -- --version
 ```
 
-### Initial API endpoints
+### Local API endpoints
 
 - `GET /health`: service health.
 - `GET /v1/components`: discovered and validated component manifests.
 - `GET /v1/models`: imported model catalogue (metadata only).
 - `GET /v1/host/resources`: cached host CPU topology, memory and disk snapshot (refreshed in the background approximately every 2 seconds).
-- `GET /v1/runtimes`: read-only Docker and Podman health status plus explicit capability flags; unavailable runtimes are reported without failing the endpoint.
+- `GET /v1/runtimes`: read-only Docker and Podman health status plus explicit capability flags.
+- `GET /v1/inference/containers`: containers owned by the Core inference component.
+- `POST /v1/inference/requests`: request approval to create a model container.
+- `POST /v1/approvals/{approval_id}/approve`: approve a pending local inference action.
+- `POST /v1/inference/requests/{approval_id}/execute`: execute the approved create request.
+- `POST /v1/inference/containers/{container_id}/start/requests` and `/start/execute`: request approval and start an inference container.
+- `POST /v1/inference/containers/{container_id}/stop/requests` and `/stop/execute`: request approval and stop an inference container.
+- `POST /v1/inference/containers/{container_id}/remove/requests` and `/remove/execute`: request approval and remove an inference container.
+- `GET /v1/conversations`, `POST /v1/conversations`, `GET /v1/conversations/{id}` and `DELETE /v1/conversations/{id}`: persistent conversation management.
+- `POST /v1/conversations/{id}/messages`: send a message and receive Server-Sent Events (`token`, `done` or `error`).
 
-The API rejects non-loopback Host and Origin values, caps request bodies at 16 KiB, limits concurrency and applies a 10-second handler timeout. `GET /health` is unauthenticated for local supervision. `POST /v1/session` exchanges a one-time pairing code printed by the foreground Core for a 12-hour in-memory bearer session and CSRF token. All other routes require the bearer token; non-safe methods also require `X-SIC-CSRF`. `DELETE /v1/session` revokes the current session. Pairing is loopback-only and rate-limited. See [Local operator sessions](docs/architecture/operator-sessions.md). This is not remote authentication and does not make LAN, reverse-proxy or tunnel exposure safe.
+The API rejects non-loopback Host and Origin values, caps request bodies at 16 KiB, limits concurrency and applies a 10-second timeout to ordinary handlers. Chat and inference start have a bounded 5-minute-30-second timeout; other Docker execution routes have a 75-second timeout. `GET /health` is unauthenticated for local supervision. `POST /v1/session` exchanges a one-time pairing code printed by the foreground Core for a 12-hour in-memory bearer session and CSRF token. All other routes require the bearer token; non-safe methods also require `X-SIC-CSRF`. `DELETE /v1/session` revokes the current session. Pairing is loopback-only and rate-limited. See [Local operator sessions](docs/architecture/operator-sessions.md). This is not remote authentication and does not make LAN, reverse-proxy or tunnel exposure safe.
 
-Docker lifecycle methods are not exposed through the HTTP API. The adapter can check Docker Engine availability, list containers, create containers with a fixed restrictive profile, and start, stop or remove a container by ID. A runtime-neutral `ContainerRuntimeAdapter` contract keeps the lifecycle API independent of Docker. Creation and lifecycle operations require an explicitly granted `container_management` permission. A manifest request never grants a permission automatically. The persistent permission store records component-scoped requests, grants and revocations. CLI uninstall removes the component's permission records before deleting its package; permission approval and runtime dispatch are not exposed through the CLI or HTTP API.
+The Docker adapter checks Engine availability, lists containers owned by the Core inference component, and creates containers from immutable image digests using a restrictive profile. The public API exposes only the inference workload lifecycle; generic component container lifecycle is not exposed. The built-in `sic-core-inference` component has a scoped `container_management` grant so the Core can manage its own workload, but every create, start, stop and remove action still requires a separate, one-time operator approval. Approval tickets expire within 15 minutes, are bound to the exact operation payload and are consumed once. The queue is capped at 1,024 pending tickets globally and 32 per component, with per-minute request limits.
 
-The core provides a JSONL audit log with monotonically increasing sequence numbers and SHA-256 hash chaining, a bounded in-memory approval queue and an internal `RuntimeController`. Runtime mutations require an existing `container_management` grant and a separate explicit approval. Approval summaries show the validated image, name, command and resource limits; tickets expire within 15 minutes, use random identifiers, are bound to the exact operation payload, and can be consumed once. The queue is capped at 1,024 pending tickets globally and 32 per component, with additional per-minute request limits. Audit records include a SHA-256 digest of the exact approved payload without storing raw arguments. Grants are reloaded under a cross-process file lock immediately before dispatch, so revocation after approval blocks execution. Pending approvals are lost when the process exits. Audit files remain capped at 64 MiB and require explicit archival; legacy records written before hash chaining form an unverified prefix.
+The API's create flow accepts a model ID and a validated `WorkloadProfile`, returns an approval ticket, and requires the same profile and model ID when executing that ticket. Start, stop and remove each have separate request and execution routes. The model path is resolved from the Core-managed catalogue and is never accepted from the HTTP request. The controller reserves CPU, memory and PID resources before creation, keeps the lease while the container exists, and releases it after successful removal. Start requires a lease created by the current Core process; orphan reconciliation after a Core restart is not implemented.
 
-The controller, approval queue and raw runtime lifecycle methods are restricted to the crate's trusted in-process boundary; permission mutation is not available to external component code. The controller is not wired to startup, the CLI, HTTP API or AI/tool dispatcher. Actor identities remain caller-supplied inside that trusted boundary and are not an authentication mechanism. The audit chain detects modification/reordering within its chained portion, but is not externally anchored and cannot detect deletion of the entire tail.
+The inference container uses a per-approval internal Docker bridge network, a single model file mounted read-only at `/model.gguf`, no host networking, no published ports other than a dynamically assigned host-loopback mapping to the fixed internal service port, a read-only root filesystem, dropped capabilities, `no-new-privileges`, a non-root user and CPU/RAM/PID limits. Docker Engine 28.3.3 or newer is required for the isolated loopback transport. The selected image must load `SIC_MODEL_PATH`, listen on `0.0.0.0:8080`, expose `/health` and implement OpenAI-compatible streaming chat completions. No maintained reference image or live Docker integration test currently verifies this contract. The Core polls readiness for up to five minutes after start and only then makes the verified loopback endpoint available to chat.
+
+The JSONL audit log has monotonically increasing sequence numbers and SHA-256 hash chaining. Audit records include a digest of the exact approved payload without storing raw arguments. Grants are reloaded under a cross-process file lock immediately before dispatch, so revocation after approval blocks execution. Pending approvals and resource leases are lost when the process exits. Audit files remain capped at 64 MiB and require explicit archival; legacy records written before hash chaining form an unverified prefix. The audit chain is not externally anchored and cannot detect deletion of the entire tail.
 
 Container creation currently requires a locally available image pinned by SHA-256 digest. Docker receives a `--` option terminator before the image. Every container receives `sic.managed`, `sic.component` and unique `sic.approval` labels; list operations filter by owner and every start/stop/remove operation verifies the component label with `docker inspect`. Timed-out create calls attempt bounded recovery using the unique approval label. Docker is invoked only through an absolute executable path, with inherited environment and stdin cleared and the `default` context forced. It disables networking, uses a read-only root filesystem, drops all Linux capabilities, enables `no-new-privileges`, runs as a non-root numeric user, and applies fixed CPU, memory, PID and file-descriptor limits. Only a restricted temporary filesystem is writable. Host mounts, published ports and privileged mode are not exposed by this initial API. Docker CLI calls have a 30-second timeout and bounded output. Container JSON logs are rotated at 10 MiB per file with at most three files. This is a hardened starting profile, not a complete sandbox; daemon access and the host kernel remain trusted parts of the security boundary.
 
@@ -285,7 +296,7 @@ A few low-risk measures are already in place:
 - Chat generation offloads synchronous SQLite operations from Tokio workers, uses a direct model lookup and loads only the latest bounded conversation context.
 - The managed inference adapter reuses its HTTP client and connection pool for each active loopback endpoint.
 
-These are responsiveness safeguards, not performance benchmarks. Chat currently uses non-streaming OpenAI-compatible requests, so the interface would receive the answer only after generation completes. No measured TTFT, tokens/second, GPU utilization or VRAM-aware scheduling is available yet. Prompt/RAG compression must be tokenizer-aware and evaluated for answer quality; naive text deduplication can remove meaningful context. GPU concurrency and dynamic batching should be introduced only with per-model VRAM budgets, bounded queues, cancellation and backpressure.
+These are responsiveness safeguards, not performance benchmarks. Chat now streams OpenAI-compatible SSE tokens through the Core to the API client. No measured TTFT, tokens/second, GPU utilization or VRAM-aware scheduling is available yet. The API does not expose a generation-cancellation route; disconnecting an SSE client closes the bounded event channel and causes the backend to stop consuming the upstream response. Prompt/RAG compression must be tokenizer-aware and evaluated for answer quality; naive text deduplication can remove meaningful context. GPU concurrency and dynamic batching should be introduced only with per-model VRAM budgets, bounded queues, cancellation and backpressure.
 
 ## Runtime monitoring
 
@@ -313,7 +324,7 @@ The first product milestone is a usable local AI application built around separa
 1. Establish persistent application state and a versioned SQLite schema.
 2. Add a managed local model catalogue and safe model import/download.
 3. Add a provider-neutral inference contract and the first llama.cpp/GGUF engine adapter.
-4. Add persistent conversations, streaming chat and generation cancellation.
+4. Add persistent conversations and streaming chat (API and Core path implemented); add explicit generation cancellation and integration tests.
 5. Build the local web interface for model management and chat.
 6. Integrate the implemented local operator-session protocol with the UI, including secure credential handoff, logout and expiry handling.
 7. Add document workspaces and RAG after the core chat workflow is reliable.
