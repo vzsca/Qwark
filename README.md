@@ -2,7 +2,7 @@
 
 > A local-first, modular platform for orchestrating AI models, tools, skills and execution environments.
 
-**Project status:** The Rust core currently provides a loopback-only read API, a live-refreshing component registry, explicit permission grants, a Docker CLI adapter restricted to validated local endpoints, a local component package manager, read-only host resource telemetry and background Docker/Podman health monitoring. Full orchestration and the user interface are still under development.
+**Project status:** SIC is an early Rust-core foundation, not yet a usable end-user AI application. The loopback API uses one-time local operator pairing and short-lived bearer sessions; the current HTTP surface is limited to health, component/model listings, host telemetry and runtime status. The repository also contains GGUF import, persistent conversation storage, component management, permission/approval controls and a hardened Docker inference-container lifecycle path. Chat, RAG, the desktop/web UI and end-to-end inference orchestration are not yet exposed as a complete workflow.
 
 ## Vision
 
@@ -192,8 +192,8 @@ The repository contains an initial technical foundation. Technologies and integr
 | Area | Status |
 |---|---|
 | Vision and overall architecture | Under design |
-| Rust core and local API | Loopback API with a component catalogue refreshed every 2 seconds, host telemetry, cached Docker/Podman health snapshots and background monitoring |
-| Local application state | Per-user data directory, SQLite database with schema migration v1, GGUF model catalogue/import, persistent conversations/messages and JSON settings |
+| Rust core and local API | Loopback API; one-time local operator pairing, 12-hour in-memory sessions, bearer authentication and CSRF checks for non-safe methods; component catalogue refreshed every 2 seconds; cached host telemetry and runtime status |
+| Local application state | Per-user data directory, SQLite schema migration v1, GGUF model catalogue/import, persistent conversations/messages and JSON settings; chat service exists but is not API-wired |
 | Permission policy | Persistent grants are separate from manifest requests; the Core reconciles requests with the live catalogue and removes grants for removed or no-longer-declared permissions |
 | Docker adapter | Absolute executable path, minimal environment allowlist, inspected default context, rejection of remote endpoints, explicit local endpoint pinning, restrictive creation, owner labels and ownership checks on every lifecycle mutation |
 | User interface | Not started |
@@ -207,7 +207,7 @@ The repository contains an initial technical foundation. Technologies and integr
 | Tool and skill execution | To be specified |
 | Permissions and isolation | Transactional, cross-process-locked grants; startup and live-catalogue reconciliation; stale component and undeclared grants are revoked; bounded random-ID approval queue; hash-chained audit records; internal-only runtime controller; no UI/API/AI-dispatch integration |
 | Resource management | Host CPU topology, memory and disk telemetry; internal controller reserves resources around Docker create/remove; Docker applies CPU, RAM and PID limits; no GPU telemetry, persistent leases, startup reconciliation or storage quota |
-| Inference performance | Planned backlog: prompt/RAG deduplication and token budgeting, TTFT/throughput baselines, bounded asynchronous scheduling, VRAM-aware concurrency and dynamic batching; not implemented |
+| Inference performance | No measured optimization yet. Backlog: prompt/RAG deduplication and token budgeting, TTFT/throughput baselines, bounded asynchronous scheduling, VRAM-aware concurrency and dynamic batching |
 | Tests, documentation and examples | Initial unit tests, CI, architecture documentation and a skill example |
 
 ## Building and running
@@ -259,10 +259,11 @@ cargo run --locked -p sic-core -- --version
 
 - `GET /health`: service health.
 - `GET /v1/components`: discovered and validated component manifests.
-- `GET /v1/host/resources`: read-only host CPU topology, memory and disk snapshot.
+- `GET /v1/models`: imported model catalogue (metadata only).
+- `GET /v1/host/resources`: cached host CPU topology, memory and disk snapshot (refreshed in the background approximately every 2 seconds).
 - `GET /v1/runtimes`: read-only Docker and Podman health status plus explicit capability flags; unavailable runtimes are reported without failing the endpoint.
 
-The read-only API rejects non-loopback Host and Origin values, caps request bodies at 16 KiB, limits concurrency and applies a 10-second handler timeout. It remains unauthenticated because it exposes only read-only local data; do not add mutation routes without local authentication and CSRF/request-origin controls.
+The API rejects non-loopback Host and Origin values, caps request bodies at 16 KiB, limits concurrency and applies a 10-second handler timeout. `GET /health` is unauthenticated for local supervision. `POST /v1/session` exchanges a one-time pairing code printed by the foreground Core for a 12-hour in-memory bearer session and CSRF token. All other routes require the bearer token; non-safe methods also require `X-SIC-CSRF`. `DELETE /v1/session` revokes the current session. Pairing is loopback-only and rate-limited. See [Local operator sessions](docs/architecture/operator-sessions.md). This is not remote authentication and does not make LAN, reverse-proxy or tunnel exposure safe.
 
 Docker lifecycle methods are not exposed through the HTTP API. The adapter can check Docker Engine availability, list containers, create containers with a fixed restrictive profile, and start, stop or remove a container by ID. A runtime-neutral `ContainerRuntimeAdapter` contract keeps the lifecycle API independent of Docker. Creation and lifecycle operations require an explicitly granted `container_management` permission. A manifest request never grants a permission automatically. The persistent permission store records component-scoped requests, grants and revocations. CLI uninstall removes the component's permission records before deleting its package; permission approval and runtime dispatch are not exposed through the CLI or HTTP API.
 
@@ -272,7 +273,7 @@ The controller, approval queue and raw runtime lifecycle methods are restricted 
 
 Container creation currently requires a locally available image pinned by SHA-256 digest. Docker receives a `--` option terminator before the image. Every container receives `sic.managed`, `sic.component` and unique `sic.approval` labels; list operations filter by owner and every start/stop/remove operation verifies the component label with `docker inspect`. Timed-out create calls attempt bounded recovery using the unique approval label. Docker is invoked only through an absolute executable path, with inherited environment and stdin cleared and the `default` context forced. It disables networking, uses a read-only root filesystem, drops all Linux capabilities, enables `no-new-privileges`, runs as a non-root numeric user, and applies fixed CPU, memory, PID and file-descriptor limits. Only a restricted temporary filesystem is writable. Host mounts, published ports and privileged mode are not exposed by this initial API. Docker CLI calls have a 30-second timeout and bounded output. Container JSON logs are rotated at 10 MiB per file with at most three files. This is a hardened starting profile, not a complete sandbox; daemon access and the host kernel remain trusted parts of the security boundary.
 
-The core includes a configurable `ResourceManager` for atomic resource reservations. The `RuntimeController` reserves requested resources before container creation, releases them if creation fails, retains the lease for the container's lifetime, and releases it after successful removal. Starting a container requires a lease tracked by the current core instance; after a restart, unknown containers cannot be started until resource reconciliation is implemented. Docker applies per-container CPU, memory and PID limits. Storage is accounted for but no Docker storage quota is configured; GPU-memory limits are rejected by this adapter. Capacity is caller-supplied, leases are in-memory and are not reconciled after a core restart. A separate `HostResourceProvider` reports system CPU topology, memory totals/usage/availability and mounted disk capacity through `GET /v1/host/resources`. The current system collector does not report CPU utilization, GPU presence or VRAM; these fields are deliberately not inferred. The endpoint returns a fresh snapshot when requested and is not a real-time streaming feed.
+The core includes a configurable `ResourceManager` for atomic resource reservations. The `RuntimeController` reserves requested resources before container creation, releases them if creation fails, retains the lease for the container's lifetime, and releases it after successful removal. Starting a container requires a lease tracked by the current core instance; after a restart, unknown containers cannot be started until resource reconciliation is implemented. Docker applies per-container CPU, memory and PID limits. Storage is accounted for but no Docker storage quota is configured; GPU-memory limits are rejected by this adapter. Capacity is caller-supplied, leases are in-memory and are not reconciled after a core restart. A separate `HostResourceProvider` reports system CPU topology, memory totals/usage/availability and mounted disk capacity through `GET /v1/host/resources`. Snapshots are collected off the async request path and cached for approximately 2 seconds. The collector avoids enumerating every host process because process telemetry is not needed here. It does not report CPU utilization, GPU presence or VRAM; these fields are deliberately not inferred. This is periodic telemetry, not a real-time streaming feed.
 
 ## Runtime monitoring
 
@@ -302,7 +303,7 @@ The first product milestone is a usable local AI application built around separa
 3. Add a provider-neutral inference contract and the first llama.cpp/GGUF engine adapter.
 4. Add persistent conversations, streaming chat and generation cancellation.
 5. Build the local web interface for model management and chat.
-6. Add authenticated local operator sessions before exposing state-changing API routes.
+6. Integrate the implemented local operator-session protocol with the UI, including secure credential handoff, logout and expiry handling.
 7. Add document workspaces and RAG after the core chat workflow is reliable.
 8. Add additional local and remote inference providers.
 9. Resume tool/skill execution and hybrid runtime orchestration (Docker, Podman, native processes and VMs) incrementally.
@@ -316,4 +317,4 @@ Feedback on the architecture, plugin proposals and contributions are welcome. De
 
 ## License
 
-The repository metadata currently declares the MIT license. A license file and final licensing review should be included before distributing a release.
+The repository is distributed under the MIT License; see [LICENSE](LICENSE). Review third-party dependency and asset licensing before packaging a release.
