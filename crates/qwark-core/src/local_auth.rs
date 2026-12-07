@@ -256,7 +256,10 @@ impl LocalAuth {
             .map_err(AuthError::from)
     }
 
-    pub fn begin_two_factor_setup(&self) -> Result<(String, String), AuthError> {
+    pub fn begin_two_factor_setup(
+        &self,
+        password: &str,
+    ) -> Result<(String, String), AuthError> {
         let secret = totp::generate_secret().map_err(|_| AuthError::Random)?;
         let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -268,11 +271,17 @@ impl LocalAuth {
         if enabled {
             return Err(AuthError::TwoFactorAlreadyEnabled);
         }
-        let username: String = transaction.query_row(
-            "SELECT username FROM local_account WHERE singleton=1",
+        let (username, salt, expected): (String, Vec<u8>, Vec<u8>) = transaction.query_row(
+            "SELECT username,salt,password_hash FROM local_account WHERE singleton=1",
             [],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).optional()?.ok_or(AuthError::NotConfigured)?;
+        if password.is_empty()
+            || password.len() > 1024
+            || !constant_time_eq(&hash_password(password, &salt), &expected)
+        {
+            return Err(AuthError::InvalidCredentials);
+        }
         transaction.execute(
             "INSERT INTO local_totp(singleton,secret,enabled,created_at)
              VALUES(1,?1,0,?2)
@@ -632,7 +641,7 @@ mod tests {
             .unwrap();
         assert!(!auth.two_factor_enabled().unwrap());
 
-        let (secret, uri) = auth.begin_two_factor_setup().unwrap();
+        let (secret, uri) = auth.begin_two_factor_setup("correct-horse-battery-staple").unwrap();
         assert!(uri.starts_with("otpauth://totp/Qwark:owner?"));
         let secret_bytes = decode_base32_for_test(&secret);
         let code = totp::code_at(&secret_bytes, now_unix() as u64 / 30);
