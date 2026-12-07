@@ -1,4 +1,11 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use axum::{
     Json, Router,
@@ -9,7 +16,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{RwLock, Semaphore};
 
 use crate::{
     host_monitor::{HostResourceProvider, HostResourceSnapshot, SystemHostResourceProvider},
@@ -22,7 +29,9 @@ use crate::{
 
 #[derive(Clone)]
 pub struct ApiState {
-    registry: Arc<Registry>,
+    registry: Arc<RwLock<Registry>>,
+    registry_root: Option<PathBuf>,
+    registry_monitor_started: Arc<AtomicBool>,
     host_resources: Arc<dyn HostResourceProvider>,
     runtime: Arc<RuntimeManager>,
 }
@@ -44,6 +53,20 @@ impl ApiState {
         )
     }
 
+    pub fn with_runtime_config_and_component_root(
+        registry: Registry,
+        config: RuntimeConfig,
+        component_root: PathBuf,
+    ) -> Self {
+        let mut state = Self::with_providers(
+            registry,
+            SystemHostResourceProvider,
+            RuntimeManager::from_config(config),
+        );
+        state.registry_root = Some(component_root);
+        state
+    }
+
     pub fn with_host_resources(
         registry: Registry,
         host_resources: impl HostResourceProvider + 'static,
@@ -57,14 +80,68 @@ impl ApiState {
         runtime: RuntimeManager,
     ) -> Self {
         Self {
-            registry: Arc::new(registry),
+            registry: Arc::new(RwLock::new(registry)),
+            registry_root: None,
+            registry_monitor_started: Arc::new(AtomicBool::new(false)),
             host_resources: Arc::new(host_resources),
             runtime: Arc::new(runtime),
         }
     }
 
-    fn components(&self) -> Vec<ComponentManifest> {
-        self.registry.list()
+    async fn components(&self) -> Vec<ComponentManifest> {
+        self.registry.read().await.list()
+    }
+
+    fn start_registry_monitor(&self) {
+        const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+        let Some(root) = self.registry_root.clone() else {
+            return;
+        };
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if self
+            .registry_monitor_started
+            .swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+
+        let registry: Weak<RwLock<Registry>> = Arc::downgrade(&self.registry);
+        handle.spawn(async move {
+            loop {
+                tokio::time::sleep(REFRESH_INTERVAL).await;
+                let Some(registry) = registry.upgrade() else {
+                    break;
+                };
+                let root = root.clone();
+                let refreshed = tokio::task::spawn_blocking(move || {
+                    let mut next = Registry::default();
+                    let issues = next.load_directory(&root)?;
+                    Ok::<_, crate::registry::RegistryError>((next, issues))
+                })
+                .await;
+
+                match refreshed {
+                    Ok(Ok((next, issues))) => {
+                        for issue in issues {
+                            tracing::warn!(
+                                path = %issue.path.display(),
+                                error = %issue.message,
+                                "Component manifest skipped during registry refresh"
+                            );
+                        }
+                        *registry.write().await = next;
+                    }
+                    Ok(Err(error)) => {
+                        tracing::error!(%error, "Component registry refresh failed; retaining last known-good registry");
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "Component registry refresh task failed; retaining last known-good registry");
+                    }
+                }
+            }
+        });
     }
 
     fn host_resources(&self) -> HostResourceSnapshot {
@@ -87,8 +164,21 @@ pub fn router_with_runtime_config(registry: Registry, config: RuntimeConfig) -> 
     router_with_state(ApiState::with_runtime_config(registry, config))
 }
 
+pub fn router_with_runtime_config_and_component_root(
+    registry: Registry,
+    config: RuntimeConfig,
+    component_root: PathBuf,
+) -> Router {
+    router_with_state(ApiState::with_runtime_config_and_component_root(
+        registry,
+        config,
+        component_root,
+    ))
+}
+
 fn router_with_state(state: ApiState) -> Router {
     state.runtime.start_monitor();
+    state.start_registry_monitor();
     Router::new()
         .route("/health", get(health))
         .route("/v1/components", get(list_components))
@@ -147,7 +237,7 @@ async fn health() -> Json<serde_json::Value> {
 }
 
 async fn list_components(State(state): State<ApiState>) -> Json<Vec<ComponentManifest>> {
-    Json(state.components())
+    Json(state.components().await)
 }
 
 async fn host_resources(
@@ -209,7 +299,7 @@ mod tests {
     #[tokio::test]
     async fn component_state_returns_an_empty_list_by_default() {
         let state = ApiState::new(Registry::default());
-        assert!(state.components().is_empty());
+        assert!(state.components().await.is_empty());
     }
 
     #[tokio::test]
