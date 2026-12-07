@@ -610,9 +610,7 @@ mod tests {
         let store = PermissionStore::open(&path).unwrap();
         let component = manifest();
         store.request(&component).unwrap();
-        store
-            .approve("demo-tool", Permission::Network)
-            .unwrap();
+        store.approve("demo-tool", Permission::Network).unwrap();
 
         store.reconcile_components(&[]).unwrap();
 
@@ -657,7 +655,9 @@ mod tests {
         let path = test_path();
         let store = PermissionStore::open(&path).unwrap();
         let component = manifest();
-        store.reconcile_components(std::slice::from_ref(&component)).unwrap();
+        store
+            .reconcile_components(std::slice::from_ref(&component))
+            .unwrap();
         let before = fs::read(&path).unwrap();
         store.reconcile_components(&[component]).unwrap();
         assert_eq!(fs::read(&path).unwrap(), before);
