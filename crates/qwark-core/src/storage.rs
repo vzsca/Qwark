@@ -721,7 +721,10 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(fs::metadata(&paths.root).unwrap().permissions().mode() & 0o777, 0o700);
-            assert_eq!(fs::metadata(&paths.database).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                fs::metadata(&paths.database).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
         drop(storage);
         fs::remove_dir_all(paths.root).unwrap();
