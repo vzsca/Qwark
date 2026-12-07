@@ -423,7 +423,6 @@ async fn run() -> Result<(), Box<dyn Error>> {
                     operator_sessions,
                 )?,
             )
-            )
             .await?;
         }
     }
