@@ -35,6 +35,14 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: Generate dependency lockfile
         run: cargo generate-lockfile
+      - name: Export generated lockfile
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cargo-lockfile
+          path: Cargo.lock
+          if-no-files-found: error
+          retention-days: 1
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy
