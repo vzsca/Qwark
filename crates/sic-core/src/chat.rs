@@ -401,14 +401,16 @@ mod tests {
                 created_at: String::new(),
             })
             .unwrap();
+        let verification_storage = storage.clone();
         let service = ChatService::new(storage, Arc::new(WaitingBackend));
         let conversation = service.create_conversation("Cancellation").unwrap();
+        let conversation_id = conversation.id.clone();
         let (events_tx, mut events_rx) = mpsc::channel(4);
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let task = tokio::spawn(async move {
             service
                 .send_message_with_events(
-                    &conversation.id,
+                    &conversation_id,
                     "test-model",
                     "stop this generation",
                     Some(events_tx),
@@ -423,8 +425,15 @@ mod tests {
             events_rx.recv().await,
             Some(ChatStreamEvent::Cancelled)
         ));
+        let (_, history) = verification_storage
+            .get_conversation(&conversation.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].role, "user");
 
         drop(cancel_tx);
+        drop(verification_storage);
         fs::remove_dir_all(root).unwrap();
     }
 
