@@ -194,11 +194,7 @@ impl AuditLog {
             let mut reader = self.open_log_read()?;
             let mut contents = String::with_capacity(metadata.len() as usize);
             reader.read_to_string(&mut contents)?;
-            let last_line = contents.lines().last().ok_or_else(|| AuditError::InvalidLog("log contains no complete JSONL record".into()))?;
-            let previous: AuditEvent = serde_json::from_str(last_line)
-                .map_err(|error| AuditError::InvalidLog(format!("last audit record is invalid: {error}")))?;
-            previous_sequence = previous.sequence;
-            previous_hash = previous.hash;
+            (previous_sequence, previous_hash) = verify_contents(&contents)?;
         }
 
         let mut chained = event.clone();
@@ -245,34 +241,7 @@ impl AuditLog {
         let mut file = self.open_log_read()?;
         let mut contents = String::with_capacity(metadata.len() as usize);
         file.read_to_string(&mut contents)?;
-        let mut expected_sequence = 1_u64;
-        let mut expected_previous = String::new();
-        let mut chain_started = false;
-        for (index, line) in contents.lines().enumerate() {
-            let mut record: AuditEvent = serde_json::from_str(line)
-                .map_err(|error| AuditError::InvalidLog(format!("invalid record at line {}: {error}", index + 1)))?;
-            if record.sequence == 0 && record.hash.is_empty() {
-                if chain_started {
-                    return Err(AuditError::InvalidLog(format!("unchained record after hash chain start at line {}", index + 1)));
-                }
-                continue;
-            }
-            chain_started = true;
-            if record.sequence != expected_sequence || record.previous_hash != expected_previous || !is_hash(&record.hash) {
-                return Err(AuditError::InvalidLog(format!("hash-chain sequence mismatch at line {}", index + 1)));
-            }
-            let claimed_hash = record.hash.clone();
-            record.hash.clear();
-            let canonical = serde_json::to_vec(&record)?;
-            if hash_hex(&canonical) != claimed_hash {
-                return Err(AuditError::InvalidLog(format!("hash-chain integrity failure at line {}", index + 1)));
-            }
-            record.hash = claimed_hash.clone();
-            expected_previous = claimed_hash;
-            expected_sequence = expected_sequence.checked_add(1)
-                .ok_or_else(|| AuditError::InvalidLog("audit sequence overflow".into()))?;
-        }
-        Ok(())
+        verify_contents(&contents).map(|_| ())
     }
 
     pub fn path(&self) -> &Path {
@@ -286,6 +255,41 @@ fn resolve_file_path(path: PathBuf) -> Result<PathBuf, AuditError> {
     })?;
     let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     Ok(parent.canonicalize()?.join(file_name))
+}
+
+fn verify_contents(contents: &str) -> Result<(u64, String), AuditError> {
+    let mut expected_sequence = 1_u64;
+    let mut expected_previous = String::new();
+    let mut chain_started = false;
+    let mut last_sequence = 0_u64;
+    let mut last_hash = String::new();
+    for (index, line) in contents.lines().enumerate() {
+        let mut record: AuditEvent = serde_json::from_str(line)
+            .map_err(|error| AuditError::InvalidLog(format!("invalid record at line {}: {error}", index + 1)))?;
+        record.validate()?;
+        if record.sequence == 0 && record.hash.is_empty() {
+            if chain_started {
+                return Err(AuditError::InvalidLog(format!("unchained record after hash chain start at line {}", index + 1)));
+            }
+            continue;
+        }
+        chain_started = true;
+        if record.sequence != expected_sequence || record.previous_hash != expected_previous || !is_hash(&record.hash) {
+            return Err(AuditError::InvalidLog(format!("hash-chain sequence mismatch at line {}", index + 1)));
+        }
+        let claimed_hash = record.hash.clone();
+        record.hash.clear();
+        let canonical = serde_json::to_vec(&record)?;
+        if hash_hex(&canonical) != claimed_hash {
+            return Err(AuditError::InvalidLog(format!("hash-chain integrity failure at line {}", index + 1)));
+        }
+        last_sequence = record.sequence;
+        last_hash = claimed_hash.clone();
+        expected_previous = claimed_hash;
+        expected_sequence = expected_sequence.checked_add(1)
+            .ok_or_else(|| AuditError::InvalidLog("audit sequence overflow".into()))?;
+    }
+    Ok((last_sequence, last_hash))
 }
 
 fn hash_hex(bytes: &[u8]) -> String {
