@@ -41,6 +41,13 @@ The approval queue is currently in-memory: pending requests are discarded when t
 
 The controller is not yet wired to startup, CLI, HTTP API or an AI/tool dispatcher. Actor identities are caller-supplied and are not authenticated, so the controller must remain behind a trusted in-process boundary until API authentication and request-origin protections exist. The audit file is not tamper-proof, has no cross-process locking or rotation, and its path still requires trusted parent-directory ownership. An audit write failure after a runtime operation may leave the caller uncertain whether the operation completed; callers should inspect runtime state before retrying. These primitives are a stronger internal authorization boundary, not a complete application security boundary.
 
+## Resource accounting
+
+`ResourceManager` provides thread-safe, in-memory reservations against a capacity explicitly supplied by the caller. Its resource vector tracks CPU in millicores, memory bytes, storage bytes, process IDs and optional GPU-memory bytes. Reservations are atomic under a mutex, reject overcommit and can be released individually or by component. Snapshots expose configured capacity, reserved amounts, remaining amounts and active lease count.
+
+This is accounting, not host telemetry or enforcement. The module does not detect physical RAM, CPU topology, free disk space, GPU devices or VRAM; it does not inspect live workload usage, persist leases, schedule priorities, or apply quotas to Docker, inference engines, VMs or native processes. The caller must provide a trustworthy capacity and manage lease lifetimes. Runtime integration and platform-specific collectors remain future work.
+
+
 ## Initial Docker adapter
 
 The adapter uses the Docker CLI without invoking a shell. A runtime-neutral `ContainerRuntimeAdapter` contract defines listing, creation, start, stop and removal operations; Docker is the first implementation. It supports Docker Engine health detection, listing containers, creating containers with a fixed restrictive profile, and starting, stopping or removing containers by validated hexadecimal ID. Container creation and lifecycle operations require an explicit `container_management` grant. Removal is non-forced and does not request volume deletion.
