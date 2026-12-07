@@ -28,6 +28,8 @@ pub enum ControllerError {
     ResourceLeaseLockPoisoned,
     #[error("audit error: {0}")]
     Audit(#[from] crate::audit::AuditError),
+    #[error("blocking audit task failed: {0}")]
+    AuditTask(#[from] tokio::task::JoinError),
     #[error("component has not been granted the required permission")]
     PermissionNotGranted,
     #[error("approval ticket does not match the requested operation")]
@@ -67,6 +69,11 @@ impl LifecycleOperation {
 /// exact operation payload is captured in the approval ticket and compared
 /// before dispatch. Permissions are reloaded immediately before execution so
 /// a revocation made after approval still blocks the operation.
+pub(crate) struct ExecutionResult<T> {
+    pub value: T,
+    pub audit_warning: Option<String>,
+}
+
 pub(crate) struct RuntimeController {
     runtime: Arc<dyn ContainerRuntimeAdapter>,
     permissions: Arc<PermissionStore>,
@@ -193,15 +200,15 @@ impl RuntimeController {
         approval_id: &str,
         component_id: &str,
         spec: &ContainerCreateSpec,
-    ) -> Result<String, ControllerError> {
+    ) -> Result<ExecutionResult<String>, ControllerError> {
         let expected = json!({"operation":"create_container","spec":spec});
-        let approved = self.consume(approval_id, component_id, &expected)?;
+        let approved = self.consume(approval_id, component_id, &expected).await?;
         let permissions = self.current_grants(component_id)?;
         let lease = self.resources.reserve(ResourceRequest {
             component_id: component_id.to_owned(),
             resources: spec.resources,
         })?;
-        if let Err(error) = self.audit_execution_start(&approved, "create_container") {
+        if let Err(error) = self.audit_execution_start(&approved, "create_container").await {
             let _ = self.resources.release(&lease.id);
             return Err(error);
         }
@@ -222,12 +229,12 @@ impl RuntimeController {
                         return Err(error);
                     }
                 }
-                self.audit_execution_result(&approved, "create_container", "success")?;
-                Ok(container_id)
+                let audit_warning = self.audit_execution_result(&approved, "create_container", "success").await;
+                Ok(ExecutionResult { value: container_id, audit_warning })
             }
             Err(error) => {
                 self.resources.release(&lease.id)?;
-                self.audit_execution_result(&approved, "create_container", "failure")?;
+                let _audit_warning = self.audit_execution_result(&approved, "create_container", "failure").await;
                 Err(error.into())
             }
         }
@@ -238,7 +245,7 @@ impl RuntimeController {
         approval_id: &str,
         component_id: &str,
         container_id: &str,
-    ) -> Result<(), ControllerError> {
+    ) -> Result<ExecutionResult<()>, ControllerError> {
         self.execute_lifecycle(
             approval_id,
             component_id,
@@ -284,11 +291,11 @@ impl RuntimeController {
         component_id: &str,
         operation: LifecycleOperation,
         container_id: &str,
-    ) -> Result<(), ControllerError> {
+    ) -> Result<ExecutionResult<()>, ControllerError> {
         let expected = operation.payload(container_id);
-        let approved = self.consume(approval_id, component_id, &expected)?;
+        let approved = self.consume(approval_id, component_id, &expected).await?;
         let permissions = self.current_grants(component_id)?;
-        self.audit_execution_start(&approved, operation.as_str())?;
+        self.audit_execution_start(&approved, operation.as_str()).await?;
 
         let result = match operation {
             LifecycleOperation::Start => {
@@ -320,11 +327,11 @@ impl RuntimeController {
                         self.resources.release(&lease_id)?;
                     }
                 }
-                self.audit_execution_result(&approved, operation.as_str(), "success")?;
-                Ok(())
+                let audit_warning = self.audit_execution_result(&approved, operation.as_str(), "success").await;
+                Ok(ExecutionResult { value: (), audit_warning })
             }
             Err(error) => {
-                self.audit_execution_result(&approved, operation.as_str(), "failure")?;
+                let _audit_warning = self.audit_execution_result(&approved, operation.as_str(), "failure").await;
                 Err(error.into())
             }
         }
@@ -345,15 +352,16 @@ impl RuntimeController {
         Ok(permissions)
     }
 
-    fn consume(
+    async fn consume(
         &self,
         approval_id: &str,
         component_id: &str,
         expected_payload: &Value,
     ) -> Result<ApprovedAction, ControllerError> {
-        let approved = self
-            .approvals
-            .take_approved(approval_id)?
+        let approvals = self.approvals.clone();
+        let approval_id = approval_id.to_owned();
+        let approved = tokio::task::spawn_blocking(move || approvals.take_approved(&approval_id))
+            .await??
             .ok_or(ControllerError::ApprovalUnavailable)?;
         if approved.approval.component_id != component_id
             || approved.approval.permission != Permission::ContainerManagement
@@ -367,12 +375,12 @@ impl RuntimeController {
         Ok(approved)
     }
 
-    fn audit_execution_start(
+    async fn audit_execution_start(
         &self,
         approved: &ApprovedAction,
         operation: &str,
     ) -> Result<(), ControllerError> {
-        self.audit.append(&AuditEvent::new(
+        let event = AuditEvent::new(
             "runtime_action_started",
             Some(approved.approval.component_id.clone()),
             operation,
@@ -380,17 +388,19 @@ impl RuntimeController {
             approved.approved_by.clone(),
             Some(approved.approval.id.clone()),
             "Approved runtime action dispatched with its captured payload",
-        )?)?;
+        )?;
+        let audit = self.audit.clone();
+        tokio::task::spawn_blocking(move || audit.append(&event)).await??;
         Ok(())
     }
 
-    fn audit_execution_result(
+    async fn audit_execution_result(
         &self,
         approved: &ApprovedAction,
         operation: &str,
         outcome: &str,
-    ) -> Result<(), ControllerError> {
-        self.audit.append(&AuditEvent::new(
+    ) -> Option<String> {
+        let event = AuditEvent::new(
             "runtime_action_completed",
             Some(approved.approval.component_id.clone()),
             operation,
@@ -398,8 +408,14 @@ impl RuntimeController {
             approved.approved_by.clone(),
             Some(approved.approval.id.clone()),
             "Runtime adapter returned from the approved action",
-        )?)?;
-        Ok(())
+        );
+        let event = match event { Ok(event) => event, Err(error) => return Some(error.to_string()) };
+        let audit = self.audit.clone();
+        match tokio::task::spawn_blocking(move || audit.append(&event)).await {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(error.to_string()),
+            Err(error) => Some(error.to_string()),
+        }
     }
 }
 
@@ -622,7 +638,7 @@ mod tests {
         let container_id = controller
             .execute_create(&create.id, "controller-test", &spec())
             .await
-            .unwrap();
+            .unwrap().value;
         let reserved = controller.resources.snapshot().unwrap();
         assert_eq!(reserved.reserved.cpu_millis, 1_000);
         assert_eq!(reserved.reserved.memory_bytes, 512 * 1024 * 1024);
