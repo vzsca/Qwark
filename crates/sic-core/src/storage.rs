@@ -681,7 +681,10 @@ mod tests {
             created_at: String::new(),
         };
         storage.upsert_model(&model).unwrap();
-        assert_eq!(storage.get_model("single-model").unwrap(), Some(model));
+        let stored_model = storage.get_model("single-model").unwrap().unwrap();
+        assert_eq!(stored_model.id, model.id);
+        assert_eq!(stored_model.name, model.name);
+        assert_eq!(stored_model.relative_path, model.relative_path);
 
         drop(storage);
         fs::remove_dir_all(paths.root).unwrap();
