@@ -411,7 +411,7 @@ impl RuntimeController {
             approved.approved_by.clone(),
             Some(approved.approval.id.clone()),
             "Approved runtime action dispatched with its captured payload",
-        )?;
+        )?.with_payload(&approved.payload)?;
         let audit = self.audit.clone();
         tokio::task::spawn_blocking(move || audit.append(&event)).await??;
         Ok(())
@@ -431,7 +431,7 @@ impl RuntimeController {
             approved.approved_by.clone(),
             Some(approved.approval.id.clone()),
             "Runtime adapter returned from the approved action",
-        );
+        ).and_then(|event| event.with_payload(&approved.payload));
         let event = match event { Ok(event) => event, Err(error) => return Some(error.to_string()) };
         let audit = self.audit.clone();
         match tokio::task::spawn_blocking(move || audit.append(&event)).await {
