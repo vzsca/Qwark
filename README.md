@@ -222,7 +222,7 @@ cargo test --locked --workspace
 Start the local API:
 
 ```bash
-cargo run -p sic-core
+cargo run --locked -p sic-core
 ```
 
 The API binds to `http://127.0.0.1:4317`. Components are discovered from immediate subdirectories of `./components` relative to the current working directory, or from the absolute path configured by `SIC_COMPONENTS_DIR`; each contains `component.yaml` or `component.yml`. The catalogue is refreshed in the background every 2 seconds, so successful CLI installs and removals become visible without restarting the Core.
@@ -237,20 +237,20 @@ Initial package limits are 2,048 files, 8,192 directory entries, 256 MiB total s
 
 ```bash
 # List installed components
-cargo run -p sic-core -- components list
+cargo run --locked -p sic-core -- components list
 
 # Install a local component package
-cargo run -p sic-core -- components install ./path/to/package
+cargo run --locked -p sic-core -- components install ./path/to/package
 
 # Show dependencies before dependents
-cargo run -p sic-core -- components order
+cargo run --locked -p sic-core -- components order
 
 # Uninstall a component (blocked if another component depends on it)
-cargo run -p sic-core -- components uninstall component-id
+cargo run --locked -p sic-core -- components uninstall component-id
 
 # Show CLI help and version
-cargo run -p sic-core -- --help
-cargo run -p sic-core -- --version
+cargo run --locked -p sic-core -- --help
+cargo run --locked -p sic-core -- --version
 ```
 
 ### Initial API endpoints
