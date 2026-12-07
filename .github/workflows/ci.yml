@@ -71,7 +71,7 @@ jobs:
           XDG_DATA_HOME="$help_data_dir" cargo run --locked -p qwark-core -- models list --help
           XDG_DATA_HOME="$help_data_dir" cargo run --locked -p qwark-core -- models import --help
           XDG_DATA_HOME="$help_data_dir" cargo run --locked -p qwark-core -- models remove --help
-          if [ -e "$help_data_dir/local-ai-platform" ]; then
+          if [ -e "$help_data_dir/qwark" ]; then
             echo "Model help unexpectedly initialized application storage"
             exit 1
           fi
