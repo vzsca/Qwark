@@ -346,7 +346,14 @@ pub fn router_with_storage(
     state.controller = Some(controller);
     state.model_manager = Some(model_manager);
     state.chat = Some(chat);
-    let port = std::env::var("QWARK_API_PORT").ok().and_then(|v| v.parse::<u16>().ok()).filter(|v| *v > 0).unwrap_or(4317);\n    Ok(router_with_state(state.with_api_port(port)))
+    let port = std::env::var("QWARK_API_PORT")
+        .ok()
+        .map(|value| value.parse::<u16>())
+        .transpose()
+        .map_err(|error| format!("QWARK_API_PORT must be a valid TCP port: {error}"))?
+        .filter(|value| *value > 0)
+        .unwrap_or(4317);
+    Ok(router_with_state(state.with_api_port(port)))
 }
 
 pub fn router(registry: Registry) -> Router {
@@ -458,36 +465,28 @@ fn router_with_state(state: ApiState) -> Router {
         .with_state(state)
 }
 
-fn is_local_authority(authority: &str, port: u16) -> bool {\n    let authority = authority.to_ascii_lowercase();\n    for host in ["localhost", "127.0.0.1", "[::1]"] {\n        if authority == host { return true; }\n        if let Some(value) = authority.strip_prefix(&format!("{host}:"))\n            && value.parse::<u16>().ok() == Some(port) { return true; }\n    }\n    false\n}\n\nasync fn protect_local_api(
+fn is_local_authority(authority: &str, port: u16) -> bool {
+    let authority = authority.to_ascii_lowercase();
+    for host in ["localhost", "127.0.0.1", "[::1]"] {
+        if authority == host { return true; }
+        if let Some(value) = authority.strip_prefix(&format!("{host}:"))
+            && value.parse::<u16>().ok() == Some(port) { return true; }
+    }
+    false
+}
+
+async fn protect_local_api(
     State(state): State<ApiState>,
     request: Request<Body>,
     next: Next,
 ) -> Response {
-    let host_is_local = request
-        .headers()
-        .get(header::HOST)
+    let host_is_local = request.headers().get(header::HOST)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|host| {
-            matches!(
-                host.to_ascii_lowercase().as_str(),
-                "localhost"
-                    | "localhost:4317"
-                    | "127.0.0.1"
-                    | "127.0.0.1:4317"
-                    | "[::1]"
-                    | "[::1]:4317"
-            )
-        });
-    let origin_is_local = request
-        .headers()
-        .get(header::ORIGIN)
+        .is_some_and(|host| is_local_authority(host, state.api_port));
+    let origin_is_local = request.headers().get(header::ORIGIN)
         .and_then(|value| value.to_str().ok())
-        .is_none_or(|origin| {
-            matches!(
-                origin.to_ascii_lowercase().as_str(),
-                "http://localhost:4317" | "http://127.0.0.1:4317" | "http://[::1]:4317"
-            )
-        });
+        .is_none_or(|origin| origin.strip_prefix("http://")
+            .is_some_and(|authority| is_local_authority(authority, state.api_port)));
 
     if !host_is_local || !origin_is_local {
         return StatusCode::FORBIDDEN.into_response();
