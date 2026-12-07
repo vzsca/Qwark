@@ -14,6 +14,7 @@ impl PermissionSet {
         self.granted.insert(permission);
     }
 
+    #[allow(dead_code)]
     pub(crate) fn revoke(&mut self, permission: &Permission) {
         self.granted.remove(permission);
     }
