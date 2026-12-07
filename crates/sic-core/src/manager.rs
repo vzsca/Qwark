@@ -1,13 +1,12 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
-    io,
+    fs, io,
     path::{Path, PathBuf},
 };
 
 use thiserror::Error;
 
-use crate::manifest::{valid_id, ComponentManifest};
+use crate::manifest::{ComponentManifest, valid_id};
 
 const MAX_PACKAGE_FILES: usize = 2_048;
 const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
@@ -21,11 +20,17 @@ pub enum ComponentManagerError {
     #[error("component '{0}' is already installed")]
     AlreadyInstalled(String),
     #[error("dependency '{dependency}' required by '{component}' is not installed")]
-    MissingDependency { component: String, dependency: String },
+    MissingDependency {
+        component: String,
+        dependency: String,
+    },
     #[error("dependency cycle detected: {0}")]
     DependencyCycle(String),
     #[error("component '{component}' is required by installed component '{dependent}'")]
-    InUse { component: String, dependent: String },
+    InUse {
+        component: String,
+        dependent: String,
+    },
     #[error("component package contains a symbolic link or unsupported file type: {0}")]
     UnsupportedEntry(PathBuf),
     #[error("component package exceeds the installation size or file-count limit")]
@@ -218,7 +223,11 @@ impl ComponentManager {
         }
 
         if let Some(dependent) = installed.values().find(|component| {
-            component.manifest.dependencies.iter().any(|dependency| dependency == id)
+            component
+                .manifest
+                .dependencies
+                .iter()
+                .any(|dependency| dependency == id)
         }) {
             return Err(ComponentManagerError::InUse {
                 component: id.to_owned(),
