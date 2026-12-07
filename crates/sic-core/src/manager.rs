@@ -6,7 +6,7 @@ use std::{
 
 use thiserror::Error;
 
-use crate::manifest::{ComponentManifest, valid_id};
+use crate::{manifest::{ComponentManifest, valid_id}, permission_store::{PermissionStore, PermissionStoreError}};
 
 const MAX_PACKAGE_FILES: usize = 2_048;
 const MAX_PACKAGE_ENTRIES: usize = 8_192;
@@ -46,6 +46,8 @@ pub enum ComponentManagerError {
     InvalidSource,
     #[error("component '{0}' is not installed")]
     NotInstalled(String),
+    #[error("permission cleanup failed: {0}")]
+    PermissionStore(#[from] PermissionStoreError),
 }
 
 #[derive(Debug, Clone)]
@@ -257,7 +259,15 @@ impl ComponentManager {
         Ok(order)
     }
 
-    pub fn uninstall(&self, id: &str) -> Result<(), ComponentManagerError> {
+    pub(crate) fn uninstall(&self, id: &str) -> Result<(), ComponentManagerError> {
+        self.uninstall_inner(id, None)
+    }
+
+    pub fn uninstall_with_permission_store(&self, id: &str, permissions: &PermissionStore) -> Result<(), ComponentManagerError> {
+        self.uninstall_inner(id, Some(permissions))
+    }
+
+    fn uninstall_inner(&self, id: &str, permissions: Option<&PermissionStore>) -> Result<(), ComponentManagerError> {
         if !valid_id(id) {
             return Err(ComponentManagerError::NotInstalled(id.to_owned()));
         }
@@ -283,6 +293,9 @@ impl ComponentManager {
             });
         }
 
+        if let Some(permissions) = permissions {
+            permissions.forget_component(id)?;
+        }
         fs::remove_dir_all(target)?;
         Ok(())
     }
