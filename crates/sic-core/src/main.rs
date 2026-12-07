@@ -67,6 +67,10 @@ Component commands:
   components uninstall <component-id>
   components order
 
+Component storage:
+  Default: <directory-containing-sic-core>/components
+  Override: SIC_COMPONENTS_DIR (must be an absolute path)
+
 The API listens on http://127.0.0.1:4317."
     );
 }
