@@ -56,7 +56,7 @@ This is still not host telemetry. Capacity is supplied by the caller; the module
 
 The Docker adapter reports Docker Engine availability and server version. The Podman adapter performs a read-only `podman info --format json` probe and reports the detected version. Both probes require an absolute executable path, clear inherited environment variables, use null stdin, bound output and kill the child process if the probe is cancelled or times out.
 
-Podman support is deliberately limited to discovery. It does not create, start, stop, list or remove containers. The runtime manager does not yet select a runtime for a component: capability declarations, user preferences, deterministic fallback rules and runtime-specific policy checks must be designed first. A runtime being available is not equivalent to being authorized for workload execution.
+Podman support is deliberately limited to discovery. It does not create, start, stop, list or remove containers and advertises no workload capabilities. Each adapter declares the controls it currently enforces: container lifecycle, resource limits, isolated networking and a read-only root filesystem. Docker advertises the controls enforced by its current container profile. A workload can express minimum RuntimeRequirements; the manager selects the first registered adapter that is healthy and satisfies every requirement. Registration order is the deterministic tie-breaker (Docker before Podman by default). If no adapter qualifies, selection returns no runtime and never silently weakens requirements. Selection is a compatibility decision only: runtime health and capabilities do not grant permissions or bypass approvals.
 
 ## Initial Docker adapter
 
