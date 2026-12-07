@@ -1122,6 +1122,7 @@ mod tests {
             .with_storage(storage)
             .with_operator_sessions(Arc::new(sessions));
         state.chat = Some(chat);
+        let generation_slots = Arc::clone(&state.chat_generation_slots);
         let (cancel_tx, mut cancel_rx) = watch::channel(false);
         state
             .active_chat_requests
@@ -1181,6 +1182,35 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(authenticated.status(), StatusCode::OK);
+
+        let occupied_slots = generation_slots
+            .clone()
+            .acquire_many_owned(MAX_CONCURRENT_CHAT_GENERATIONS as u32)
+            .await
+            .unwrap();
+        let overloaded = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/v1/conversations/{conversation_id}/messages"))
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header("x-sic-csrf", &csrf_token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "model_id": "api-test-model",
+                            "content": "queued request"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(overloaded.status(), StatusCode::TOO_MANY_REQUESTS);
+        drop(occupied_slots);
 
         let streamed = app
             .clone()
