@@ -130,7 +130,8 @@ fn runtime_config_path() -> Result<PathBuf, Box<dyn Error>> {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "SIC_RUNTIME_CONFIG must be an absolute path",
-        ).into());
+        )
+        .into());
     }
     Ok(path)
 }
@@ -225,7 +226,11 @@ async fn run() -> Result<(), Box<dyn Error>> {
             let listener = tokio::net::TcpListener::bind(address).await?;
             tracing::info!(%address, "Software IA Container core listening");
 
-            axum::serve(listener, api::router_with_runtime_config(registry, runtime_config)).await?;
+            axum::serve(
+                listener,
+                api::router_with_runtime_config(registry, runtime_config),
+            )
+            .await?;
         }
     }
 

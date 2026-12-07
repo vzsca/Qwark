@@ -37,7 +37,11 @@ impl ApiState {
     }
 
     pub fn with_runtime_config(registry: Registry, config: RuntimeConfig) -> Self {
-        Self::with_providers(registry, SystemHostResourceProvider, RuntimeManager::from_config(config))
+        Self::with_providers(
+            registry,
+            SystemHostResourceProvider,
+            RuntimeManager::from_config(config),
+        )
     }
 
     pub fn with_host_resources(

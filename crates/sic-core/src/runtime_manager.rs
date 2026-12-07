@@ -20,12 +20,14 @@ impl RuntimeManager {
     }
 
     pub(crate) fn from_config(config: RuntimeConfig) -> Self {
-        let docker = config.docker_executable.map(|path| {
-            DockerRuntime::new(path.to_string_lossy().into_owned())
-        }).unwrap_or_default();
-        let podman = config.podman_executable.map(|path| {
-            PodmanRuntime::new(path.to_string_lossy().into_owned())
-        }).unwrap_or_default();
+        let docker = config
+            .docker_executable
+            .map(|path| DockerRuntime::new(path.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        let podman = config
+            .podman_executable
+            .map(|path| PodmanRuntime::new(path.to_string_lossy().into_owned()))
+            .unwrap_or_default();
         Self::new(vec![Arc::new(docker), Arc::new(podman)])
     }
 

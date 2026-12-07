@@ -1,4 +1,7 @@
-use std::{fs, io, path::{Path, PathBuf}};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use serde::Deserialize;
 
@@ -60,7 +63,10 @@ impl RuntimeConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+    use std::{
+        fs,
+        time::{SystemTime, UNIX_EPOCH},
+    };
 
     fn temp_file(name: &str) -> PathBuf {
         let nonce = SystemTime::now()
@@ -73,7 +79,10 @@ mod tests {
     #[test]
     fn missing_file_uses_builtin_discovery() {
         let path = temp_file("missing");
-        assert_eq!(RuntimeConfig::load(&path).unwrap(), RuntimeConfig::default());
+        assert_eq!(
+            RuntimeConfig::load(&path).unwrap(),
+            RuntimeConfig::default()
+        );
     }
 
     #[test]
