@@ -9,7 +9,7 @@ use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::manifest::valid_id;
+use crate::{file_security::{configure_no_follow, validate_regular_file}, manifest::valid_id};
 
 const MAX_LOG_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_EVENT_BYTES: usize = 16 * 1024;
@@ -137,9 +137,11 @@ impl AuditLog {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::OpenOptionsExt;
-                    options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+                    options.mode(0o600);
                 }
-                options.open(&path)?;
+                configure_no_follow(&mut options);
+                let created = options.open(&path)?;
+                validate_regular_file(&created)?;
                 if let Ok(directory) = File::open(parent) {
                     let _ = directory.sync_all();
                 }
@@ -181,10 +183,11 @@ impl AuditLog {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+            options.mode(0o600);
         }
+        configure_no_follow(&mut options);
         let file = options.open(lock_path)?;
-        let metadata = file.metadata()?;
+        let metadata = validate_regular_file(&file)?;
         // Lock files are security-sensitive coordination objects too: do not
         // accept a pre-created group/world-accessible empty file.
         Self::validate_metadata(&metadata)?;
@@ -195,12 +198,10 @@ impl AuditLog {
     fn open_log_read(&self) -> Result<File, AuditError> {
         let mut options = OpenOptions::new();
         options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NOFOLLOW);
-        }
-        Ok(options.open(&self.path)?)
+        configure_no_follow(&mut options);
+        let file = options.open(&self.path)?;
+        validate_regular_file(&file)?;
+        Ok(file)
     }
 
     pub fn append(&self, event: &AuditEvent) -> Result<(), AuditError> {
@@ -256,13 +257,10 @@ impl AuditLog {
 
         let mut options = OpenOptions::new();
         options.append(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NOFOLLOW);
-        }
+        configure_no_follow(&mut options);
         let mut file = options.open(&self.path)?;
-        let original_len = file.metadata()?.len();
+        let opened_metadata = validate_regular_file(&file)?;
+        let original_len = opened_metadata.len();
         if let Err(error) = file.write_all(&bytes) {
             let _ = file.set_len(original_len);
             let _ = file.sync_all();
