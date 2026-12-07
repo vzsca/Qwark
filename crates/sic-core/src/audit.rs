@@ -433,11 +433,11 @@ mod tests {
 
     #[test]
     fn rejects_symlink_log_paths() {
-        let path = test_path();
         let target = test_path();
         fs::write(&target, "").unwrap();
         #[cfg(unix)]
         {
+            let path = test_path();
             std::os::unix::fs::symlink(&target, &path).unwrap();
             assert!(matches!(
                 AuditLog::open(&path),
