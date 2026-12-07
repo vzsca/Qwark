@@ -1408,10 +1408,38 @@ mod tests {
         let canonical = std::fs::canonicalize(&directory).unwrap();
         let source = canonical.to_str().unwrap();
         let profile = inference_profile();
-        let inspect = format!(
-            r#"[{{"Config":{{"Image":"{image}","User":"65532:65532","Labels":{{"sic.managed":"true","sic.component":"test-component","sic.approval":"ap-0123456789abcdef0123456789abcdef","sic.workload":"inference","sic.source":"managed-models"}}}},"HostConfig":{{"NetworkMode":"none","ReadonlyRootfs":true,"Privileged":false,"CapDrop":["ALL"],"SecurityOpt":["no-new-privileges:true"],"PidsLimit":128,"Memory":2147483648,"MemorySwap":2147483648,"NanoCpus":2000000000,"PortBindings":{{}}}},"Mounts":[{{"Type":"bind","Source":"{source}","Destination":"/models","RW":false}},{{"Type":"tmpfs","Source":"tmpfs","Destination":"/tmp","RW":true}}]}}]"#,
-            image = profile.image
-        );
+        // Serialize the fixture instead of interpolating a Windows path into JSON:
+        // backslashes in paths must be escaped by the JSON serializer.
+        let inspect = serde_json::json!([{
+            "Config": {
+                "Image": profile.image,
+                "User": "65532:65532",
+                "Labels": {
+                    "sic.managed": "true",
+                    "sic.component": "test-component",
+                    "sic.approval": "ap-0123456789abcdef0123456789abcdef",
+                    "sic.workload": "inference",
+                    "sic.source": "managed-models"
+                }
+            },
+            "HostConfig": {
+                "NetworkMode": "none",
+                "ReadonlyRootfs": true,
+                "Privileged": false,
+                "CapDrop": ["ALL"],
+                "SecurityOpt": ["no-new-privileges:true"],
+                "PidsLimit": 128,
+                "Memory": 2147483648_u64,
+                "MemorySwap": 2147483648_u64,
+                "NanoCpus": 2000000000_u64,
+                "PortBindings": {}
+            },
+            "Mounts": [
+                {"Type": "bind", "Source": source, "Destination": "/models", "RW": false},
+                {"Type": "tmpfs", "Source": "tmpfs", "Destination": "/tmp", "RW": true}
+            ]
+        }])
+        .to_string();
         assert!(
             DockerRuntime::validate_inference_inspect(
                 &inspect,
