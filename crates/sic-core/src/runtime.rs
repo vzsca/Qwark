@@ -8,7 +8,7 @@ use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 use crate::{manifest::Permission, permission::PermissionSet, resource_manager::ResourceVector};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_COMMAND_OUTPUT: usize = 64 * 1024;
+const MAX_COMMAND_OUTPUT: usize = 1024 * 1024;
 const MAX_COMMAND_ARGUMENTS: usize = 64;
 const MAX_ARGUMENT_LENGTH: usize = 4096;
 const MAX_TOTAL_ARGUMENT_LENGTH: usize = 16 * 1024;
@@ -310,9 +310,7 @@ impl DockerRuntime {
         if !valid_approval_id(approval_id) { return Err(RuntimeError::InvalidContainerSpec("invalid approval ID".into())); }
         Self::validate_command(&spec.command)?;
 
-        if spec.resources.cpu_millis == 0
-            || spec.resources.memory_bytes == 0
-            || spec.resources.pids == 0
+        if !spec.resources.is_valid_request()
         {
             return Err(RuntimeError::InvalidContainerSpec(
                 "CPU, memory and PID limits must be non-zero".into(),
@@ -468,7 +466,7 @@ impl DockerRuntime {
     }
 
     pub fn validate_container_id(id: &str) -> Result<(), RuntimeError> {
-        if (12..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             Ok(())
         } else {
             Err(RuntimeError::InvalidContainerId)
