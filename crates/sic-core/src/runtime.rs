@@ -1,4 +1,4 @@
-use std::{process::Stdio, time::Duration};
+use std::{net::IpAddr, process::Stdio, time::Duration};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -222,6 +222,87 @@ pub(crate) trait ContainerRuntimeAdapter: RuntimeAdapter {
     ) -> Result<(), RuntimeError>;
 }
 
+/// Preserve only the user's Docker configuration location and the
+/// platform variables needed to launch the CLI. DOCKER_HOST and
+/// DOCKER_CONTEXT are deliberately not inherited.
+fn command_environment(command: &mut Command) {
+    command.env_clear();
+    for key in ["HOME", "USERPROFILE", "DOCKER_CONFIG"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    #[cfg(windows)]
+    for key in [
+        "SYSTEMROOT",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "PROGRAMDATA",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+}
+
+fn validate_local_docker_endpoint(endpoint: &str) -> Result<(), RuntimeError> {
+    let is_local = if let Some(path) = endpoint.strip_prefix("unix://") {
+        #[cfg(unix)]
+        {
+            std::path::Path::new(path).is_absolute()
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            false
+        }
+    } else if let Some(pipe) = endpoint.strip_prefix("npipe:////./pipe/") {
+        #[cfg(windows)]
+        {
+            !pipe.is_empty() && !pipe.contains('/') && !pipe.contains('\\')
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = pipe;
+            false
+        }
+    } else if let Some(authority) = endpoint.strip_prefix("tcp://") {
+        if authority.contains('/') || authority.contains('@') || authority.contains('?') {
+            false
+        } else {
+            let host = if authority.starts_with('[') {
+                authority
+                    .split_once(']')
+                    .map(|(host, remainder)| {
+                        remainder.starts_with(':').then(|| &host[1..])
+                    })
+                    .flatten()
+            } else {
+                authority.rsplit_once(':').map(|(host, _)| host)
+            };
+            host.is_some_and(|host| {
+                host.eq_ignore_ascii_case("localhost")
+                    || host
+                        .parse::<IpAddr>()
+                        .is_ok_and(|address| address.is_loopback())
+            })
+        }
+    } else {
+        false
+    };
+
+    if is_local {
+        Ok(())
+    } else {
+        Err(RuntimeError::Operation(
+            "Docker default context must use a local Unix socket, Windows named pipe, or loopback TCP endpoint; remote contexts are disabled".into(),
+        ))
+    }
+}
+
 /// Docker CLI adapter. It never invokes a shell and accepts only validated
 /// container IDs for lifecycle operations. New containers receive a fixed,
 /// restrictive security profile; callers cannot override it.
@@ -255,15 +336,51 @@ impl DockerRuntime {
     }
 
     async fn run(&self, args: &[String]) -> Result<String, RuntimeError> {
+        let endpoint = self.resolve_local_endpoint().await?;
+        self.run_cli(args, Some(&endpoint)).await
+    }
+
+    /// Resolve the explicitly named default context, then pin every operation
+    /// to its inspected endpoint. Remote SSH/TCP contexts are rejected.
+    async fn resolve_local_endpoint(&self) -> Result<String, RuntimeError> {
+        let output = self
+            .run_cli(
+                &[
+                    "context".into(),
+                    "inspect".into(),
+                    "default".into(),
+                    "--format".into(),
+                    "{{json .Endpoints.docker.Host}}".into(),
+                ],
+                None,
+            )
+            .await?;
+        let endpoint: String = serde_json::from_str(output.trim()).map_err(|error| {
+            RuntimeError::Operation(format!(
+                "Docker default context returned an invalid endpoint: {error}"
+            ))
+        })?;
+        validate_local_docker_endpoint(&endpoint)?;
+        Ok(endpoint)
+    }
+
+    async fn run_cli(
+        &self,
+        args: &[String],
+        endpoint: Option<&str>,
+    ) -> Result<String, RuntimeError> {
         if !std::path::Path::new(&self.executable).is_absolute() {
             return Err(RuntimeError::Operation(
                 "Docker executable must be configured with an absolute path".into(),
             ));
         }
-        let mut child = Command::new(&self.executable)
-            .env_clear()
-            .stdin(Stdio::null())
-            .arg("--context=default")
+        let mut command = Command::new(&self.executable);
+        command_environment(&mut command);
+        command.stdin(Stdio::null());
+        if let Some(endpoint) = endpoint {
+            command.arg(format!("--host={endpoint}"));
+        }
+        let mut child = command
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -857,6 +974,49 @@ mod tests {
                 "Docker returned invalid JSON".into()
             )),
             "invalid_runtime_response"
+        );
+    }
+
+    #[test]
+    fn docker_endpoint_policy_rejects_remote_contexts() {
+        for endpoint in [
+            "ssh://docker@example.com",
+            "tcp://192.0.2.10:2375",
+            "tcp://docker.example.com:2375",
+            "http://127.0.0.1:2375",
+            "",
+        ] {
+            assert!(
+                validate_local_docker_endpoint(endpoint).is_err(),
+                "unexpectedly accepted {endpoint}"
+            );
+        }
+    }
+
+    #[test]
+    fn docker_endpoint_policy_accepts_loopback_tcp() {
+        for endpoint in [
+            "tcp://127.0.0.1:2375",
+            "tcp://localhost:2375",
+            "tcp://[::1]:2375",
+        ] {
+            assert!(validate_local_docker_endpoint(endpoint).is_ok(), "{endpoint}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn docker_endpoint_policy_accepts_unix_sockets() {
+        assert!(
+            validate_local_docker_endpoint("unix:///var/run/docker.sock").is_ok()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn docker_endpoint_policy_accepts_local_named_pipes() {
+        assert!(
+            validate_local_docker_endpoint("npipe:////./pipe/docker_engine").is_ok()
         );
     }
 
