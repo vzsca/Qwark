@@ -859,12 +859,8 @@ impl DockerRuntime {
             ));
         }
         self.require_secure_inference_engine().await?;
-        let args = Self::build_inference_workload_args(
-            profile,
-            model_file,
-            component_id,
-            approval_id,
-        )?;
+        let args =
+            Self::build_inference_workload_args(profile, model_file, component_id, approval_id)?;
         let network_name = self
             .ensure_inference_network(component_id, approval_id)
             .await?;
