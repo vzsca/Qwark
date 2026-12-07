@@ -251,12 +251,12 @@ impl BackupManager {
             .join(format!(".rollback-{}", Uuid::new_v4()));
         fs::create_dir(&stage)?;
         fs::create_dir(&rollback)?;
-        let names = ["state.sqlite3", "models", "logs"];
+        let names = ["state.sqlite3", "models", "logs", "cache"];
         let mut moved_old: Vec<&str> = Vec::new();
         let mut installed: Vec<&str> = Vec::new();
 
         let result = (|| {
-            for name in names {
+            for name in ["state.sqlite3", "models", "logs"] {
                 let from = source.join(name);
                 let to = stage.join(name);
                 if from.is_dir() {
@@ -266,6 +266,10 @@ impl BackupManager {
                     restrict_file_permissions(&to)?;
                 }
             }
+            // Cache data is deliberately not backed up; restore starts with an
+            // empty cache so no stale artifacts survive a database rollback.
+            fs::create_dir(stage.join("cache"))?;
+            restrict_directory_permissions(&stage.join("cache"))?;
 
             // Preserve the current installation until every replacement is
             // staged. Any failed rename is rolled back below.
