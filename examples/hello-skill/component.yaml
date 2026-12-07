@@ -1,4 +1,4 @@
-api_version: sic/v1
+api_version: qwark/v1
 id: hello-skill
 name: Hello skill
 version: 0.1.0
