@@ -1267,7 +1267,30 @@ impl DockerRuntime {
                 Err(error) => Err(error),
             };
             match verification {
-                Ok(endpoint) => endpoint,
+                Ok(endpoint) => {
+                    if let Some(endpoint) = &endpoint
+                        && let Err(error) = crate::inference_http::wait_until_ready(
+                            endpoint,
+                            Duration::from_secs(300),
+                        )
+                        .await
+                    {
+                        if let Err(stop_error) = self
+                            .run(&["stop".into(), "--time".into(), "10".into(), id.into()])
+                            .await
+                        {
+                            tracing::error!(
+                                container = %id,
+                                error = %stop_error,
+                                "Failed to stop inference container after readiness verification failed"
+                            );
+                        }
+                        return Err(RuntimeError::Operation(format!(
+                            "inference service did not become ready: {error}"
+                        )));
+                    }
+                    endpoint
+                }
                 Err(error) => {
                     if let Err(stop_error) = self
                         .run(&["stop".into(), "--time".into(), "10".into(), id.into()])
