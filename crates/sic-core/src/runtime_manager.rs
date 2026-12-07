@@ -235,6 +235,13 @@ mod tests {
         assert_eq!(docker_calls.load(Ordering::Relaxed), 1);
     }
 
+    #[test]
+    fn monitor_start_without_runtime_can_be_retried() {
+        let manager = Arc::new(RuntimeManager::default());
+        manager.start_monitor();
+        assert!(!manager.monitor_started.load(Ordering::Acquire));
+    }
+
     #[tokio::test]
     async fn monitor_starts_once_and_publishes_initial_snapshot() {
         let (docker, calls) = mock(RuntimeKind::Docker, RuntimeHealth::Available);
