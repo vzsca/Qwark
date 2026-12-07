@@ -1,14 +1,14 @@
-# Software IA Container
+# Qwark
 
 > A local-first, modular platform for orchestrating AI models, tools, skills and execution environments.
 
-**Project status:** SIC is an early Rust-core foundation, not yet a finished end-user application. The authenticated loopback API now exposes conversation CRUD, token-streaming chat with explicit cancellation, and an approval-controlled Docker inference lifecycle (create, start, stop and remove). GGUF import, persistent storage, operator sessions, permission grants, audit logging and isolated inference networking are implemented. The desktop/web UI, RAG/Memory service, reference inference image, live Docker integration tests and measured performance benchmarks remain outstanding.
+**Project status:** Qwark is an early Rust-core foundation, not yet a finished end-user application. The authenticated loopback API now exposes conversation CRUD, token-streaming chat with explicit cancellation, and an approval-controlled Docker inference lifecycle (create, start, stop and remove). GGUF import, persistent storage, operator sessions, permission grants, audit logging and isolated inference networking are implemented. The desktop/web UI, RAG/Memory service, reference inference image, live Docker integration tests and measured performance benchmarks remain outstanding.
 
 ## Vision
 
-Software IA Container (SIC) aims to provide one application and control plane where users can build their own AI environment: choose any compatible model or provider, add the tools and skills they want, and run each component in an appropriate execution environment.
+Qwark (Qwark) aims to provide one application and control plane where users can build their own AI environment: choose any compatible model or provider, add the tools and skills they want, and run each component in an appropriate execution environment.
 
-SIC must not mandate a specific AI provider, model, tool catalogue or runtime. It should work as a personal local setup and remain extensible enough for other users and community integrations.
+Qwark must not mandate a specific AI provider, model, tool catalogue or runtime. It should work as a personal local setup and remain extensible enough for other users and community integrations.
 
 The core and user interface should remain available while models, tools and execution environments are started only when needed. The local inference runtime and document-memory service are separate Docker workloads by default. The Core is the only control plane and communication gateway between them. Other tools and integrations may use Docker, Podman, native processes or VMs when their requirements justify it.
 
@@ -89,13 +89,13 @@ A local model is loaded by an inference engine running in its own Docker contain
 
 ### 4. Tools, skills and plugins
 
-SIC distinguishes three concepts:
+Qwark distinguishes three concepts:
 
 | Type | Responsibility |
 |---|---|
 | **Tool** | An executable capability that performs an action, such as calling an API, interacting with a repository or running a command in an authorized environment. |
 | **Skill** | Structured instructions, capability descriptions and workflow definitions. A skill can use one or more tools. |
-| **Plugin / integration** | A package that makes capabilities available to SIC through a manifest, configuration, adapter, dependencies and potentially tools or skills. |
+| **Plugin / integration** | A package that makes capabilities available to Qwark through a manifest, configuration, adapter, dependencies and potentially tools or skills. |
 
 A skill is not necessarily a program. It can consist entirely of instructions and references to tools. Conversely, one tool can be reused by several skills.
 
@@ -128,7 +128,7 @@ The core must not depend directly on one engine. Runtime adapters should expose 
 
 ### 6. Component manifest
 
-Every installable component should declare its metadata in a versioned manifest. The initial schema is YAML and uses `sic/v1`.
+Every installable component should declare its metadata in a versioned manifest. The initial schema is YAML and uses `qwark/v1`.
 
 The manifest can describe:
 
@@ -197,7 +197,7 @@ The repository contains an initial technical foundation. Technologies and integr
 | Permission policy | Persistent grants are separate from manifest requests; the Core reconciles requests with the live catalogue and removes grants for removed or no-longer-declared permissions |
 | Docker adapter | Absolute executable path, minimal environment allowlist, inspected default context, rejection of remote endpoints, explicit local endpoint pinning, restrictive creation, owner labels and ownership checks on every lifecycle mutation |
 | User interface | Not started |
-| Component registry and manifest | Initial `sic/v1` schema, local discovery and declared dependencies |
+| Component registry and manifest | Initial `qwark/v1` schema, local discovery and declared dependencies |
 | Component manager | Controlled local installation, listing, dependency ordering and protected uninstall |
 | Runtime abstraction | Docker and Podman discovery, persisted executable configuration, 15-second background health monitoring, transition logs and deterministic healthy-runtime selection; Docker lifecycle only |
 | Docker orchestration | Inference container create/start/stop/remove exposed through authenticated, CSRF-protected API routes; each mutation requires a one-time operator approval; generic component lifecycle remains internal |
@@ -224,10 +224,10 @@ cargo test --locked --workspace
 Start the local API:
 
 ```bash
-cargo run --locked -p sic-core
+cargo run --locked -p qwark-core
 ```
 
-The API binds to `http://127.0.0.1:4317`. Components are discovered from immediate subdirectories of `./components` relative to the current working directory, or from the absolute path configured by `SIC_COMPONENTS_DIR`; each contains `component.yaml` or `component.yml`. The catalogue is refreshed in the background every 2 seconds, so successful CLI installs and removals become visible without restarting the Core.
+The API binds to `http://127.0.0.1:4317`. Components are discovered from immediate subdirectories of `./components` relative to the current working directory, or from the absolute path configured by `QWARK_COMPONENTS_DIR`; each contains `component.yaml` or `component.yml`. The catalogue is refreshed in the background every 2 seconds, so successful CLI installs and removals become visible without restarting the Core.
 
 The `examples/hello-skill` directory demonstrates the manifest format but is not installed or loaded automatically.
 
@@ -239,20 +239,20 @@ Initial package limits are 2,048 files, 8,192 directory entries, 256 MiB total s
 
 ```bash
 # List installed components
-cargo run --locked -p sic-core -- components list
+cargo run --locked -p qwark-core -- components list
 
 # Install a local component package
-cargo run --locked -p sic-core -- components install ./path/to/package
+cargo run --locked -p qwark-core -- components install ./path/to/package
 
 # Show dependencies before dependents
-cargo run --locked -p sic-core -- components order
+cargo run --locked -p qwark-core -- components order
 
 # Uninstall a component (blocked if another component depends on it)
-cargo run --locked -p sic-core -- components uninstall component-id
+cargo run --locked -p qwark-core -- components uninstall component-id
 
 # Show CLI help and version
-cargo run --locked -p sic-core -- --help
-cargo run --locked -p sic-core -- --version
+cargo run --locked -p qwark-core -- --help
+cargo run --locked -p qwark-core -- --version
 ```
 
 ### Local API endpoints
@@ -270,20 +270,20 @@ cargo run --locked -p sic-core -- --version
 - `POST /v1/inference/containers/{container_id}/stop/requests` and `/stop/execute`: request approval and stop an inference container.
 - `POST /v1/inference/containers/{container_id}/remove/requests` and `/remove/execute`: request approval and remove an inference container.
 - `GET /v1/conversations`, `POST /v1/conversations`, `GET /v1/conversations/{id}`, `PUT /v1/conversations/{id}` and `DELETE /v1/conversations/{id}`: persistent conversation management.
-- `POST /v1/conversations/{id}/messages`: send a message and receive Server-Sent Events (`token`, `done`, `error` or `cancelled`); the response includes `X-SIC-Request-ID`.
+- `POST /v1/conversations/{id}/messages`: send a message and receive Server-Sent Events (`token`, `done`, `error` or `cancelled`); the response includes `X-QWARK-Request-ID`.
 - `DELETE /v1/chat/requests/{request_id}`: cancel an active generation (requires the operator bearer token and CSRF header).
 
-The API rejects non-loopback Host and Origin values, caps request bodies at 16 KiB, limits concurrency and applies a 10-second timeout to ordinary handlers. Chat and inference start have a bounded 5-minute-30-second timeout; other Docker execution routes have a 75-second timeout. `GET /health` is unauthenticated for local supervision. `POST /v1/session` exchanges a one-time pairing code printed by the foreground Core for a 12-hour in-memory bearer session and CSRF token. All other routes require the bearer token; non-safe methods also require `X-SIC-CSRF`. `DELETE /v1/session` revokes the current session. Pairing is loopback-only and rate-limited. See [Local operator sessions](docs/architecture/operator-sessions.md). This is not remote authentication and does not make LAN, reverse-proxy or tunnel exposure safe.
+The API rejects non-loopback Host and Origin values, caps request bodies at 16 KiB, limits concurrency and applies a 10-second timeout to ordinary handlers. Chat and inference start have a bounded 5-minute-30-second timeout; other Docker execution routes have a 75-second timeout. `GET /health` is unauthenticated for local supervision. `POST /v1/session` exchanges a one-time pairing code printed by the foreground Core for a 12-hour in-memory bearer session and CSRF token. All other routes require the bearer token; non-safe methods also require `X-QWARK-CSRF`. `DELETE /v1/session` revokes the current session. Pairing is loopback-only and rate-limited. See [Local operator sessions](docs/architecture/operator-sessions.md). This is not remote authentication and does not make LAN, reverse-proxy or tunnel exposure safe.
 
-The Docker adapter checks Engine availability, lists containers owned by the Core inference component, and creates containers from immutable image digests using a restrictive profile. The public API exposes only the inference workload lifecycle; generic component container lifecycle is not exposed. The built-in `sic-core-inference` component has a scoped `container_management` grant so the Core can manage its own workload, but every create, start, stop and remove action still requires a separate, one-time operator approval. Approval tickets expire within 15 minutes, are bound to the exact operation payload and are consumed once. The queue is capped at 1,024 pending tickets globally and 32 per component, with per-minute request limits.
+The Docker adapter checks Engine availability, lists containers owned by the Core inference component, and creates containers from immutable image digests using a restrictive profile. The public API exposes only the inference workload lifecycle; generic component container lifecycle is not exposed. The built-in `qwark-core-inference` component has a scoped `container_management` grant so the Core can manage its own workload, but every create, start, stop and remove action still requires a separate, one-time operator approval. Approval tickets expire within 15 minutes, are bound to the exact operation payload and are consumed once. The queue is capped at 1,024 pending tickets globally and 32 per component, with per-minute request limits.
 
 The API's create flow accepts a model ID and a validated `WorkloadProfile`, returns an approval ticket, and requires the same profile and model ID when executing that ticket. Start, stop and remove each have separate request and execution routes. The model path is resolved from the Core-managed catalogue and is never accepted from the HTTP request. The controller reserves CPU, memory and PID resources before creation, keeps the lease while the container exists, and releases it after successful removal. Start requires a lease created by the current Core process; orphan reconciliation after a Core restart is not implemented.
 
-The inference container uses a per-approval internal Docker bridge network, a single model file mounted read-only at `/model.gguf`, no host networking, no published ports other than a dynamically assigned host-loopback mapping to the fixed internal service port, a read-only root filesystem, dropped capabilities, `no-new-privileges`, a non-root user and CPU/RAM/PID limits. Docker Engine 28.3.3 or newer is required for the isolated loopback transport. The selected image must load `SIC_MODEL_PATH`, listen on `0.0.0.0:8080`, expose `/health` and implement OpenAI-compatible streaming chat completions. No maintained reference image or live Docker integration test currently verifies this contract. The Core polls readiness for up to five minutes after start and only then makes the verified loopback endpoint available to chat.
+The inference container uses a per-approval internal Docker bridge network, a single model file mounted read-only at `/model.gguf`, no host networking, no published ports other than a dynamically assigned host-loopback mapping to the fixed internal service port, a read-only root filesystem, dropped capabilities, `no-new-privileges`, a non-root user and CPU/RAM/PID limits. Docker Engine 28.3.3 or newer is required for the isolated loopback transport. The selected image must load `QWARK_MODEL_PATH`, listen on `0.0.0.0:8080`, expose `/health` and implement OpenAI-compatible streaming chat completions. No maintained reference image or live Docker integration test currently verifies this contract. The Core polls readiness for up to five minutes after start and only then makes the verified loopback endpoint available to chat.
 
 The JSONL audit log has monotonically increasing sequence numbers and SHA-256 hash chaining. Audit records include a digest of the exact approved payload without storing raw arguments. Grants are reloaded under a cross-process file lock immediately before dispatch, so revocation after approval blocks execution. Pending approvals and resource leases are lost when the process exits. Audit files remain capped at 64 MiB and require explicit archival; legacy records written before hash chaining form an unverified prefix. The audit chain is not externally anchored and cannot detect deletion of the entire tail.
 
-Container creation currently requires a locally available image pinned by SHA-256 digest. Docker receives a `--` option terminator before the image. Every container receives `sic.managed`, `sic.component` and unique `sic.approval` labels; list operations filter by owner and every start/stop/remove operation verifies the component label with `docker inspect`. Timed-out create calls attempt bounded recovery using the unique approval label. Docker is invoked only through an absolute executable path, with inherited environment and stdin cleared and the `default` context forced. Generic component workloads use disabled networking, a read-only root filesystem, dropped Linux capabilities, `no-new-privileges`, a non-root numeric user, fixed CPU/memory/PID/file-descriptor limits and only a restricted temporary filesystem. The inference workload is the controlled exception: it receives exactly one read-only managed model mount and one dynamically assigned host port bound only to `127.0.0.1`, over its own internal bridge network. No arbitrary host mounts, LAN-facing ports or privileged mode are exposed. Docker CLI calls have a 30-second timeout and bounded output; the Core applies a separate five-minute readiness deadline after starting inference. Container JSON logs are rotated at 10 MiB per file with at most three files. This is a hardened starting profile, not a complete sandbox; daemon access and the host kernel remain trusted parts of the security boundary.
+Container creation currently requires a locally available image pinned by SHA-256 digest. Docker receives a `--` option terminator before the image. Every container receives `qwark.managed`, `qwark.component` and unique `qwark.approval` labels; list operations filter by owner and every start/stop/remove operation verifies the component label with `docker inspect`. Timed-out create calls attempt bounded recovery using the unique approval label. Docker is invoked only through an absolute executable path, with inherited environment and stdin cleared and the `default` context forced. Generic component workloads use disabled networking, a read-only root filesystem, dropped Linux capabilities, `no-new-privileges`, a non-root numeric user, fixed CPU/memory/PID/file-descriptor limits and only a restricted temporary filesystem. The inference workload is the controlled exception: it receives exactly one read-only managed model mount and one dynamically assigned host port bound only to `127.0.0.1`, over its own internal bridge network. No arbitrary host mounts, LAN-facing ports or privileged mode are exposed. Docker CLI calls have a 30-second timeout and bounded output; the Core applies a separate five-minute readiness deadline after starting inference. Container JSON logs are rotated at 10 MiB per file with at most three files. This is a hardened starting profile, not a complete sandbox; daemon access and the host kernel remain trusted parts of the security boundary.
 
 The core includes a configurable `ResourceManager` for atomic resource reservations. The `RuntimeController` reserves requested resources before container creation, releases them if creation fails, retains the lease for the container's lifetime, and releases it after successful removal. Starting a container requires a lease tracked by the current core instance; after a restart, unknown containers cannot be started until resource reconciliation is implemented. Docker applies per-container CPU, memory and PID limits. Storage is accounted for but no Docker storage quota is configured; GPU-memory limits are rejected by this adapter. The local API initializes capacity once at startup from detected CPU threads and available memory, reserving headroom for the OS, UI and Core; leases are in-memory and are not reconciled after a Core restart. A separate `HostResourceProvider` reports system CPU topology, memory totals/usage/availability and mounted disk capacity through `GET /v1/host/resources`. Snapshots are collected off the async request path and cached for approximately 2 seconds. The collector avoids enumerating every host process because process telemetry is not needed here. It does not report CPU utilization, GPU presence or VRAM; these fields are deliberately not inferred. This is periodic telemetry, not a real-time streaming feed.
 
@@ -297,7 +297,7 @@ A few low-risk measures are already in place:
 - Chat generation offloads synchronous SQLite operations from Tokio workers, uses a direct model lookup and loads only the latest bounded conversation context.
 - The managed inference adapter reuses its HTTP client and connection pool for each active loopback endpoint.
 
-These are responsiveness safeguards, not performance benchmarks. Chat streams OpenAI-compatible SSE tokens through the Core to the API client. The API returns an `X-SIC-Request-ID` and supports explicit cancellation through `DELETE /v1/chat/requests/{request_id}`; disconnecting an SSE client also cancels the upstream generation. The Core currently admits at most two concurrent chat generations and returns HTTP 429 when both slots are occupied, preventing unbounded GPU/KV-cache pressure while a VRAM-aware scheduler is still pending. No measured TTFT, tokens/second, GPU utilization or VRAM-aware scheduling is available yet. Prompt/RAG compression must be tokenizer-aware and evaluated for answer quality; naive text deduplication can remove meaningful context. GPU concurrency and dynamic batching should be introduced only with per-model VRAM budgets, bounded queues, cancellation and backpressure.
+These are responsiveness safeguards, not performance benchmarks. Chat streams OpenAI-compatible SSE tokens through the Core to the API client. The API returns an `X-QWARK-Request-ID` and supports explicit cancellation through `DELETE /v1/chat/requests/{request_id}`; disconnecting an SSE client also cancels the upstream generation. The Core currently admits at most two concurrent chat generations and returns HTTP 429 when both slots are occupied, preventing unbounded GPU/KV-cache pressure while a VRAM-aware scheduler is still pending. No measured TTFT, tokens/second, GPU utilization or VRAM-aware scheduling is available yet. Prompt/RAG compression must be tokenizer-aware and evaluated for answer quality; naive text deduplication can remove meaningful context. GPU concurrency and dynamic batching should be introduced only with per-model VRAM budgets, bounded queues, cancellation and backpressure.
 
 ## Runtime monitoring
 
@@ -305,7 +305,7 @@ The Core starts one background runtime monitor when the API router is created. I
 
 ## Runtime configuration
 
-The core reads `./sic-runtime.json` at startup. Set `SIC_RUNTIME_CONFIG` to an absolute path to use another file. If the default file is absent, SIC uses its built-in platform-specific executable candidates. The JSON file accepts only `docker_executable` and `podman_executable`; configured executable paths must be absolute. Unknown fields, symlinks, non-regular files and files larger than 16 KiB are rejected. The configuration is read-only at runtime: edit the file and restart SIC to apply changes. Runtime health responses also expose a stable `diagnostic` code (for example `executable_not_found`, `executable_permission_denied`, `daemon_unavailable`, `probe_timeout` or `invalid_runtime_response`) alongside human-readable detail; these codes are diagnostic hints, not proof that the daemon is safe or authorized.
+The core reads `./qwark-runtime.json` at startup. Set `QWARK_RUNTIME_CONFIG` to an absolute path to use another file. If the default file is absent, Qwark uses its built-in platform-specific executable candidates. The JSON file accepts only `docker_executable` and `podman_executable`; configured executable paths must be absolute. Unknown fields, symlinks, non-regular files and files larger than 16 KiB are rejected. The configuration is read-only at runtime: edit the file and restart Qwark to apply changes. Runtime health responses also expose a stable `diagnostic` code (for example `executable_not_found`, `executable_permission_denied`, `daemon_unavailable`, `probe_timeout` or `invalid_runtime_response`) alongside human-readable detail; these codes are diagnostic hints, not proof that the daemon is safe or authorized.
 
 Example:
 
@@ -316,7 +316,7 @@ Example:
 }
 ```
 
-On Linux, use paths such as `/usr/bin/docker` and `/usr/bin/podman`. Omit either key to retain built-in discovery for that runtime. SIC never resolves runtime executables through the inherited `PATH`.
+On Linux, use paths such as `/usr/bin/docker` and `/usr/bin/podman`. Omit either key to retain built-in discovery for that runtime. Qwark never resolves runtime executables through the inherited `PATH`.
 
 ## Roadmap
 
