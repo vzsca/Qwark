@@ -49,7 +49,7 @@ The API is bound to loopback. Do not expose it through a LAN address, reverse pr
 
 ## Inference availability
 
-The repository does not yet publish a maintained reference inference image. The example runtime configuration therefore does not contain a usable image digest.
+The repository does not yet publish a maintained reference inference image. The example runtime configuration therefore does not contain a usable image digest. See the [inference image contract](inference-image-contract.md) for the exact requirements a future reference image must meet.
 
 The inference container expects an image pinned by SHA-256 that implements the Qwark inference image contract:
 
