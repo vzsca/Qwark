@@ -245,6 +245,17 @@ impl ApiState {
 static API_CONCURRENCY: Semaphore = Semaphore::const_new(32);
 const MAX_CONCURRENT_CHAT_GENERATIONS: usize = 2;
 
+fn ensure_reserved_inference_component(registry: &mut Registry) -> Result<(), String> {
+    let builtin = crate::manifest::inference_component_manifest();
+    match registry.get(INFERENCE_COMPONENT_ID) {
+        Some(existing) if existing == &builtin => Ok(()),
+        Some(_) => Err("reserved Core inference component ID is already occupied".into()),
+        None => registry
+            .register(builtin)
+            .map_err(|error| error.to_string()),
+    }
+}
+
 pub fn router_with_storage(
     mut registry: Registry,
     config: RuntimeConfig,
@@ -254,16 +265,7 @@ pub fn router_with_storage(
     app_paths: AppPaths,
     operator_sessions: Arc<OperatorSessions>,
 ) -> Result<Router, String> {
-    registry
-        .register(crate::manifest::inference_component_manifest())
-        .or_else(|error| {
-            if registry.get(INFERENCE_COMPONENT_ID).is_some() {
-                Ok(())
-            } else {
-                Err(error)
-            }
-        })
-        .map_err(|error| error.to_string())?;
+    ensure_reserved_inference_component(&mut registry)?;
     permissions
         .reconcile_components(&registry.list())
         .map_err(|error| error.to_string())?;
@@ -1024,6 +1026,20 @@ mod tests {
                 },
             }
         }
+    }
+
+    #[test]
+    fn reserved_inference_component_identity_cannot_be_shadowed() {
+        let expected = crate::manifest::inference_component_manifest();
+        let mut registry = Registry::default();
+        ensure_reserved_inference_component(&mut registry).unwrap();
+        assert_eq!(registry.get(INFERENCE_COMPONENT_ID), Some(&expected));
+
+        let mut conflicting_registry = Registry::default();
+        let mut conflicting_manifest = expected;
+        conflicting_manifest.name = "Untrusted replacement".into();
+        conflicting_registry.register(conflicting_manifest).unwrap();
+        assert!(ensure_reserved_inference_component(&mut conflicting_registry).is_err());
     }
 
     #[test]
