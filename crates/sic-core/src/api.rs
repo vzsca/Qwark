@@ -639,17 +639,14 @@ async fn execute_inference_create(
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let model_manager = state.model_manager.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let model_file = model_manager
-        .model_file_path(&request.model_id)
-        .map_err(|_| StatusCode::NOT_FOUND)?;
-    drop(model_manager);
+    let model_manager = (*model_manager).clone();
     let result = controller
         .execute_inference_create(
             &approval_id,
             INFERENCE_COMPONENT_ID,
             &request.profile,
             &request.model_id,
-            model_file,
+            model_manager,
         )
         .await
         .map_err(|error| controller_status(&error))?;
