@@ -219,10 +219,10 @@ impl InferenceBackend for LocalOpenAiBackend {
             }
             pending.extend_from_slice(&chunk);
 
-            while let Some(line_end) = pending.iter().position(|byte| *byte == b'\\n') {
+            while let Some(line_end) = pending.iter().position(|byte| *byte == b'\n') {
                 let mut line: Vec<u8> = pending.drain(..=line_end).collect();
                 line.pop();
-                if line.last() == Some(&b'\\r') {
+                if line.last() == Some(&b'\r') {
                     line.pop();
                 }
                 if line.is_empty() {
@@ -240,7 +240,7 @@ impl InferenceBackend for LocalOpenAiBackend {
                 // SSE comments and fields other than data are intentionally ignored.
                 if let Some(data) = line.strip_prefix(b"data:") {
                     if !event_data.is_empty() {
-                        event_data.push(b'\\n');
+                        event_data.push(b'\n');
                     }
                     event_data.extend_from_slice(data.strip_prefix(b" ").unwrap_or(data));
                     if event_data.len() > MAX_RESPONSE_BYTES {
@@ -262,12 +262,12 @@ impl InferenceBackend for LocalOpenAiBackend {
         if !finished {
             if !pending.is_empty() {
                 let mut line = std::mem::take(&mut pending);
-                if line.last() == Some(&b'\\r') {
+                if line.last() == Some(&b'\r') {
                     line.pop();
                 }
                 if let Some(data) = line.strip_prefix(b"data:") {
                     if !event_data.is_empty() {
-                        event_data.push(b'\\n');
+                        event_data.push(b'\n');
                     }
                     event_data.extend_from_slice(data.strip_prefix(b" ").unwrap_or(data));
                 }
@@ -415,7 +415,7 @@ mod tests {
             "\n"
         );
         let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         let endpoint = serve_one_response(response).await;
@@ -444,11 +444,10 @@ mod tests {
     }
 
     #[tokio::test]
-    #[tokio::test]
     async fn openai_backend_rejects_streams_without_done_terminator() {
-        let body = "data: {\\"choices\\":[{\\"delta\\":{\\"content\\":\\"partial\\"}}]}\\n\\n";
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
         let response = format!(
-            "HTTP/1.1 200 OK\\r\\nContent-Type: text/event-stream\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n{body}",
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         let endpoint = serve_one_response(response).await;
@@ -476,6 +475,7 @@ mod tests {
         assert!(error.contains("[DONE]"));
     }
 
+    #[tokio::test]
     async fn readiness_probe_accepts_a_successful_local_health_response() {
         let endpoint = serve_one_response(String::from(
             "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
