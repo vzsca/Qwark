@@ -409,12 +409,30 @@ mod tests {
         auth.register("owner", "Owner", "correct-horse-battery-staple")
             .unwrap();
 
-        for _ in 0..MAX_LOGIN_FAILURES {
-            assert!(matches!(
-                auth.login("owner", "wrong-password"),
-                Err(AuthError::InvalidCredentials)
-            ));
-        }
+        let attempts = (0..12)
+            .map(|_| {
+                let auth = auth.clone();
+                std::thread::spawn(move || auth.login("owner", "wrong-password"))
+            })
+            .collect::<Vec<_>>();
+        let results = attempts
+            .into_iter()
+            .map(|attempt| attempt.join().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            results
+                .iter()
+                .filter(|result| matches!(result, Err(AuthError::InvalidCredentials)))
+                .count(),
+            MAX_LOGIN_FAILURES
+        );
+        assert_eq!(
+            results
+                .iter()
+                .filter(|result| matches!(result, Err(AuthError::RateLimited)))
+                .count(),
+            12 - MAX_LOGIN_FAILURES
+        );
         assert!(matches!(
             auth.login("owner", "correct-horse-battery-staple"),
             Err(AuthError::RateLimited)
