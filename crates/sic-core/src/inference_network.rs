@@ -15,7 +15,7 @@ pub enum InferenceNetworkError {
     InvalidNetworkCount,
     #[error("Docker network does not match the Core-owned internal bridge policy")]
     PolicyMismatch,
-    #[error("Docker Engine 28.0.0 or newer is required for loopback-published inference ports")]
+    #[error("Docker Engine 28.3.3 or newer is required for loopback-published inference ports")]
     EngineTooOld,
     #[error("Docker Engine returned an invalid version string")]
     InvalidEngineVersion,
@@ -104,7 +104,7 @@ pub fn validate_engine_version(version: &str) -> Result<(), InferenceNetworkErro
     let major = parse_version_part(parts.next())?;
     let minor = parse_version_part(parts.next())?;
     let patch = parse_version_part(parts.next())?;
-    if (major, minor, patch) >= (28, 0, 0) {
+    if (major, minor, patch) >= (28, 3, 3) {
         Ok(())
     } else {
         Err(InferenceNetworkError::EngineTooOld)
@@ -198,10 +198,14 @@ mod tests {
     }
 
     #[test]
-    fn requires_docker_engine_28_or_newer() {
-        assert!(validate_engine_version("28.0.0").is_ok());
-        assert!(validate_engine_version("28.1.4").is_ok());
-        assert!(validate_engine_version("28.0.0-ce").is_ok());
+    fn requires_docker_engine_28_3_3_or_newer() {
+        assert!(validate_engine_version("28.3.3").is_ok());
+        assert!(validate_engine_version("28.4.0").is_ok());
+        assert!(validate_engine_version("28.3.3-ce").is_ok());
+        assert_eq!(
+            validate_engine_version("28.3.2"),
+            Err(InferenceNetworkError::EngineTooOld)
+        );
         assert_eq!(
             validate_engine_version("27.5.1"),
             Err(InferenceNetworkError::EngineTooOld)
