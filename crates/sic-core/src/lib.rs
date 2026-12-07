@@ -13,3 +13,4 @@ pub mod resource_manager;
 pub mod runtime;
 pub mod runtime_config;
 pub mod runtime_manager;
+pub mod storage;
