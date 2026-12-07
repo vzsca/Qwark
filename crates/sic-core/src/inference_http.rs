@@ -1,4 +1,8 @@
-use std::{net::IpAddr, time::Duration};
+use std::{
+    net::IpAddr,
+    sync::Arc,
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use reqwest::{Client, Url};
@@ -64,6 +68,38 @@ fn readiness_timeout_error(last_status: Option<reqwest::StatusCode>) -> String {
 pub struct LocalOpenAiBackend {
     client: Client,
     endpoint: Url,
+}
+
+/// Routes chat requests to the ready inference instance registered for
+/// the selected managed model. The endpoint is resolved from Core-owned
+/// controller state on every request; callers cannot supply an arbitrary URL.
+pub struct ManagedLocalOpenAiBackend {
+    controller: Arc<crate::controller::RuntimeController>,
+}
+
+impl ManagedLocalOpenAiBackend {
+    pub(crate) fn new(controller: Arc<crate::controller::RuntimeController>) -> Self {
+        Self { controller }
+    }
+}
+
+#[async_trait]
+impl InferenceBackend for ManagedLocalOpenAiBackend {
+    async fn generate(&self, model: &ModelRecord, context: &[Message]) -> Result<String, String> {
+        let endpoint = self
+            .controller
+            .inference_endpoint_for_model(&model.id)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| {
+                format!(
+                    "model '{}' has no ready, managed inference instance",
+                    model.id
+                )
+            })?;
+        LocalOpenAiBackend::new(&endpoint)?
+            .generate(model, context)
+            .await
+    }
 }
 
 impl LocalOpenAiBackend {
