@@ -227,7 +227,16 @@ pub(crate) trait ContainerRuntimeAdapter: RuntimeAdapter {
 /// DOCKER_CONTEXT are deliberately not inherited.
 fn command_environment(command: &mut Command) {
     command.env_clear();
-    for key in ["HOME", "USERPROFILE", "DOCKER_CONFIG"] {
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "DOCKER_CONFIG",
+        "XDG_CONFIG_HOME",
+        "XDG_RUNTIME_DIR",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+    ] {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }
@@ -857,8 +866,9 @@ impl PodmanRuntime {
                 "Podman executable must be configured with an absolute path".into(),
             ));
         }
-        let mut child = Command::new(&self.executable)
-            .env_clear()
+        let mut command = Command::new(&self.executable);
+        command_environment(&mut command);
+        let mut child = command
             .stdin(Stdio::null())
             .arg("info")
             .arg("--format")
