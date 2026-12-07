@@ -235,10 +235,7 @@ mod tests {
         let cwd = std::env::temp_dir().join("sic-cli-test");
         let expected_default = cwd.join("components");
         let override_path = std::env::temp_dir().join("sic-cli-override/components");
-        assert_eq!(
-            component_root_from(None, &cwd).unwrap(),
-            expected_default
-        );
+        assert_eq!(component_root_from(None, &cwd).unwrap(), expected_default);
         assert_eq!(
             component_root_from(Some(override_path.clone()), &cwd).unwrap(),
             override_path
