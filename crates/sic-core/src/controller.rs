@@ -210,9 +210,6 @@ impl RuntimeController {
     ) -> Result<ExecutionResult<String>, ControllerError> {
         let expected = json!({"operation":"create_container","spec":spec});
         let approved = self.consume(approval_id, component_id, &expected).await?;
-        if matches!(operation, LifecycleOperation::Start) && !self.has_container_lease(container_id)? {
-            return Err(ControllerError::ResourceLeaseMissing);
-        }
         let permissions = self.current_grants_async(component_id).await?;
         let lease = self.resources.reserve(ResourceRequest {
             component_id: component_id.to_owned(),
@@ -306,7 +303,10 @@ impl RuntimeController {
     ) -> Result<ExecutionResult<()>, ControllerError> {
         let expected = operation.payload(container_id);
         let approved = self.consume(approval_id, component_id, &expected).await?;
-        let permissions = self.current_grants(component_id)?;
+        if matches!(operation, LifecycleOperation::Start) && !self.has_container_lease(container_id)? {
+            return Err(ControllerError::ResourceLeaseMissing);
+        }
+        let permissions = self.current_grants_async(component_id).await?;
         self.audit_execution_start(&approved, operation.as_str()).await?;
 
         let result = match operation {
