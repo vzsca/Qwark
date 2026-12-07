@@ -1,6 +1,7 @@
 pub mod api;
 pub mod approval;
 pub mod audit;
+pub mod backup;
 pub mod chat;
 pub mod controller;
 mod file_security;
@@ -20,4 +21,5 @@ pub mod runtime;
 pub mod runtime_config;
 pub mod runtime_manager;
 pub mod storage;
+mod totp;
 pub mod workload;

@@ -10,6 +10,7 @@ use std::{
 
 use qwark_core::{
     api,
+    backup::BackupManager,
     manager::ComponentManager,
     model_manager::ModelManager,
     permission_store::PermissionStore,
@@ -24,6 +25,15 @@ enum CliCommand {
     Version,
     Components(ComponentsCommand),
     Models(ModelsCommand),
+    Backup(BackupCommand),
+}
+
+enum BackupCommand {
+    Help,
+    List,
+    Create,
+    Verify(String),
+    Restore(String),
 }
 
 enum ModelsCommand {
@@ -114,6 +124,36 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
             };
             Ok(CliCommand::Models(command))
         }
+        Some("backup") => {
+            let Some(subcommand) = args.get(1).map(String::as_str) else {
+                return Ok(CliCommand::Backup(BackupCommand::Help));
+            };
+            if is_help(subcommand) {
+                return if args.len() == 2 {
+                    Ok(CliCommand::Backup(BackupCommand::Help))
+                } else {
+                    Err("backup help does not accept additional arguments".into())
+                };
+            }
+            let command = match subcommand {
+                "list" if args.len() == 2 => BackupCommand::List,
+                "create" if args.len() == 2 => BackupCommand::Create,
+                "verify" if args.len() == 3 => BackupCommand::Verify(args[2].clone()),
+                "restore" if args.len() == 3 => BackupCommand::Restore(args[2].clone()),
+                "list" | "create" | "verify" | "restore" => {
+                    return Err(invalid(
+                        "invalid arguments for backup command",
+                        "qwark backup <list|create|verify <backup-id>|restore <backup-id>>",
+                    ));
+                }
+                other => {
+                    return Err(format!(
+                        "unknown backup command '{other}'. Run 'qwark backup --help'."
+                    ));
+                }
+            };
+            Ok(CliCommand::Backup(command))
+        }
         Some("components") => {
             let Some(subcommand) = args.get(1).map(String::as_str) else {
                 return Ok(CliCommand::Components(ComponentsCommand::Help));
@@ -179,6 +219,7 @@ Usage:
   qwark                         Start the local core API
   qwark components <command>    Manage installed components
   qwark models <command>        Manage local GGUF models
+  qwark backup <command>         Create, verify and restore local backups
   qwark --help                  Show this help
   qwark --version               Show the version
 
@@ -186,6 +227,12 @@ Model commands:
   models list
   models import <file.gguf> <display-name> [--license <license>]
   models remove <model-id>
+
+Backup commands:
+  backup list
+  backup create
+  backup verify <backup-id>
+  backup restore <backup-id>   (stop Qwark first)
 
 Component commands:
   components list
@@ -236,6 +283,52 @@ fn runtime_config_path() -> Result<PathBuf, Box<dyn Error>> {
         .into());
     }
     Ok(path)
+}
+
+fn run_backup(command: BackupCommand) -> Result<(), Box<dyn Error>> {
+    if let BackupCommand::Help = &command {
+        println!(
+            "Usage:\n  qwark backup list\n  qwark backup create\n  qwark backup verify <backup-id>\n  qwark backup restore <backup-id>\n\nRestore requires Qwark to be fully stopped first. Backups contain the SQLite database, models and logs."
+        );
+        return Ok(());
+    }
+
+    let paths = AppPaths::resolve()?;
+    let manager = BackupManager::new(paths);
+    match command {
+        BackupCommand::Help => unreachable!(),
+        BackupCommand::List => {
+            let backups = manager.list()?;
+            if backups.is_empty() {
+                println!("No backups found.");
+            }
+            for backup in backups {
+                println!(
+                    "{}  {} bytes  {} files",
+                    backup.id, backup.size_bytes, backup.files
+                );
+            }
+        }
+        BackupCommand::Create => {
+            let backup = manager.create()?;
+            println!(
+                "Created backup {} ({} bytes, {} files)",
+                backup.id, backup.size_bytes, backup.files
+            );
+        }
+        BackupCommand::Verify(id) => {
+            let backup = manager.verify(&id)?;
+            println!(
+                "Backup {} passed integrity verification ({} files, {} bytes)",
+                backup.id, backup.files, backup.size_bytes
+            );
+        }
+        BackupCommand::Restore(id) => {
+            manager.restore(&id)?;
+            println!("Restored backup {id}. Start Qwark again.");
+        }
+    }
+    Ok(())
 }
 
 fn run_models(command: ModelsCommand) -> Result<(), Box<dyn Error>> {
@@ -357,6 +450,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         CliCommand::Version => println!("qwark {}", env!("CARGO_PKG_VERSION")),
         CliCommand::Components(command) => run_components(command)?,
         CliCommand::Models(command) => run_models(command)?,
+        CliCommand::Backup(command) => run_backup(command)?,
         CliCommand::Serve => {
             tracing_subscriber::fmt()
                 .with_env_filter(
@@ -488,6 +582,32 @@ mod tests {
     #[test]
     fn no_arguments_starts_the_server() {
         assert!(matches!(parse_args(&args(&[])), Ok(CliCommand::Serve)));
+    }
+
+    #[test]
+    fn parses_backup_commands_and_rejects_extra_arguments() {
+        assert!(matches!(
+            parse_args(&args(&["backup", "list"])),
+            Ok(CliCommand::Backup(BackupCommand::List))
+        ));
+        assert!(matches!(
+            parse_args(&args(&["backup", "create"])),
+            Ok(CliCommand::Backup(BackupCommand::Create))
+        ));
+        assert!(matches!(
+            parse_args(&args(&["backup", "verify", "backup-123-abcd"])),
+            Ok(CliCommand::Backup(BackupCommand::Verify(_)))
+        ));
+        assert!(matches!(
+            parse_args(&args(&["backup", "restore", "backup-123-abcd"])),
+            Ok(CliCommand::Backup(BackupCommand::Restore(_)))
+        ));
+        assert!(matches!(
+            parse_args(&args(&["backup", "--help"])),
+            Ok(CliCommand::Backup(BackupCommand::Help))
+        ));
+        assert!(parse_args(&args(&["backup", "create", "extra"])).is_err());
+        assert!(parse_args(&args(&["backup", "verify"])).is_err());
     }
 
     #[test]

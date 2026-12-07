@@ -32,6 +32,7 @@ use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use crate::{
     approval::ApprovalQueue,
     audit::AuditLog,
+    backup::BackupManager,
     chat::{ChatError, ChatService, ChatStreamEvent},
     controller::{ControllerError, RuntimeController},
     host_monitor::{HostResourceProvider, HostResourceSnapshot, SystemHostResourceProvider},
@@ -66,6 +67,7 @@ pub struct ApiState {
     chat_generation_slots: Arc<Semaphore>,
     api_port: u16,
     inference_image: Option<String>,
+    backup_manager: Option<Arc<BackupManager>>,
 }
 
 impl ApiState {
@@ -141,6 +143,7 @@ impl ApiState {
             chat_generation_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_CHAT_GENERATIONS)),
             api_port: 4317,
             inference_image: None,
+            backup_manager: None,
         }
     }
 
@@ -161,6 +164,11 @@ impl ApiState {
 
     pub fn with_local_auth(mut self, auth: Arc<LocalAuth>) -> Self {
         self.local_auth = Some(auth);
+        self
+    }
+
+    pub fn with_backup_manager(mut self, manager: Arc<BackupManager>) -> Self {
+        self.backup_manager = Some(manager);
         self
     }
 
@@ -355,6 +363,7 @@ pub async fn router_with_storage(
         .map_err(|error| {
             format!("could not reconcile managed containers after startup: {error}")
         })?;
+    let backup_manager = Arc::new(BackupManager::new(app_paths.clone()));
     let model_manager = Arc::new(ModelManager::new(app_paths, storage.clone()));
     let chat = Arc::new(ChatService::with_managed_inference(
         storage.clone(),
@@ -368,7 +377,8 @@ pub async fn router_with_storage(
         permissions,
     )
     .with_storage(storage)
-    .with_local_auth(local_auth);
+    .with_local_auth(local_auth)
+    .with_backup_manager(backup_manager);
     state.controller = Some(controller);
     state.model_manager = Some(model_manager);
     state.chat = Some(chat);
@@ -441,6 +451,12 @@ fn router_with_state(state: ApiState) -> Router {
         .route("/v1/auth/register", post(auth_register))
         .route("/v1/auth/login", post(auth_login))
         .route("/v1/auth/me", get(auth_me))
+        .route("/v1/auth/2fa/status", get(auth_two_factor_status))
+        .route("/v1/auth/2fa/setup", post(auth_two_factor_setup))
+        .route("/v1/auth/2fa/enable", post(auth_two_factor_enable))
+        .route("/v1/auth/2fa/disable", post(auth_two_factor_disable))
+        .route("/v1/backups", get(list_backups).post(create_backup))
+        .route("/v1/backups/{backup_id}/verify", post(verify_backup))
         .route("/v1/auth/logout", post(auth_logout))
         .route("/v1/components", get(list_components))
         .route("/v1/models", get(list_models))
@@ -579,7 +595,9 @@ async fn protect_local_api(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let path = request.uri().path();
-    let request_timeout = if path.contains("/messages") || path.ends_with("/start/execute") {
+    let request_timeout = if path.starts_with("/v1/backups") {
+        Duration::from_secs(30 * 60)
+    } else if path.contains("/messages") || path.ends_with("/start/execute") {
         Duration::from_secs(5 * 60 + 30)
     } else if path.ends_with("/execute") {
         Duration::from_secs(75)
@@ -599,11 +617,14 @@ struct AccountRequest {
     #[serde(default)]
     display_name: String,
     password: String,
+    #[serde(default)]
+    two_factor_code: Option<String>,
 }
 
 #[derive(serde::Serialize)]
 struct AuthStatus {
     setup_required: bool,
+    two_factor_enabled: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -638,7 +659,9 @@ fn auth_error_status(error: &AuthError) -> StatusCode {
         AuthError::InvalidInput => StatusCode::BAD_REQUEST,
         AuthError::InvalidCredentials => StatusCode::UNAUTHORIZED,
         AuthError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-        AuthError::Database(_) | AuthError::Random | AuthError::Unavailable => {
+        AuthError::TwoFactorRequired | AuthError::InvalidTwoFactor => StatusCode::UNAUTHORIZED,
+        AuthError::TwoFactorAlreadyEnabled => StatusCode::CONFLICT,
+        AuthError::Database(_) | AuthError::Random | AuthError::Crypto | AuthError::Unavailable => {
             StatusCode::INTERNAL_SERVER_ERROR
         }
     }
@@ -662,9 +685,16 @@ fn credentials_response(credentials: AuthCredentials, status: StatusCode) -> Res
 
 async fn auth_status(State(state): State<ApiState>) -> Result<Json<AuthStatus>, StatusCode> {
     let auth = state.local_auth.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    auth.setup_required()
-        .map(|setup_required| Json(AuthStatus { setup_required }))
-        .map_err(|error| auth_error_status(&error))
+    let setup_required = auth
+        .setup_required()
+        .map_err(|error| auth_error_status(&error))?;
+    let two_factor_enabled = auth
+        .two_factor_enabled()
+        .map_err(|error| auth_error_status(&error))?;
+    Ok(Json(AuthStatus {
+        setup_required,
+        two_factor_enabled,
+    }))
 }
 
 async fn auth_register(
@@ -687,9 +717,148 @@ async fn auth_login(
     let Some(auth) = state.local_auth else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    match auth.login(&request.username, &request.password) {
+    match auth.login(
+        &request.username,
+        &request.password,
+        request.two_factor_code.as_deref(),
+    ) {
         Ok(credentials) => credentials_response(credentials, StatusCode::OK),
+        Err(AuthError::TwoFactorRequired) => (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "code": "two_factor_required" })),
+        )
+            .into_response(),
+        Err(AuthError::InvalidTwoFactor) => (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "code": "invalid_two_factor" })),
+        )
+            .into_response(),
         Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
+    }
+}
+
+#[derive(serde::Serialize)]
+struct TwoFactorSetupResponse {
+    secret: String,
+    provisioning_uri: String,
+}
+
+#[derive(serde::Serialize)]
+struct RecoveryCodesResponse {
+    recovery_codes: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TwoFactorSetupRequest {
+    password: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TwoFactorCodeRequest {
+    password: String,
+    code: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TwoFactorDisableRequest {
+    password: String,
+    code: String,
+}
+
+async fn auth_two_factor_status(State(state): State<ApiState>) -> Response {
+    let Some(auth) = state.local_auth else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match auth.two_factor_enabled() {
+        Ok(enabled) => Json(serde_json::json!({ "enabled": enabled })).into_response(),
+        Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
+    }
+}
+
+async fn auth_two_factor_setup(
+    State(state): State<ApiState>,
+    Json(request): Json<TwoFactorSetupRequest>,
+) -> Response {
+    let Some(auth) = state.local_auth else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match auth.begin_two_factor_setup(&request.password) {
+        Ok((secret, provisioning_uri)) => Json(TwoFactorSetupResponse {
+            secret,
+            provisioning_uri,
+        })
+        .into_response(),
+        Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
+    }
+}
+
+async fn auth_two_factor_enable(
+    State(state): State<ApiState>,
+    Json(request): Json<TwoFactorCodeRequest>,
+) -> Response {
+    let Some(auth) = state.local_auth else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match auth.confirm_two_factor_setup(&request.password, &request.code) {
+        Ok(recovery_codes) => Json(RecoveryCodesResponse { recovery_codes }).into_response(),
+        Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
+    }
+}
+
+async fn auth_two_factor_disable(
+    State(state): State<ApiState>,
+    Json(request): Json<TwoFactorDisableRequest>,
+) -> Response {
+    let Some(auth) = state.local_auth else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match auth.disable_two_factor(&request.password, &request.code) {
+        Ok(()) => {
+            let mut response = StatusCode::NO_CONTENT.into_response();
+            if let Ok(value) = HeaderValue::from_str(
+                "qwark_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
+            ) {
+                response.headers_mut().insert(header::SET_COOKIE, value);
+            }
+            response
+        }
+        Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
+    }
+}
+
+async fn list_backups(State(state): State<ApiState>) -> Response {
+    let Some(manager) = state.backup_manager else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match tokio::task::spawn_blocking(move || manager.list()).await {
+        Ok(Ok(backups)) => Json(backups).into_response(),
+        Ok(Err(error)) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn create_backup(State(state): State<ApiState>) -> Response {
+    let Some(manager) = state.backup_manager else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match tokio::task::spawn_blocking(move || manager.create()).await {
+        Ok(Ok(backup)) => (StatusCode::CREATED, Json(backup)).into_response(),
+        Ok(Err(error)) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn verify_backup(State(state): State<ApiState>, Path(backup_id): Path<String>) -> Response {
+    let Some(manager) = state.backup_manager else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match tokio::task::spawn_blocking(move || manager.verify(&backup_id)).await {
+        Ok(Ok(backup)) => Json(backup).into_response(),
+        Ok(Err(error)) => (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 

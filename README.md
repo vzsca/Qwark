@@ -2,7 +2,7 @@
 
 > A local-first, modular platform for orchestrating AI models, tools, skills and execution environments.
 
-**Project status:** Qwark is an early Rust-core foundation, not yet a finished end-user application. The authenticated loopback API now exposes conversation CRUD, token-streaming chat with explicit cancellation, and an approval-controlled Docker inference lifecycle (create, start, stop and remove). GGUF import, persistent storage, a single local owner account, persistent revocable sessions, permission grants, audit logging and isolated inference networking are implemented. The local web workspace includes first-run account creation, sign-in, chat, component lists and health/model status. RAG/Memory, multi-user account management, plugin management, a maintained reference inference image, live Docker integration tests and measured performance benchmarks remain outstanding.
+**Project status:** Qwark is an early Rust-core foundation, not yet a finished end-user application. The authenticated loopback API now exposes conversation CRUD, token-streaming chat with explicit cancellation, and an approval-controlled Docker inference lifecycle (create, start, stop and remove). GGUF import, persistent storage, a single local owner account, persistent revocable sessions, optional TOTP two-factor authentication with recovery codes, verified local backups, permission grants, audit logging and isolated inference networking are implemented. The local web workspace includes first-run account creation, sign-in, chat, component lists and health/model status. RAG/Memory, multi-user account management, plugin management, a maintained reference inference image, live Docker integration tests and measured performance benchmarks remain outstanding.
 
 ## Vision
 
@@ -173,6 +173,8 @@ Security must be built into the core from the beginning:
 
 A container improves isolation but is not, by itself, an absolute security boundary. Native processes have a broader host-access surface and should therefore be disabled by default or run only with explicit permissions and a restricted execution scope. Secrets must never be stored in plain text in manifests or logs.
 
+Local account security includes optional TOTP two-factor authentication. Local backups cover the SQLite state, managed models and audit logs, with SHA-256 verification and a CLI restore workflow. Backups are sensitive, unencrypted directory trees; installed components, external permission files and runtime configuration are not included yet. See [Local backups and account security](docs/backups-and-security.md) for the exact scope and recovery procedure.
+
 ## Resource management
 
 The resource manager should account for:
@@ -194,6 +196,7 @@ The repository contains an initial technical foundation. Technologies and integr
 | Vision and overall architecture | Under design |
 | Rust core and local API | Loopback API; single-owner local signup/sign-in, PBKDF2-HMAC-SHA256 password hashes, 30-day SQLite-backed HttpOnly sessions and CSRF checks for non-safe methods; conversation CRUD and SSE chat; approval-controlled inference create/start/stop/remove; component catalogue, cached host telemetry and runtime status |
 | Local application state | Per-user data directory, SQLite schema migration v2, GGUF model catalogue/import, persistent conversations/messages and JSON settings; authenticated conversation API and streaming chat are wired. SQLite work is offloaded from Tokio workers and history reads are bounded |
+| Backups and account security | Verified manual backups of SQLite state, managed models and logs; CLI list/create/verify/restore; optional RFC 6238 TOTP with AES-GCM-encrypted seed and one-time recovery codes |
 | Permission policy | Persistent grants are separate from manifest requests; the Core reconciles requests with the live catalogue and removes grants for removed or no-longer-declared permissions |
 | Docker adapter | Absolute executable path, minimal environment allowlist, inspected default context, rejection of remote endpoints, explicit local endpoint pinning, restrictive creation, owner labels and ownership checks on every lifecycle mutation |
 | User interface | Initial local web workspace with first-run signup/sign-in, chat, component and health views |
