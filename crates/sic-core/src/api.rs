@@ -1,7 +1,8 @@
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{
-        Arc, Weak,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -11,7 +12,7 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{DefaultBodyLimit, Path, State},
-    http::{Request, StatusCode, header},
+    http::{HeaderValue, Request, StatusCode, header},
     middleware::{self, Next},
     response::{
         IntoResponse, Response,
@@ -19,7 +20,7 @@ use axum::{
     },
     routing::{get, post},
 };
-use tokio::sync::{RwLock, Semaphore};
+use tokio::sync::{RwLock, Semaphore, watch};
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 
 use crate::{
@@ -55,6 +56,7 @@ pub struct ApiState {
     controller: Option<Arc<RuntimeController>>,
     model_manager: Option<Arc<ModelManager>>,
     chat: Option<Arc<ChatService>>,
+    active_chat_requests: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
 }
 
 impl ApiState {
@@ -126,6 +128,7 @@ impl ApiState {
             controller: None,
             model_manager: None,
             chat: None,
+            active_chat_requests: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -432,6 +435,7 @@ fn router_with_state(state: ApiState) -> Router {
             "/v1/conversations/{conversation_id}/messages",
             post(send_message),
         )
+        .route("/v1/chat/requests/{request_id}", axum::routing::delete(cancel_chat_request))
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -844,12 +848,27 @@ async fn send_message(
     State(state): State<ApiState>,
     Path(conversation_id): Path<String>,
     Json(request): Json<SendMessageRequest>,
-) -> Result<impl IntoResponse, StatusCode> {
-    if request.content.trim().is_empty() || request.content.len() > 12 * 1024 {
+) -> Result<Response, StatusCode> {
+    if request.content.trim().is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if request.content.len() > 12 * 1024 {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
+    if request.model_id.is_empty() || request.model_id.len() > 128 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     let chat = state.chat.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let request_id = uuid::Uuid::new_v4().simple().to_string();
     let (events_tx, events_rx) = tokio::sync::mpsc::channel(32);
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    state
+        .active_chat_requests
+        .lock()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .insert(request_id.clone(), cancel_tx);
+
+    let active_requests = Arc::clone(&state.active_chat_requests);
     tokio::spawn(async move {
         if let Err(error) = chat
             .send_message_with_events(
@@ -857,14 +876,17 @@ async fn send_message(
                 &request.model_id,
                 &request.content,
                 Some(events_tx.clone()),
+                Some(cancel_rx),
             )
             .await
+            && !matches!(error, ChatError::Cancelled)
         {
             let message = match error {
                 ChatError::ConversationNotFound(_) => "Conversation not found",
                 ChatError::ModelNotFound(_) => "Model not found",
                 ChatError::Backend(_) => "Local inference failed",
                 ChatError::Storage(_) | ChatError::Worker(_) => "Chat storage failed",
+                ChatError::Cancelled => "Generation cancelled",
             };
             let _ = events_tx
                 .send(ChatStreamEvent::Error {
@@ -872,13 +894,36 @@ async fn send_message(
                 })
                 .await;
         }
+        if let Ok(mut requests) = active_requests.lock() {
+            requests.remove(&request_id);
+        }
     });
 
     let stream = ReceiverStream::new(events_rx).map(|event| {
         let payload = serde_json::to_string(&event).unwrap_or_else(|_| "{}".into());
         Ok::<_, std::convert::Infallible>(Event::default().data(payload))
     });
-    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+    let mut response = Sse::new(stream).keep_alive(KeepAlive::default()).into_response();
+    response.headers_mut().insert(
+        "x-sic-request-id",
+        HeaderValue::from_str(&request_id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+    );
+    Ok(response)
+}
+
+async fn cancel_chat_request(
+    State(state): State<ApiState>,
+    Path(request_id): Path<String>,
+) -> StatusCode {
+    let requests = match state.active_chat_requests.lock() {
+        Ok(requests) => requests,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    match requests.get(&request_id) {
+        Some(cancellation) if cancellation.send(true).is_ok() => StatusCode::ACCEPTED,
+        Some(_) => StatusCode::CONFLICT,
+        None => StatusCode::NOT_FOUND,
+    }
 }
 
 async fn health() -> Json<serde_json::Value> {
