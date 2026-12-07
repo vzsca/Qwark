@@ -25,6 +25,8 @@ pub enum BackupError {
     Json(#[from] serde_json::Error),
     #[error("invalid backup: {0}")]
     Invalid(&'static str),
+    #[error("restore failed and rollback could not fully recover the previous data; recovery files remain at {0}")]
+    RollbackFailed(PathBuf),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -119,7 +121,13 @@ impl BackupManager {
         })();
 
         match result {
-            Ok(info) => Ok(info),
+            Ok(info) => match self.verify(&id) {
+                Ok(_) => Ok(info),
+                Err(error) => {
+                    let _ = fs::remove_dir_all(&destination);
+                    Err(error)
+                }
+            },
             Err(error) => {
                 let _ = fs::remove_dir_all(&destination);
                 Err(error)
@@ -261,11 +269,18 @@ impl BackupManager {
                         let _ = fs::remove_file(&target);
                     }
                 }
+                let mut rollback_failed = false;
                 for name in moved_old.iter().rev() {
-                    let _ = fs::rename(rollback.join(name), self.paths.root.join(name));
+                    if fs::rename(rollback.join(name), self.paths.root.join(name)).is_err() {
+                        rollback_failed = true;
+                    }
                 }
-                let _ = fs::remove_dir_all(&rollback);
-                Err(error)
+                if rollback_failed {
+                    Err(BackupError::RollbackFailed(rollback))
+                } else {
+                    let _ = fs::remove_dir_all(&rollback);
+                    Err(error)
+                }
             }
         }
     }
