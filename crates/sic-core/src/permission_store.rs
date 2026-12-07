@@ -54,7 +54,7 @@ impl PermissionStore {
     /// small, non-symlink files. On Unix, the database must not be accessible
     /// by group or other users.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, PermissionStoreError> {
-        let path = resolve_store_path(path.into())?;
+        let path = Self::resolve_store_path(path.into())?;
         let audit_path = path.with_extension("audit.jsonl");
         let audit = AuditLog::open(audit_path)?;
         let _file_lock = Self::acquire_file_lock(&path)?;
