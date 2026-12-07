@@ -37,6 +37,8 @@ pub struct ApiState {
     registry_monitor_started: Arc<AtomicBool>,
     permissions: Option<Arc<PermissionStore>>,
     host_resources: Arc<dyn HostResourceProvider>,
+    host_resource_cache: Arc<RwLock<Option<HostResourceSnapshot>>>,
+    host_resource_monitor_started: Arc<AtomicBool>,
     runtime: Arc<RuntimeManager>,
     storage: Option<AppStorage>,
     operator_sessions: Option<Arc<OperatorSessions>>,
@@ -103,6 +105,8 @@ impl ApiState {
             registry_monitor_started: Arc::new(AtomicBool::new(false)),
             permissions: None,
             host_resources: Arc::new(host_resources),
+            host_resource_cache: Arc::new(RwLock::new(None)),
+            host_resource_monitor_started: Arc::new(AtomicBool::new(false)),
             runtime: Arc::new(runtime),
             storage: None,
             operator_sessions: None,
@@ -181,8 +185,35 @@ impl ApiState {
         });
     }
 
-    fn host_resources(&self) -> HostResourceSnapshot {
-        self.host_resources.snapshot()
+    fn start_host_resource_monitor(&self) {
+        const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if self
+            .host_resource_monitor_started
+            .swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+
+        let provider = Arc::clone(&self.host_resources);
+        let cache = Arc::downgrade(&self.host_resource_cache);
+        handle.spawn(async move {
+            loop {
+                let Some(cache) = cache.upgrade() else {
+                    break;
+                };
+                let provider = Arc::clone(&provider);
+                match tokio::task::spawn_blocking(move || provider.snapshot()).await {
+                    Ok(snapshot) => *cache.write().await = Some(snapshot),
+                    Err(error) => {
+                        tracing::warn!(%error, "Host resource snapshot task failed");
+                    }
+                }
+                tokio::time::sleep(REFRESH_INTERVAL).await;
+            }
+        });
     }
 
     async fn runtimes(&self) -> Vec<RuntimeInfo> {
@@ -251,6 +282,7 @@ pub fn router_with_runtime_config_and_component_root_and_permissions(
 fn router_with_state(state: ApiState) -> Router {
     state.runtime.start_monitor();
     state.start_registry_monitor();
+    state.start_host_resource_monitor();
     Router::new()
         .route("/health", get(health))
         .route(
@@ -422,7 +454,15 @@ async fn list_models(State(state): State<ApiState>) -> Result<Json<Vec<ModelReco
 async fn host_resources(
     State(state): State<ApiState>,
 ) -> Result<Json<HostResourceSnapshot>, StatusCode> {
-    tokio::task::spawn_blocking(move || Json(state.host_resources()))
+    if let Some(snapshot) = state.host_resource_cache.read().await.clone() {
+        return Ok(Json(snapshot));
+    }
+
+    // Router construction may happen outside a Tokio runtime in embedded
+    // callers and tests. Provide a one-off bounded fallback until monitoring
+    // has populated the cache.
+    let provider = Arc::clone(&state.host_resources);
+    tokio::task::spawn_blocking(move || Json(provider.snapshot()))
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
