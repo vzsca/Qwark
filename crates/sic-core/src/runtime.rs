@@ -5,7 +5,11 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
-use crate::{manifest::Permission, permission::PermissionSet};
+use crate::{
+    manifest::Permission,
+    permission::PermissionSet,
+    resource_manager::ResourceVector,
+};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_COMMAND_OUTPUT: usize = 64 * 1024;
@@ -55,6 +59,18 @@ pub struct ContainerCreateSpec {
     pub image: String,
     #[serde(default)]
     pub command: Vec<String>,
+    #[serde(default = "default_container_resources")]
+    pub resources: ResourceVector,
+}
+
+fn default_container_resources() -> ResourceVector {
+    ResourceVector {
+        cpu_millis: 1_000,
+        memory_bytes: 512 * 1024 * 1024,
+        storage_bytes: 0,
+        pids: 128,
+        gpu_memory_bytes: 0,
+    }
 }
 
 #[derive(Debug, Error)]
@@ -238,6 +254,15 @@ impl DockerRuntime {
         Self::validate_image_digest(&spec.image)?;
         Self::validate_command(&spec.command)?;
 
+        if spec.resources.cpu_millis == 0
+            || spec.resources.memory_bytes == 0
+            || spec.resources.pids == 0
+        {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "CPU, memory and PID limits must be non-zero".into(),
+            ));
+        }
+        let cpu_limit = format!("{:.3}", spec.resources.cpu_millis as f64 / 1_000.0);
         let mut args = vec![
             "create".into(),
             "--pull=never".into(),
@@ -246,10 +271,10 @@ impl DockerRuntime {
             "--read-only".into(),
             "--cap-drop=ALL".into(),
             "--security-opt=no-new-privileges:true".into(),
-            "--pids-limit=128".into(),
-            "--memory=512m".into(),
-            "--memory-swap=512m".into(),
-            "--cpus=1.0".into(),
+            format!("--pids-limit={}", spec.resources.pids),
+            format!("--memory={}", spec.resources.memory_bytes),
+            format!("--memory-swap={}", spec.resources.memory_bytes),
+            format!("--cpus={cpu_limit}"),
             "--ulimit=nofile=1024:1024".into(),
             "--user=65532:65532".into(),
             "--init".into(),
@@ -450,6 +475,7 @@ mod tests {
             name: "sic-demo".into(),
             image: format!("example/image@sha256:{}", "a".repeat(64)),
             command: vec!["/app/start".into(), "--safe-mode".into()],
+            resources: default_container_resources(),
         }
     }
 
@@ -482,9 +508,9 @@ mod tests {
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges:true",
             "--pids-limit=128",
-            "--memory=512m",
-            "--memory-swap=512m",
-            "--cpus=1.0",
+            "--memory=536870912",
+            "--memory-swap=536870912",
+            "--cpus=1.000",
             "--user=65532:65532",
             "--log-driver=json-file",
             "--log-opt=max-size=10m",
