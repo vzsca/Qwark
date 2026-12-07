@@ -26,7 +26,7 @@ pub enum BackupError {
     #[error("invalid backup: {0}")]
     Invalid(&'static str),
     #[error("restore failed and rollback could not fully recover the previous data; recovery files remain at {0}")]
-    RollbackFailed(PathBuf),
+    RollbackFailed(String),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -276,7 +276,7 @@ impl BackupManager {
                     }
                 }
                 if rollback_failed {
-                    Err(BackupError::RollbackFailed(rollback))
+                    Err(BackupError::RollbackFailed(rollback.display().to_string()))
                 } else {
                     let _ = fs::remove_dir_all(&rollback);
                     Err(error)
