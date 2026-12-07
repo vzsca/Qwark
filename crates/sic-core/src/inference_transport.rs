@@ -154,6 +154,9 @@ mod tests {
             "NetworkSettings": {
                 "Ports": {
                     "8080/tcp": [{"HostIp": host_ip, "HostPort": host_port}]
+                },
+                "Networks": {
+                    "sic-inference-test": {}
                 }
             }
         }])
@@ -165,6 +168,28 @@ mod tests {
         assert_eq!(
             endpoint_from_inspect_json(&inspect("127.0.0.1", "49152")).unwrap(),
             "http://127.0.0.1:49152"
+        );
+    }
+
+    #[test]
+    fn requires_exactly_the_expected_inference_network() {
+        let output = inspect("127.0.0.1", "49152");
+        assert!(
+            endpoint_from_inspect_json_for_network(&output, "sic-inference-test").is_ok()
+        );
+        assert_eq!(
+            endpoint_from_inspect_json_for_network(&output, "sic-another-network"),
+            Err(InferenceTransportError::WrongNetwork)
+        );
+
+        let mut document: Value = serde_json::from_str(&output).unwrap();
+        document[0]["NetworkSettings"]["Networks"]["sic-extra"] = json!({});
+        assert_eq!(
+            endpoint_from_inspect_json_for_network(
+                &document.to_string(),
+                "sic-inference-test"
+            ),
+            Err(InferenceTransportError::UnexpectedNetworkAttachment)
         );
     }
 
