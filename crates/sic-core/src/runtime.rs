@@ -105,7 +105,7 @@ where
         .read_to_end(&mut output)
         .await
         .map_err(|error| {
-            RuntimeError::Operation(format!("unable to read Docker output: {error}"))
+            RuntimeError::Operation(format!("unable to read runtime output: {error}"))
         })?;
     if output.len() > MAX_COMMAND_OUTPUT {
         return Err(RuntimeError::OutputTooLarge);
@@ -733,6 +733,19 @@ mod tests {
             command: vec!["/app/start".into(), "--safe-mode".into()],
             resources: default_container_resources(),
         }
+    }
+
+    #[tokio::test]
+    async fn podman_probe_rejects_relative_executable_paths() {
+        let runtime = PodmanRuntime::new("podman");
+        let info = runtime.health().await.unwrap();
+        assert_eq!(info.kind, RuntimeKind::Podman);
+        assert_eq!(info.health, RuntimeHealth::Unavailable);
+        assert!(
+            info.detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("absolute path"))
+        );
     }
 
     #[test]
