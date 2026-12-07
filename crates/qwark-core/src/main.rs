@@ -146,7 +146,11 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
                         "qwark backup <list|create|verify <backup-id>|restore <backup-id>>",
                     ));
                 }
-                other => return Err(format!("unknown backup command '{other}'. Run 'qwark backup --help'.")),
+                other => {
+                    return Err(format!(
+                        "unknown backup command '{other}'. Run 'qwark backup --help'."
+                    ));
+                }
             };
             Ok(CliCommand::Backup(command))
         }
