@@ -20,10 +20,10 @@ Qwark is a single-operator local application for this milestone.
 - Persist session expiry and revocation state in SQLite so a Core restart does not silently invalidate a valid remembered session.
 - Use an HttpOnly, SameSite=Strict cookie for the session. Keep the CSRF token separate and require it on every state-changing request.
 - Do not put bearer tokens or passwords in localStorage.
-- Provide logout and revoke-all-sessions behavior.
+- Provide logout that revokes the current session. Multi-session revocation is not implemented yet.
 - Keep the Core bound to loopback and retain Host/Origin validation.
 - Account bootstrap must be atomic: concurrent first-run requests must never create two owners.
-- Password reset is an explicit local recovery operation; there is no email reset flow.
+- Password reset and account recovery are not implemented; there is no email reset flow.
 
 ## API contract
 
