@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeMap,
-    fs,
-    io,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -90,9 +89,11 @@ impl Registry {
                     message: error.to_string(),
                 })
                 .and_then(|contents| {
-                    serde_yaml::from_str::<ComponentManifest>(&contents).map_err(|error| LoadIssue {
-                        path: manifest_path.clone(),
-                        message: error.to_string(),
+                    serde_yaml::from_str::<ComponentManifest>(&contents).map_err(|error| {
+                        LoadIssue {
+                            path: manifest_path.clone(),
+                            message: error.to_string(),
+                        }
                     })
                 })
                 .and_then(|manifest| {
@@ -115,7 +116,7 @@ impl Registry {
 mod tests {
     use super::*;
     use crate::{
-        manifest::{ComponentKind, ComponentManifest, Permission, MANIFEST_API_VERSION},
+        manifest::{ComponentKind, ComponentManifest, MANIFEST_API_VERSION, Permission},
         runtime::RuntimeKind,
     };
 
