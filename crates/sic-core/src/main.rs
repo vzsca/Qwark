@@ -91,36 +91,31 @@ Component commands:
   components order
 
 Component storage:
-  Default: <directory-containing-sic-core>/components
+  Default: ./components (relative to the current working directory)
   Override: SIC_COMPONENTS_DIR (must be an absolute path)
 
 The API listens on http://127.0.0.1:4317."
     );
 }
 
-fn component_root() -> Result<PathBuf, Box<dyn Error>> {
-    if let Some(path) = env::var_os("SIC_COMPONENTS_DIR") {
-        let path = PathBuf::from(path);
-        if !path.is_absolute() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "SIC_COMPONENTS_DIR must be an absolute path",
-            )
-            .into());
-        }
-        return Ok(path);
-    }
-    let executable = env::current_exe()?;
-    let directory = executable
-        .parent()
-        .ok_or_else(|| io::Error::other("executable directory is unavailable"))?;
-    let path = directory.join("components");
+fn component_root_from(
+    configured: Option<PathBuf>,
+    current_directory: &Path,
+) -> Result<PathBuf, io::Error> {
+    let path = configured.unwrap_or_else(|| current_directory.join("components"));
     if !path.is_absolute() {
-        return Err(
-            io::Error::other("component directory must resolve to an absolute path").into(),
-        );
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "SIC_COMPONENTS_DIR must be an absolute path",
+        ));
     }
     Ok(path)
+}
+
+fn component_root() -> Result<PathBuf, Box<dyn Error>> {
+    let configured = env::var_os("SIC_COMPONENTS_DIR").map(PathBuf::from);
+    let current_directory = env::current_dir()?;
+    Ok(component_root_from(configured, &current_directory)?)
 }
 
 fn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
@@ -233,6 +228,21 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+
+    #[test]
+    fn component_root_uses_working_directory_and_requires_absolute_override() {
+        let cwd = Path::new("/tmp/sic-cli-test");
+        assert_eq!(
+            component_root_from(None, cwd).unwrap(),
+            PathBuf::from("/tmp/sic-cli-test/components")
+        );
+        assert_eq!(
+            component_root_from(Some(PathBuf::from("/var/lib/sic/components")), cwd).unwrap(),
+            PathBuf::from("/var/lib/sic/components")
+        );
+        assert!(component_root_from(Some(PathBuf::from("relative/components")), cwd).is_err());
     }
 
     #[test]
