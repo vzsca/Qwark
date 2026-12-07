@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use crate::runtime::{
-    DockerRuntime, PodmanRuntime, RuntimeAdapter, RuntimeCapabilities, RuntimeHealth, RuntimeInfo,
+    DockerRuntime, PodmanRuntime, RuntimeAdapter, RuntimeHealth, RuntimeInfo,
     RuntimeKind, RuntimeRequirements,
 };
 
@@ -20,6 +20,7 @@ impl RuntimeManager {
 
     /// Selects the first healthy registered runtime satisfying the workload requirements.
     /// Registration order is the deterministic tie-breaker; health never grants permission.
+    #[allow(dead_code)] // Used by the component scheduler once runtime dispatch is wired.
     pub(crate) fn select(
         &self,
         statuses: &[RuntimeInfo],
@@ -73,7 +74,7 @@ impl Default for RuntimeManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::{RuntimeError, RuntimeKind};
+    use crate::runtime::{RuntimeCapabilities, RuntimeError, RuntimeKind};
     use async_trait::async_trait;
 
     struct MockRuntime {
