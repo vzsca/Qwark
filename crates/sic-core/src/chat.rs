@@ -257,7 +257,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!("sic-chat-{}-{nonce}", std::process::id()))
+        std::env::temp_dir().join(format!("qwark-chat-{}-{nonce}", std::process::id()))
     }
 
     fn service() -> (ChatService, Arc<EchoBackend>, PathBuf) {
