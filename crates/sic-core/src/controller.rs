@@ -392,12 +392,12 @@ impl RuntimeController {
                 if matches!(operation, LifecycleOperation::Remove) {
                     match self.container_leases.lock() {
                         Ok(mut leases) => {
-                            if let Some(lease_id) = leases.remove(container_id) {
-                                if let Err(error) = self.resources.release(&lease_id) {
-                                    warning = Some(format!(
-                                        "container was removed but its resource lease could not be released: {error}"
-                                    ));
-                                }
+                            if let Some(lease_id) = leases.remove(container_id)
+                                && let Err(error) = self.resources.release(&lease_id)
+                            {
+                                warning = Some(format!(
+                                    "container was removed but its resource lease could not be released: {error}"
+                                ));
                             }
                         }
                         Err(_) => {
