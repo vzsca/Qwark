@@ -159,12 +159,12 @@ impl AppStorage {
         // The application directory is private on Unix. Reject a pre-existing
         // database symlink before SQLite opens it; model-file operations will
         // apply stricter canonical-root checks when that subsystem is added.
-        if let Ok(metadata) = fs::symlink_metadata(&paths.database) {
-            if metadata.file_type().is_symlink() || !metadata.is_file() {
-                return Err(StorageError::InvalidInput(
-                    "database path must be a regular file, not a symlink or special file",
-                ));
-            }
+        if let Ok(metadata) = fs::symlink_metadata(&paths.database)
+            && (metadata.file_type().is_symlink() || !metadata.is_file())
+        {
+            return Err(StorageError::InvalidInput(
+                "database path must be a regular file, not a symlink or special file",
+            ));
         }
 
         let connection = Connection::open(&paths.database)?;
