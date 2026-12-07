@@ -106,7 +106,12 @@ impl ApiState {
         }
     }
 
-    pub fn with_storage(mut self, storage: AppStorage) -> Self {\n        self.storage = Some(storage);\n        self\n    }\n\n    async fn components(&self) -> Vec<ComponentManifest> {
+    pub fn with_storage(mut self, storage: AppStorage) -> Self {
+        self.storage = Some(storage);
+        self
+    }
+
+    async fn components(&self) -> Vec<ComponentManifest> {
         self.registry.read().await.list()
     }
 
@@ -180,6 +185,19 @@ impl ApiState {
 
 static API_CONCURRENCY: Semaphore = Semaphore::const_new(32);
 
+pub fn router_with_storage(
+    registry: Registry,
+    config: RuntimeConfig,
+    component_root: PathBuf,
+    permissions: Arc<PermissionStore>,
+    storage: AppStorage,
+) -> Router {
+    let state = ApiState::with_runtime_config_and_component_root_and_permissions(
+        registry, config, component_root, permissions,
+    ).with_storage(storage);
+    router_with_state(state)
+}
+
 pub fn router(registry: Registry) -> Router {
     router_with_state(ApiState::new(registry))
 }
@@ -221,7 +239,8 @@ fn router_with_state(state: ApiState) -> Router {
     state.start_registry_monitor();
     Router::new()
         .route("/health", get(health))
-        .route("/v1/components", get(list_components))\n        .route("/v1/models", get(list_models))
+        .route("/v1/components", get(list_components))
+        .route("/v1/models", get(list_models))
         .route("/v1/host/resources", get(host_resources))
         .route("/v1/runtimes", get(runtime_status))
         .layer(DefaultBodyLimit::max(16 * 1024))
