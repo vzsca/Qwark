@@ -130,12 +130,17 @@ impl RuntimeManager {
 
     /// Starts one background monitor. Repeated calls are intentionally idempotent.
     pub(crate) fn start_monitor(self: &Arc<Self>) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            // Router construction is synchronous and may happen before a Tokio
+            // runtime exists. Leave the flag clear so the first request can retry.
+            return;
+        };
         if self.monitor_started.swap(true, Ordering::AcqRel) {
             return;
         }
 
         let manager = Arc::clone(self);
-        tokio::spawn(async move {
+        handle.spawn(async move {
             manager.refresh().await;
             let mut interval = tokio::time::interval(MONITOR_INTERVAL);
             interval.tick().await;
