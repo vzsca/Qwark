@@ -10,7 +10,7 @@ use std::{
 
 use sic_core::{
     api, manager::ComponentManager, permission_store::PermissionStore, registry::Registry,
-    runtime_config::RuntimeConfig,
+    runtime_config::RuntimeConfig, storage::{AppPaths, AppStorage},
 };
 
 enum CliCommand {
@@ -229,6 +229,14 @@ async fn run() -> Result<(), Box<dyn Error>> {
             permissions.reconcile_components(&registry.list())?;
             tracing::info!(
                 "Persistent component permissions reconciled with the installed catalogue"
+            );
+
+            let app_paths = AppPaths::resolve()?;
+            let _app_storage = AppStorage::open(&app_paths)?;
+            tracing::info!(
+                database = %app_paths.database.display(),
+                models = %app_paths.models.display(),
+                "Persistent local AI application storage initialized"
             );
 
             let runtime_path = runtime_config_path()?;
