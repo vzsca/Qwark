@@ -280,8 +280,8 @@ Example:
 
 ```json
 {
-  "docker_executable": "C:\\\\Program Files\\\\Docker\\\\Docker\\\\resources\\\\bin\\\\docker.exe",
-  "podman_executable": "C:\\\\Program Files\\\\RedHat\\\\Podman\\\\podman.exe"
+  "docker_executable": "C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe",
+  "podman_executable": "C:\\Program Files\\RedHat\\Podman\\podman.exe"
 }
 ```
 
@@ -289,7 +289,7 @@ On Linux, use paths such as `/usr/bin/docker` and `/usr/bin/podman`. Omit either
 
 ## Roadmap
 
-1. Add explicit runtime configuration and executable-path discovery without relying on an inherited PATH.
+1. Add runtime configuration reload and executable validation/diagnostics.
 2. Add Podman container lifecycle support only after matching Docker ownership, approval and resource controls.
 3. Persist runtime state and reconcile managed workloads and resource leases after restart.
 4. Design authenticated operator sessions and a protected management API.
