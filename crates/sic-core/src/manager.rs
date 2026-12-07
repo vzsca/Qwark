@@ -137,7 +137,7 @@ impl ComponentManager {
             return Err(error);
         }
 
-        let staged_manifest_path = staging.join("component.yaml");
+        let staged_manifest_path = staging.join(manifest_path.file_name().ok_or(ComponentManagerError::InvalidSource)?);
         let staged_manifest = fs::symlink_metadata(&staged_manifest_path)?;
         if !staged_manifest.is_file() || staged_manifest.file_type().is_symlink() || staged_manifest.len() > MAX_MANIFEST_BYTES {
             let _ = fs::remove_dir_all(&staging);
@@ -178,7 +178,12 @@ impl ComponentManager {
             if !valid_id(&name) {
                 continue;
             }
-            let path = entry.path().join("component.yaml");
+            let directory = entry.path();
+            let path = ["component.yaml", "component.yml"]
+                .iter()
+                .map(|name| directory.join(name))
+                .find(|candidate| candidate.exists())
+                .unwrap_or_else(|| directory.join("component.yaml"));
             let metadata = match fs::symlink_metadata(&path) {
                 Ok(metadata) => metadata,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
