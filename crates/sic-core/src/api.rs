@@ -300,6 +300,17 @@ async fn list_components(State(state): State<ApiState>) -> Json<Vec<ComponentMan
     Json(state.components().await)
 }
 
+async fn list_models(
+    State(state): State<ApiState>,
+) -> Result<Json<Vec<ModelRecord>>, StatusCode> {
+    let storage = state.storage.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let models = tokio::task::spawn_blocking(move || storage.list_models())
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(models))
+}
+
 async fn host_resources(
     State(state): State<ApiState>,
 ) -> Result<Json<HostResourceSnapshot>, StatusCode> {
