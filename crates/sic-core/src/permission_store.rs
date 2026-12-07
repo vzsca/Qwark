@@ -101,7 +101,10 @@ impl PermissionStore {
         if !valid_id(&manifest.id) {
             return Err(PermissionStoreError::InvalidComponentId);
         }
-        let mut data = self.data.lock().map_err(|_| PermissionStoreError::LockPoisoned)?;
+        let mut data = self
+            .data
+            .lock()
+            .map_err(|_| PermissionStoreError::LockPoisoned)?;
         let requested = data.requested.entry(manifest.id.clone()).or_default();
         requested.extend(manifest.permissions.iter().cloned());
         self.persist(&data)
@@ -157,7 +160,10 @@ impl PermissionStore {
         if !valid_id(component_id) {
             return Err(PermissionStoreError::InvalidComponentId);
         }
-        let data = self.data.lock().map_err(|_| PermissionStoreError::LockPoisoned)?;
+        let data = self
+            .data
+            .lock()
+            .map_err(|_| PermissionStoreError::LockPoisoned)?;
         let mut set = PermissionSet::default();
         if let Some(granted) = data.granted.get(component_id) {
             for permission in granted {
@@ -269,7 +275,12 @@ mod tests {
         {
             let store = PermissionStore::open(&path).unwrap();
             store.request(&manifest()).unwrap();
-            assert!(!store.permission_set_for("demo-tool").unwrap().allows(&Permission::Network));
+            assert!(
+                !store
+                    .permission_set_for("demo-tool")
+                    .unwrap()
+                    .allows(&Permission::Network)
+            );
             assert_eq!(store.pending_requests().unwrap()["demo-tool"].len(), 2);
         }
         let reopened = PermissionStore::open(&path).unwrap();
@@ -293,7 +304,10 @@ mod tests {
         let grants = reopened.permission_set_for("demo-tool").unwrap();
         assert!(grants.allows(&Permission::Network));
         assert!(!grants.allows(&Permission::ContainerManagement));
-        assert_eq!(reopened.pending_requests().unwrap()["demo-tool"], vec![Permission::ContainerManagement]);
+        assert_eq!(
+            reopened.pending_requests().unwrap()["demo-tool"],
+            vec![Permission::ContainerManagement]
+        );
         let _ = fs::remove_file(path);
     }
 
@@ -304,7 +318,12 @@ mod tests {
         store.request(&manifest()).unwrap();
         store.approve("demo-tool", Permission::Network).unwrap();
         assert!(store.revoke("demo-tool", &Permission::Network).unwrap());
-        assert!(!store.permission_set_for("demo-tool").unwrap().allows(&Permission::Network));
+        assert!(
+            !store
+                .permission_set_for("demo-tool")
+                .unwrap()
+                .allows(&Permission::Network)
+        );
         let _ = fs::remove_file(path);
     }
 }
