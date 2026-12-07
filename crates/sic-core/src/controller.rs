@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeMap,
+    path::Path,
     sync::{Arc, Mutex},
 };
 
@@ -145,6 +146,47 @@ impl RuntimeController {
                 Permission::ContainerManagement,
                 &summary,
                 json!({"operation":"create_container","spec":spec}),
+                ttl_ms,
+            )
+            .map_err(Into::into)
+    }
+
+    pub(crate) fn request_inference_create(
+        &self,
+        component_id: &str,
+        profile: &crate::workload::WorkloadProfile,
+        ttl_ms: u64,
+    ) -> Result<PendingApproval, ControllerError> {
+        self.ensure_grant(component_id)?;
+        profile.validate().map_err(|error| {
+            RuntimeError::InvalidContainerSpec(format!("invalid workload profile: {error}"))
+        })?;
+        if profile.kind != crate::workload::WorkloadKind::Inference {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "only Inference profiles can be submitted to the inference approval flow".into(),
+            )
+            .into());
+        }
+        let model_source = profile
+            .mounts
+            .iter()
+            .find(|mount| mount.source == crate::workload::DataSource::ModelArtifacts)
+            .map(|mount| mount.source_id.as_str())
+            .unwrap_or("invalid");
+        let summary = format!(
+            "Create stopped Inference workload from image '{}' using model source '{}', CPU={}m, memory={} bytes, PIDs={}",
+            profile.image,
+            model_source,
+            profile.cpu_millis,
+            profile.memory_bytes,
+            profile.pids_limit
+        );
+        self.approvals
+            .request(
+                component_id,
+                Permission::ContainerManagement,
+                &summary,
+                json!({"operation":"create_inference_container","profile":profile}),
                 ttl_ms,
             )
             .map_err(Into::into)
@@ -298,6 +340,105 @@ impl RuntimeController {
                         component = %component_id,
                         error = %audit_warning,
                         "Failed to record container creation failure in the audit log"
+                    );
+                }
+                Err(error.into())
+            }
+        }
+    }
+
+    /// Execute an approved Inference creation using a model directory
+    /// resolved internally by ModelManager. The directory is never taken
+    /// from the approval payload or a component-controlled request.
+    pub(crate) async fn execute_inference_create(
+        &self,
+        approval_id: &str,
+        component_id: &str,
+        profile: &crate::workload::WorkloadProfile,
+        model_directory: &Path,
+    ) -> Result<ExecutionResult<String>, ControllerError> {
+        let expected = json!({"operation":"create_inference_container","profile":profile});
+        let approved = self.consume(approval_id, component_id, &expected).await?;
+        let permissions = self.current_grants_async(component_id).await?;
+        let lease = self.resources.reserve(ResourceRequest {
+            component_id: component_id.to_owned(),
+            resources: crate::resource_manager::ResourceVector {
+                cpu_millis: u64::from(profile.cpu_millis),
+                memory_bytes: profile.memory_bytes,
+                storage_bytes: 0,
+                pids: u64::from(profile.pids_limit),
+                gpu_memory_bytes: 0,
+            },
+        })?;
+        if let Err(error) = self
+            .audit_execution_start(&approved, "create_inference_container")
+            .await
+        {
+            if let Err(release_error) = self.resources.release(&lease.id) {
+                tracing::error!(
+                    component = %component_id,
+                    error = %release_error,
+                    "Failed to release inference resource reservation after audit-start failure"
+                );
+            }
+            return Err(error);
+        }
+
+        match self
+            .runtime
+            .create_inference_container(
+                profile,
+                model_directory,
+                &permissions,
+                component_id,
+                &approved.approval.id,
+            )
+            .await
+        {
+            Ok(container_id) => {
+                match self.container_leases.lock() {
+                    Ok(mut leases) => {
+                        leases.insert(container_id.clone(), lease.id.clone());
+                    }
+                    Err(_) => {
+                        let warning = Some("inference container was created but its resource lease could not be indexed because the tracking lock is poisoned".to_owned());
+                        let audit_warning = self
+                            .audit_execution_result(
+                                &approved,
+                                "create_inference_container",
+                                "success",
+                            )
+                            .await;
+                        return Ok(ExecutionResult {
+                            value: container_id,
+                            audit_warning: audit_warning.or(warning),
+                        });
+                    }
+                }
+                let audit_warning = self
+                    .audit_execution_result(&approved, "create_inference_container", "success")
+                    .await;
+                Ok(ExecutionResult {
+                    value: container_id,
+                    audit_warning,
+                })
+            }
+            Err(error) => {
+                if let Err(release_error) = self.resources.release(&lease.id) {
+                    tracing::error!(
+                        component = %component_id,
+                        error = %release_error,
+                        "Failed to release inference resource reservation after creation failure"
+                    );
+                }
+                if let Some(audit_warning) = self
+                    .audit_execution_result(&approved, "create_inference_container", "failure")
+                    .await
+                {
+                    tracing::error!(
+                        component = %component_id,
+                        error = %audit_warning,
+                        "Failed to record inference creation failure in the audit log"
                     );
                 }
                 Err(error.into())
@@ -631,6 +772,21 @@ mod tests {
             }
             self.calls.lock().unwrap().push("create".into());
             Ok("0000000000000000000000000000000000000000000000000000000000000000".into())
+        }
+
+        async fn create_inference_container(
+            &self,
+            _profile: &crate::workload::WorkloadProfile,
+            _model_directory: &Path,
+            permissions: &crate::permission::PermissionSet,
+            _component_id: &str,
+            _approval_id: &str,
+        ) -> Result<String, RuntimeError> {
+            if !permissions.allows(&Permission::ContainerManagement) {
+                return Err(RuntimeError::PermissionDenied("missing grant".into()));
+            }
+            self.calls.lock().unwrap().push("create_inference".into());
+            Ok("1111111111111111111111111111111111111111111111111111111111111111".into())
         }
 
         async fn start_container(
