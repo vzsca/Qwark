@@ -2,7 +2,7 @@
 
 > Plateforme locale et modulaire pour orchestrer des modèles d'IA, des tools, des skills et des environnements d'exécution.
 
-**Statut :** conception. Ce dépôt documente l'objectif et l'architecture cible ; aucune version fonctionnelle n'est encore publiée.
+**Statut :** premier socle technique publié. Le Core Rust fournit une API locale en lecture seule et un registre de manifestes ; l'exécution réelle des modèles et plugins reste à développer.
 
 ## Vision
 
@@ -193,19 +193,21 @@ Le dépôt est actuellement au stade de la conception. Les technologies et inté
 | Élément | État |
 |---|---|
 | Vision et architecture générale | En conception |
-| Core Rust et API locale | À développer |
+| Core Rust et API locale | Premier socle : API loopback et registre en lecture seule |
 | Interface utilisateur | À développer |
-| Registre et manifeste de plugins | À spécifier |
+| Registre et manifeste de plugins | Schéma initial `sic/v1` et découverte locale implémentés |
 | Abstraction des runtimes | À concevoir |
-| Orchestration Docker | À développer en premier |
+| Orchestration Docker | Abstraction définie ; adaptateur à développer |
 | Adaptateurs Podman / natif / VM | À étudier et développer progressivement |
 | Adaptateurs de modèles | À définir |
 | Système de tools et skills | À spécifier |
 | Permissions et isolation | À concevoir avant l'exécution de composants tiers |
 | Gestion des ressources | À développer |
-| Tests, documentation et exemples | À venir |
+| Tests, documentation et exemples | Tests unitaires initiaux, CI, documentation et exemple de skill ajoutés |
 
-Aucune commande d'installation ou de lancement n'est fournie pour le moment : le projet n'est pas encore exécutable.
+Le premier socle peut être compilé avec Rust stable : `cargo check --workspace` puis `cargo test --workspace`. Depuis la racine du dépôt, `cargo run -p sic-core` démarre l'API sur `http://127.0.0.1:4317`. Les manifestes sont découverts dans les sous-dossiers de `./components` (fichier `component.yaml`). Le dossier d'exemple `examples/hello-skill` illustre le format, mais n'est pas chargé automatiquement.
+
+Endpoints initiaux : `GET /health` et `GET /v1/components`. Cette version n'exécute encore aucun conteneur, processus, tool ou modèle.
 
 ## Feuille de route envisagée
 

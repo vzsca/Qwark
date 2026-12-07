@@ -1,0 +1,8 @@
+api_version: sic/v1
+id: hello-skill
+name: Hello skill
+version: 0.1.0
+description: Example of an instruction-only skill manifest. It does not execute code.
+kind: skill
+runtime: remote
+permissions: []

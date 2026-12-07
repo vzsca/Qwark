@@ -1,0 +1,152 @@
+use std::{
+    collections::BTreeMap,
+    fs,
+    io,
+    path::{Path, PathBuf},
+};
+
+use thiserror::Error;
+
+use crate::manifest::ComponentManifest;
+
+#[derive(Debug, Clone)]
+pub struct LoadIssue {
+    pub path: PathBuf,
+    pub message: String,
+}
+
+#[derive(Debug, Error)]
+pub enum RegistryError {
+    #[error("failed to read component directory: {0}")]
+    Io(#[from] io::Error),
+    #[error("component '{0}' is already registered")]
+    DuplicateId(String),
+    #[error("invalid component manifest: {0}")]
+    InvalidManifest(String),
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Registry {
+    components: BTreeMap<String, ComponentManifest>,
+}
+
+impl Registry {
+    pub fn register(&mut self, manifest: ComponentManifest) -> Result<(), RegistryError> {
+        manifest
+            .validate()
+            .map_err(RegistryError::InvalidManifest)?;
+
+        if self.components.contains_key(&manifest.id) {
+            return Err(RegistryError::DuplicateId(manifest.id));
+        }
+
+        self.components.insert(manifest.id.clone(), manifest);
+        Ok(())
+    }
+
+    pub fn get(&self, id: &str) -> Option<&ComponentManifest> {
+        self.components.get(id)
+    }
+
+    pub fn list(&self) -> Vec<ComponentManifest> {
+        self.components.values().cloned().collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.components.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.components.is_empty()
+    }
+
+    /// Loads one manifest from each immediate child directory.
+    /// Invalid manifests are reported and skipped; they do not stop the registry.
+    pub fn load_directory(&mut self, root: &Path) -> Result<Vec<LoadIssue>, RegistryError> {
+        if !root.exists() {
+            return Ok(Vec::new());
+        }
+
+        let mut issues = Vec::new();
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+
+            let directory = entry.path();
+            let manifest_path = ["component.yaml", "component.yml"]
+                .iter()
+                .map(|name| directory.join(name))
+                .find(|path| path.is_file());
+
+            let Some(manifest_path) = manifest_path else {
+                continue;
+            };
+
+            let loaded = fs::read_to_string(&manifest_path)
+                .map_err(|error| LoadIssue {
+                    path: manifest_path.clone(),
+                    message: error.to_string(),
+                })
+                .and_then(|contents| {
+                    serde_yaml::from_str::<ComponentManifest>(&contents).map_err(|error| LoadIssue {
+                        path: manifest_path.clone(),
+                        message: error.to_string(),
+                    })
+                })
+                .and_then(|manifest| {
+                    self.register(manifest).map_err(|error| LoadIssue {
+                        path: manifest_path.clone(),
+                        message: error.to_string(),
+                    })
+                });
+
+            if let Err(issue) = loaded {
+                issues.push(issue);
+            }
+        }
+
+        Ok(issues)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        manifest::{ComponentKind, ComponentManifest, Permission, MANIFEST_API_VERSION},
+        runtime::RuntimeKind,
+    };
+
+    fn manifest(id: &str) -> ComponentManifest {
+        ComponentManifest {
+            api_version: MANIFEST_API_VERSION.into(),
+            id: id.into(),
+            name: "Test".into(),
+            version: "0.1.0".into(),
+            description: String::new(),
+            kind: ComponentKind::Skill,
+            runtime: RuntimeKind::Remote,
+            permissions: vec![Permission::Network],
+        }
+    }
+
+    #[test]
+    fn registers_and_lists_components() {
+        let mut registry = Registry::default();
+        registry.register(manifest("first-skill")).unwrap();
+        assert_eq!(registry.len(), 1);
+        assert_eq!(registry.list()[0].id, "first-skill");
+    }
+
+    #[test]
+    fn rejects_duplicate_ids() {
+        let mut registry = Registry::default();
+        registry.register(manifest("first-skill")).unwrap();
+        assert!(matches!(
+            registry.register(manifest("first-skill")),
+            Err(RegistryError::DuplicateId(_))
+        ));
+    }
+}

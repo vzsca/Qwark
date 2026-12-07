@@ -1,0 +1,110 @@
+use serde::{Deserialize, Serialize};
+
+use crate::runtime::RuntimeKind;
+
+pub const MANIFEST_API_VERSION: &str = "sic/v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ComponentKind {
+    Model,
+    Tool,
+    Skill,
+    Plugin,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Permission {
+    FilesystemRead,
+    FilesystemWrite,
+    Network,
+    ProcessExecution,
+    ContainerManagement,
+    VmManagement,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ComponentManifest {
+    pub api_version: String,
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub kind: ComponentKind,
+    pub runtime: RuntimeKind,
+    #[serde(default)]
+    pub permissions: Vec<Permission>,
+}
+
+impl ComponentManifest {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.api_version != MANIFEST_API_VERSION {
+            return Err(format!(
+                "unsupported api_version '{}'; expected '{}'",
+                self.api_version, MANIFEST_API_VERSION
+            ));
+        }
+
+        if self.id.is_empty()
+            || self.id.len() > 64
+            || !self.id.bytes().all(|byte| {
+                byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || byte == b'-'
+            })
+            || !self.id.bytes().next().is_some_and(|byte| byte.is_ascii_lowercase())
+        {
+            return Err("id must start with a lowercase letter and contain only lowercase letters, digits or hyphens (max 64 characters)".into());
+        }
+
+        if self.name.trim().is_empty() {
+            return Err("name must not be empty".into());
+        }
+        if self.version.trim().is_empty() {
+            return Err("version must not be empty".into());
+        }
+        if self.description.len() > 2_000 {
+            return Err("description must not exceed 2000 characters".into());
+        }
+
+        let mut permissions = self.permissions.clone();
+        permissions.sort();
+        permissions.dedup();
+        if permissions.len() != self.permissions.len() {
+            return Err("permissions must not contain duplicates".into());
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> ComponentManifest {
+        ComponentManifest {
+            api_version: MANIFEST_API_VERSION.into(),
+            id: "sample-tool".into(),
+            name: "Sample tool".into(),
+            version: "0.1.0".into(),
+            description: "A manifest used by unit tests.".into(),
+            kind: ComponentKind::Tool,
+            runtime: RuntimeKind::Docker,
+            permissions: vec![Permission::Network],
+        }
+    }
+
+    #[test]
+    fn accepts_valid_manifest() {
+        assert!(sample().validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_invalid_component_id() {
+        let mut manifest = sample();
+        manifest.id = "../unsafe".into();
+        assert!(manifest.validate().is_err());
+    }
+}
