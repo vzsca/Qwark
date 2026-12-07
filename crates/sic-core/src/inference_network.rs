@@ -52,6 +52,7 @@ pub fn create_network_args(
         "create".into(),
         "--driver=bridge".into(),
         "--internal".into(),
+        "--opt=com.docker.network.bridge.gateway_mode_ipv4=isolated".into(),
         "--label=sic.managed=true".into(),
         format!("--label=sic.component={component_id}"),
         format!("--label=sic.approval={approval_id}"),
@@ -86,6 +87,11 @@ pub fn validate_network_inspect_json(
         && network.get("Internal").and_then(Value::as_bool) == Some(true)
         && network.get("Attachable").and_then(Value::as_bool) == Some(false)
         && network.get("Ingress").and_then(Value::as_bool) == Some(false)
+        && network
+            .get("Options")
+            .and_then(|options| options.get("com.docker.network.bridge.gateway_mode_ipv4"))
+            .and_then(Value::as_str)
+            == Some("isolated")
         && label_matches("sic.managed", "true")
         && label_matches("sic.component", component_id)
         && label_matches("sic.approval", approval_id)
@@ -141,6 +147,9 @@ mod tests {
             "Internal": true,
             "Attachable": false,
             "Ingress": false,
+            "Options": {
+                "com.docker.network.bridge.gateway_mode_ipv4": "isolated"
+            },
             "Labels": {
                 "sic.managed": "true",
                 "sic.component": COMPONENT,
@@ -165,6 +174,9 @@ mod tests {
         let args = create_network_args(COMPONENT, APPROVAL).unwrap();
         assert!(args.iter().any(|arg| arg == "--driver=bridge"));
         assert!(args.iter().any(|arg| arg == "--internal"));
+        assert!(args.iter().any(|arg| {
+            arg == "--opt=com.docker.network.bridge.gateway_mode_ipv4=isolated"
+        }));
         assert!(!args.iter().any(|arg| arg == "--attachable"));
         assert_eq!(args.last().unwrap(), &network_name(APPROVAL).unwrap());
     }

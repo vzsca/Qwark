@@ -6,8 +6,8 @@ The Core must not connect to a container IP address directly. Docker Desktop use
 
 The intended transport is:
 
-1. Core creates a dedicated, application-owned Docker bridge network with `--internal`.
-2. Core verifies the network's driver, internal flag and ownership labels before attaching a workload.
+1. Core creates a dedicated, application-owned Docker bridge network with `--internal` and IPv4 gateway mode `isolated`.
+2. Core verifies the network's driver, internal flag, isolated gateway option and ownership labels before attaching a workload. The isolated gateway mode removes the host-side bridge address, reducing the inference container's ability to reach host services.
 3. The inference container publishes only its fixed internal TCP service port, `8080/tcp`, to an ephemeral host port explicitly bound to `127.0.0.1`.
 4. The inference server listens on `0.0.0.0:8080` inside the container. This is necessary because the container's loopback interface is not the Docker bridge interface.
 5. The Core starts the container only through the existing approval-controlled lifecycle path, then inspects it again.
@@ -21,14 +21,18 @@ The intended transport is:
 - No fixed host port; Docker allocates one to avoid collisions.
 - No other published ports.
 - No container IP address is trusted or exposed to the UI.
-- An internal bridge network is required to prevent the inference workload from receiving ordinary external network connectivity.
+- An internal bridge network prevents ordinary external network connectivity.
+- IPv4 gateway mode `isolated` removes the host-side bridge address from that internal network, preventing the workload from reaching host services through the bridge gateway.
+- The Core still reaches the inference service through the explicitly published host-loopback port.
 - The model directory remains a read-only bind mount.
 - The Core does not infer a port from image metadata, logs or an unverified API response.
 
 Docker documents that loopback-bound published ports are host-only, and that internal networks block traffic to and from other networks while still allowing host-to-container communication. Docker also documents a localhost-published-port exposure issue on Engine versions older than 28.0.0 for peers on the same layer-2 segment. The lifecycle implementation must therefore enforce Docker Engine 28.3.3 or newer before enabling this transport, rather than assuming loopback publication is equally safe on older daemons.
 
-## Implementation boundary
+## Implementation status
 
-`inference_transport::endpoint_from_inspect_json` implements the fail-closed post-start port-mapping validation and endpoint derivation. It is intentionally not wired into container creation or chat dispatch yet.
+The Docker adapter now creates a per-approval internal bridge network, verifies its effective configuration and ownership labels, attaches the stopped inference container, and reserves only `127.0.0.1::8080/tcp`. On approved start it requires Docker Engine 28.3.3 or newer, revalidates the network, starts the container, then derives the endpoint only after verifying the effective port mapping and exclusive network attachment. On approved removal it removes the container and then attempts to remove the now-unattached owned network.
 
-The remaining integration work is to add owned internal-network create/inspect/remove operations, pass the generated network name into the approved inference workload, configure the selected inference image to listen on `0.0.0.0:8080`, and make network/container cleanup recoverable after partial failures. A live Docker integration test is required before this transport is enabled by default.
+`inference_transport::endpoint_from_inspect_json_for_network` is the fail-closed post-start validation path. The endpoint is not yet persisted or wired to chat dispatch. The selected image must listen on `0.0.0.0:8080`; image health/readiness and HTTP probing still need to be added.
+
+A live Docker integration test is still required, especially to validate that the isolated internal bridge and loopback port publication behave consistently on Linux, Docker Desktop for Windows, and Docker Desktop for macOS. Cleanup after daemon crashes can still leave orphaned resources; startup reconciliation is not implemented.
