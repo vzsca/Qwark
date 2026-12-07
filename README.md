@@ -257,6 +257,7 @@ cargo run -p sic-core -- --version
 - `GET /health`: service health.
 - `GET /v1/components`: discovered and validated component manifests.
 - `GET /v1/host/resources`: read-only host CPU topology, memory and disk snapshot.
+- `GET /v1/runtimes`: read-only runtime health status, including Docker Engine availability and version when reachable.
 
 The read-only API rejects non-loopback Host and Origin values, caps request bodies at 16 KiB, limits concurrency and applies a 10-second handler timeout. It remains unauthenticated because it exposes only read-only local data; do not add mutation routes without local authentication and CSRF/request-origin controls.
 
