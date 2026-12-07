@@ -39,7 +39,7 @@ The default Core listener uses HTTP on loopback, so the cookie does not currentl
 
 ## Logout and recovery
 
-Logout revokes the current browser session. Other sessions remain valid until they expire or are individually revoked by the server-side session store. Multi-session management, revoke-all, password reset and account recovery are not implemented yet. There is no email recovery path.
+Logout revokes the current browser session. Other browser sessions remain valid until they expire; there is no UI to revoke another session or revoke all sessions yet. Multi-session management, revoke-all, password reset and account recovery are not implemented yet. There is no email recovery path.
 
 ## Security boundaries
 
