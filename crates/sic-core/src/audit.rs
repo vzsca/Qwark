@@ -185,14 +185,9 @@ impl AuditLog {
         }
         let file = options.open(lock_path)?;
         let metadata = file.metadata()?;
-        Self::validate_metadata(&metadata).or_else(|error| {
-            // A newly created lock file is expected to be empty and regular.
-            if metadata.is_file() && metadata.len() == 0 {
-                Ok(())
-            } else {
-                Err(error)
-            }
-        })?;
+        // Lock files are security-sensitive coordination objects too: do not
+        // accept a pre-created group/world-accessible empty file.
+        Self::validate_metadata(&metadata)?;
         FileExt::lock_exclusive(&file)?;
         Ok(file)
     }
