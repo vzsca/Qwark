@@ -872,6 +872,7 @@ async fn send_message(
         .insert(request_id.clone(), cancel_tx);
 
     let active_requests = Arc::clone(&state.active_chat_requests);
+    let task_request_id = request_id.clone();
     tokio::spawn(async move {
         if let Err(error) = chat
             .send_message_with_events(
@@ -898,7 +899,7 @@ async fn send_message(
                 .await;
         }
         if let Ok(mut requests) = active_requests.lock() {
-            requests.remove(&request_id);
+            requests.remove(&task_request_id);
         }
     });
 
@@ -1138,12 +1139,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(pairing.status(), StatusCode::CREATED);
-        let credentials: crate::operator_session::SessionCredentials = serde_json::from_slice(
+        let credentials: serde_json::Value = serde_json::from_slice(
             &axum::body::to_bytes(pairing.into_body(), 4096)
                 .await
                 .unwrap(),
         )
         .unwrap();
+        let token = credentials["token"].as_str().unwrap().to_owned();
+        let csrf_token = credentials["csrf_token"].as_str().unwrap().to_owned();
 
         let authenticated = app
             .clone()
@@ -1153,7 +1156,7 @@ mod tests {
                     .header(header::HOST, "127.0.0.1:4317")
                     .header(
                         header::AUTHORIZATION,
-                        format!("Bearer {}", credentials.token),
+                        format!("Bearer {token}"),
                     )
                     .body(Body::empty())
                     .unwrap(),
@@ -1173,7 +1176,7 @@ mod tests {
                         header::AUTHORIZATION,
                         format!("Bearer {}", credentials.token),
                     )
-                    .header("x-sic-csrf", &credentials.csrf_token)
+                    .header("x-sic-csrf", &csrf_token)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
                         serde_json::json!({
