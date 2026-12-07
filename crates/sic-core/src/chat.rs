@@ -1,0 +1,305 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use thiserror::Error;
+
+use crate::storage::{AppStorage, Conversation, Message, ModelRecord, StorageError};
+
+const MAX_CONTEXT_MESSAGES: usize = 64;
+const MAX_CONTEXT_BYTES: usize = 2 * 1024 * 1024;
+
+/// A provider that generates one assistant response from a managed model and
+/// a bounded conversation context. Implementations must not mutate storage.
+#[async_trait]
+pub trait InferenceBackend: Send + Sync {
+    async fn generate(
+        &self,
+        model: &ModelRecord,
+        context: &[Message],
+    ) -> Result<String, String>;
+}
+
+#[derive(Debug, Error)]
+pub enum ChatError {
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+    #[error("conversation '{0}' was not found")]
+    ConversationNotFound(String),
+    #[error("model '{0}' was not found in the managed catalogue")]
+    ModelNotFound(String),
+    #[error("inference backend failed: {0}")]
+    Backend(String),
+}
+
+/// Coordinates persistent conversation history with a pluggable inference
+/// backend. The Core remains responsible for model selection and persistence;
+/// the backend only receives a catalogue record and bounded message context.
+pub struct ChatService {
+    storage: AppStorage,
+    backend: Arc<dyn InferenceBackend>,
+}
+
+impl ChatService {
+    pub fn new(storage: AppStorage, backend: Arc<dyn InferenceBackend>) -> Self {
+        Self { storage, backend }
+    }
+
+    pub fn create_conversation(&self, title: &str) -> Result<Conversation, ChatError> {
+        Ok(self.storage.create_conversation(title)?)
+    }
+
+    pub fn list_conversations(&self) -> Result<Vec<Conversation>, ChatError> {
+        Ok(self.storage.list_conversations()?)
+    }
+
+    pub fn get_conversation(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<(Conversation, Vec<Message>)>, ChatError> {
+        Ok(self.storage.get_conversation(conversation_id)?)
+    }
+
+    pub fn rename_conversation(
+        &self,
+        conversation_id: &str,
+        title: &str,
+    ) -> Result<bool, ChatError> {
+        Ok(self.storage.rename_conversation(conversation_id, title)?)
+    }
+
+    pub fn delete_conversation(&self, conversation_id: &str) -> Result<bool, ChatError> {
+        Ok(self.storage.delete_conversation(conversation_id)?)
+    }
+
+    /// Persist the user turn before invoking inference. If generation fails,
+    /// the user message remains in history so the failure is recoverable and
+    /// the user does not lose their input.
+    pub async fn send_message(
+        &self,
+        conversation_id: &str,
+        model_id: &str,
+        content: &str,
+    ) -> Result<Message, ChatError> {
+        if self.storage.get_conversation(conversation_id)?.is_none() {
+            return Err(ChatError::ConversationNotFound(
+                conversation_id.to_owned(),
+            ));
+        }
+
+        let model = self
+            .storage
+            .list_models()?
+            .into_iter()
+            .find(|model| model.id == model_id)
+            .ok_or_else(|| ChatError::ModelNotFound(model_id.to_owned()))?;
+
+        self.storage
+            .append_message(conversation_id, "user", content)?;
+
+        let (_, history) = self
+            .storage
+            .get_conversation(conversation_id)?
+            .ok_or_else(|| ChatError::ConversationNotFound(conversation_id.to_owned()))?;
+        let context = bounded_context(&history);
+        let response = self
+            .backend
+            .generate(&model, &context)
+            .await
+            .map_err(ChatError::Backend)?;
+
+        Ok(self
+            .storage
+            .append_message(conversation_id, "assistant", &response)?)
+    }
+}
+
+fn bounded_context(history: &[Message]) -> Vec<Message> {
+    let mut selected = Vec::new();
+    let mut bytes = 0usize;
+
+    for message in history.iter().rev().take(MAX_CONTEXT_MESSAGES) {
+        let message_bytes = message.content.len();
+        if !selected.is_empty() && bytes.saturating_add(message_bytes) > MAX_CONTEXT_BYTES {
+            break;
+        }
+        selected.push(message.clone());
+        bytes = bytes.saturating_add(message_bytes);
+    }
+
+    selected.reverse();
+    selected
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::{AppPaths, ModelRecord};
+    use std::{fs, path::PathBuf, sync::Mutex, time::SystemTime};
+
+    struct EchoBackend {
+        received: Mutex<Vec<Message>>,
+    }
+
+    #[async_trait]
+    impl InferenceBackend for EchoBackend {
+        async fn generate(
+            &self,
+            _model: &ModelRecord,
+            context: &[Message],
+        ) -> Result<String, String> {
+            *self.received.lock().unwrap() = context.to_vec();
+            context
+                .iter()
+                .rev()
+                .find(|message| message.role == "user")
+                .map(|message| format!("Echo: {}", message.content))
+                .ok_or_else(|| "no user message in context".into())
+        }
+    }
+
+    fn temp_root() -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("sic-chat-{}-{nonce}", std::process::id()))
+    }
+
+    fn service() -> (ChatService, Arc<EchoBackend>, PathBuf) {
+        let root = temp_root();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        storage
+            .upsert_model(&ModelRecord {
+                id: "test-model".into(),
+                name: "Test model".into(),
+                format: "gguf".into(),
+                relative_path: "test-model.gguf".into(),
+                size_bytes: 32,
+                sha256: Some("a".repeat(64)),
+                license: None,
+                created_at: String::new(),
+            })
+            .unwrap();
+        let backend = Arc::new(EchoBackend {
+            received: Mutex::new(Vec::new()),
+        });
+        let service = ChatService::new(storage, backend.clone());
+        (service, backend, root)
+    }
+
+    #[tokio::test]
+    async fn persists_user_and_assistant_turns() {
+        let (service, backend, root) = service();
+        let conversation = service.create_conversation("Test chat").unwrap();
+
+        let response = service
+            .send_message(&conversation.id, "test-model", "hello")
+            .await
+            .unwrap();
+
+        assert_eq!(response.role, "assistant");
+        assert_eq!(response.content, "Echo: hello");
+        let (_, history) = service
+            .get_conversation(&conversation.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].role, "user");
+        assert_eq!(history[1].role, "assistant");
+        assert_eq!(backend.received.lock().unwrap().len(), 1);
+
+        drop(service);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejects_unknown_models_before_persisting_a_user_turn() {
+        let (service, _, root) = service();
+        let conversation = service.create_conversation("Test chat").unwrap();
+
+        let error = service
+            .send_message(&conversation.id, "missing-model", "hello")
+            .await
+            .unwrap_err();
+        assert!(matches!(error, ChatError::ModelNotFound(_)));
+        let (_, history) = service
+            .get_conversation(&conversation.id)
+            .unwrap()
+            .unwrap();
+        assert!(history.is_empty());
+
+        drop(service);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn keeps_user_input_when_backend_fails() {
+        struct FailingBackend;
+
+        #[async_trait]
+        impl InferenceBackend for FailingBackend {
+            async fn generate(
+                &self,
+                _model: &ModelRecord,
+                _context: &[Message],
+            ) -> Result<String, String> {
+                Err("backend offline".into())
+            }
+        }
+
+        let root = temp_root();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        storage
+            .upsert_model(&ModelRecord {
+                id: "test-model".into(),
+                name: "Test model".into(),
+                format: "gguf".into(),
+                relative_path: "test-model.gguf".into(),
+                size_bytes: 32,
+                sha256: None,
+                license: None,
+                created_at: String::new(),
+            })
+            .unwrap();
+        let service = ChatService::new(storage, Arc::new(FailingBackend));
+        let conversation = service.create_conversation("Test chat").unwrap();
+
+        assert!(matches!(
+            service
+                .send_message(&conversation.id, "test-model", "keep this")
+                .await,
+            Err(ChatError::Backend(_))
+        ));
+        let (_, history) = service
+            .get_conversation(&conversation.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].content, "keep this");
+
+        drop(service);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn context_is_bounded_by_count_and_bytes() {
+        let messages: Vec<Message> = (0..70)
+            .map(|index| Message {
+                id: index.to_string(),
+                conversation_id: "conversation".into(),
+                sequence: index + 1,
+                role: "user".into(),
+                content: "x".repeat(40_000),
+                created_at: String::new(),
+            })
+            .collect();
+
+        let context = bounded_context(&messages);
+        assert!(context.len() <= MAX_CONTEXT_MESSAGES);
+        assert!(context.iter().map(|message| message.content.len()).sum::<usize>()
+            <= MAX_CONTEXT_BYTES);
+        assert_eq!(context.last().unwrap().id, "69");
+    }
+}

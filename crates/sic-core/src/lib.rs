@@ -1,6 +1,7 @@
 pub mod api;
 pub mod approval;
 pub mod audit;
+pub mod chat;
 pub mod controller;
 mod file_security;
 pub mod host_monitor;
