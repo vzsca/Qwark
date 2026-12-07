@@ -300,7 +300,7 @@ impl DockerRuntime {
     }
 
     pub fn validate_create_spec(spec: &ContainerCreateSpec, component_id: &str) -> Result<(), RuntimeError> {
-        Self::build_create_args(spec, component_id).map(|_| ())
+        Self::build_create_args(spec, component_id, "ap-0123456789abcdef0123456789abcdef").map(|_| ())
     }
 
     fn build_create_args(spec: &ContainerCreateSpec, component_id: &str, approval_id: &str) -> Result<Vec<String>, RuntimeError> {
