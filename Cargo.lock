@@ -917,6 +917,7 @@ dependencies = [
  "fs2",
  "libc",
  "reqwest",
+ "ring",
  "rusqlite",
  "semver",
  "serde",
