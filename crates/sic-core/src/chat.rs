@@ -42,6 +42,7 @@ impl ChatService {
 
     /// Construct a chat service that resolves each model's active, Core-managed
     /// inference endpoint at request time.
+    #[allow(dead_code)]
     pub(crate) fn with_managed_inference(
         storage: AppStorage,
         controller: Arc<crate::controller::RuntimeController>,
