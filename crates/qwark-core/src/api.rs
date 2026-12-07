@@ -422,6 +422,8 @@ pub fn router_with_runtime_config_and_component_root_and_permissions(
     )
 }
 
+mod ui_pages;
+
 fn router_with_state(state: ApiState) -> Router {
     state.runtime.start_monitor();
     state.start_registry_monitor();
@@ -433,7 +435,8 @@ fn router_with_state(state: ApiState) -> Router {
         .route("/skills-tools", get(ui_skills_tools))
         .route("/chat/{conversation_id}", get(ui_chat_conversation))
         .route("/assets/{*path}", get(ui_asset))
-        .route("/health", get(health))
+        .merge(ui_pages::router())
+        .route("/healthz", get(health))
         .route("/v1/auth/status", get(auth_status))
         .route("/v1/auth/register", post(auth_register))
         .route("/v1/auth/login", post(auth_login))
@@ -548,7 +551,7 @@ async fn protect_local_api(
 
     let path = request.uri().path();
     let is_public_asset = is_ui_path(path);
-    let is_health = path == "/health";
+    let is_health = path == "/healthz";
     let is_public_auth = matches!(
         path,
         "/v1/auth/status" | "/v1/auth/register" | "/v1/auth/login"
@@ -1348,14 +1351,116 @@ const UI_ASSETS: &[(&str, &str, &str)] = &[
         "text/html; charset=utf-8",
         include_str!("../../../ui/pages/status.html"),
     ),
+    (
+        "pages/dashboard.html",
+        "text/html; charset=utf-8",
+        include_str!("../../../ui/pages/dashboard.html"),
+    ),
+    (
+        "pages/settings.html",
+        "text/html; charset=utf-8",
+        include_str!("../../../ui/pages/settings.html"),
+    ),
+    (
+        "pages/library.html",
+        "text/html; charset=utf-8",
+        include_str!("../../../ui/pages/library.html"),
+    ),
+    (
+        "pages/skills.html",
+        "text/html; charset=utf-8",
+        include_str!("../../../ui/pages/skills.html"),
+    ),
+    (
+        "pages/tools.html",
+        "text/html; charset=utf-8",
+        include_str!("../../../ui/pages/tools.html"),
+    ),
+    (
+        "pages/dashboard.css",
+        "text/css; charset=utf-8",
+        include_str!("../../../ui/pages/dashboard.css"),
+    ),
+    (
+        "pages/settings.css",
+        "text/css; charset=utf-8",
+        include_str!("../../../ui/pages/settings.css"),
+    ),
+    (
+        "pages/library.css",
+        "text/css; charset=utf-8",
+        include_str!("../../../ui/pages/library.css"),
+    ),
+    (
+        "pages/skills.css",
+        "text/css; charset=utf-8",
+        include_str!("../../../ui/pages/skills.css"),
+    ),
+    (
+        "pages/tools.css",
+        "text/css; charset=utf-8",
+        include_str!("../../../ui/pages/tools.css"),
+    ),
+    (
+        "js/pages/dashboard.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/pages/dashboard.js"),
+    ),
+    (
+        "js/pages/settings.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/pages/settings.js"),
+    ),
+    (
+        "js/pages/library.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/pages/library.js"),
+    ),
+    (
+        "js/pages/skills.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/pages/skills.js"),
+    ),
+    (
+        "js/pages/tools.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/pages/tools.js"),
+    ),
+    (
+        "signin/index.html",
+        "text/html; charset=utf-8",
+        include_str!("../../../ui/signin/index.html"),
+    ),
+    (
+        "signin/signin.css",
+        "text/css; charset=utf-8",
+        include_str!("../../../ui/signin/signin.css"),
+    ),
+    (
+        "signin/signin.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/signin/signin.js"),
+    ),
 ];
 
 /// Paths that serve the workspace shell or its static files. They carry no user
 /// data, so they are reachable before sign-in; everything under `/v1` is not.
 fn is_ui_path(path: &str) -> bool {
-    matches!(path, "/" | "/models" | "/status" | "/skills-tools")
-        || path.starts_with("/chat/")
+    matches!(
+        path,
+        "/" | "/signin"
+            | "/dashboard"
+            | "/models"
+            | "/status"
+            | "/health"
+            | "/skills-tools"
+            | "/settings"
+            | "/library"
+            | "/skills"
+            | "/tools"
+    ) || path.starts_with("/chat/")
         || path.starts_with("/assets/")
+        || path.starts_with("/pages-assets/")
 }
 
 async fn ui_asset(Path(path): Path<String>) -> Response {
