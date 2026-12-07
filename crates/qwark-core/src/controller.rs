@@ -141,7 +141,10 @@ impl RuntimeController {
         for record in &records {
             if !containers_by_component.contains_key(&record.component_id) {
                 let containers = self.runtime.list_containers(&record.component_id).await?;
-                let ids = containers.into_iter().map(|container| container.id).collect::<std::collections::BTreeSet<_>>();
+                let ids = containers
+                    .into_iter()
+                    .map(|container| container.id)
+                    .collect::<std::collections::BTreeSet<_>>();
                 containers_by_component.insert(record.component_id.clone(), ids);
             }
         }
