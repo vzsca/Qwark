@@ -315,7 +315,9 @@ mod tests {
     #[test]
     fn restores_existing_overcommitted_workloads_without_blocking_startup() {
         let manager = ResourceManager::new(capacity()).unwrap();
-        let lease = manager.restore(request("existing-container", 5_000, 10_000)).unwrap();
+        let lease = manager
+            .restore(request("existing-container", 5_000, 10_000))
+            .unwrap();
         let snapshot = manager.snapshot().unwrap();
         assert_eq!(snapshot.active_leases, 1);
         assert_eq!(snapshot.reserved.cpu_millis, 5_000);
