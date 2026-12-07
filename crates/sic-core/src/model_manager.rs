@@ -274,7 +274,10 @@ mod tests {
         let storage = AppStorage::open(&paths).unwrap();
         let manager = ModelManager::new(paths, storage.clone());
         let wrong = root.join("model.gguf");
-        fs::write(&wrong, b"data").unwrap();
+        let mut invalid_header = vec![b'X', b'X', b'X', b'X'];
+        invalid_header.extend_from_slice(&3_u32.to_le_bytes());
+        invalid_header.extend_from_slice(&[0_u8; 16]);
+        fs::write(&wrong, invalid_header).unwrap();
         assert!(manager.import_gguf(&wrong, "model", None).is_err());
 
         #[cfg(unix)]
