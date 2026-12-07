@@ -2,7 +2,7 @@
 
 > Plateforme locale et modulaire pour orchestrer des modèles d'IA, des tools, des skills et des environnements d'exécution.
 
-**Statut :** premier socle technique publié. Le Core Rust fournit une API locale en lecture seule et un registre de manifestes ; l'exécution réelle des modèles et plugins reste à développer.
+**Statut :** Core Rust initial publié, avec registre de composants, API locale en lecture seule, politique de permissions et premier adaptateur Docker. L'orchestration complète et l'interface restent en développement.
 
 ## Vision
 
@@ -120,7 +120,7 @@ Le logiciel doit s'appuyer sur une couche d'abstraction pour sélectionner le ru
 
 | Runtime | Utilisation envisagée |
 |---|---|
-| **Docker** | Runtime conteneur privilégié pour les composants isolés et reproductibles. |
+| **Docker** | Runtime conteneur privilégié ; premier adaptateur Rust en cours d'intégration. |
 | **Podman** | Alternative compatible lorsque l'environnement le permet. |
 | **Processus natif** | Pour les composants qui nécessitent un accès local ou ne disposent pas d'une image adaptée ; soumis à des permissions plus strictes. |
 | **Machine virtuelle** | Pour les environnements nécessitant une isolation système renforcée ou un OS différent. |
@@ -193,21 +193,23 @@ Le dépôt est actuellement au stade de la conception. Les technologies et inté
 | Élément | État |
 |---|---|
 | Vision et architecture générale | En conception |
-| Core Rust et API locale | Premier socle : API loopback et registre en lecture seule |
+| Core Rust et API locale | API loopback et registre en lecture seule |
+| Politique de permissions | Grants explicites séparés des permissions demandées par les manifestes |
+| Adaptateur Docker | Détection, liste des conteneurs et start/stop protégés par permission (non exposés par HTTP) |
 | Interface utilisateur | À développer |
 | Registre et manifeste de plugins | Schéma initial `sic/v1` et découverte locale implémentés |
-| Abstraction des runtimes | À concevoir |
-| Orchestration Docker | Abstraction définie ; adaptateur à développer |
+| Abstraction des runtimes | Contrat initial défini |
+| Orchestration Docker | Adaptateur CLI initial ; durcissement et tests d'intégration à venir |
 | Adaptateurs Podman / natif / VM | À étudier et développer progressivement |
 | Adaptateurs de modèles | À définir |
 | Système de tools et skills | À spécifier |
-| Permissions et isolation | À concevoir avant l'exécution de composants tiers |
+| Permissions et isolation | Premier mécanisme de grants explicites ; sandboxing et politique complète à développer |
 | Gestion des ressources | À développer |
 | Tests, documentation et exemples | Tests unitaires initiaux, CI, documentation et exemple de skill ajoutés |
 
 Le premier socle peut être compilé avec Rust stable : `cargo check --workspace` puis `cargo test --workspace`. Depuis la racine du dépôt, `cargo run -p sic-core` démarre l'API sur `http://127.0.0.1:4317`. Les manifestes sont découverts dans les sous-dossiers de `./components` (fichier `component.yaml`). Le dossier d'exemple `examples/hello-skill` illustre le format, mais n'est pas chargé automatiquement.
 
-Endpoints initiaux : `GET /health` et `GET /v1/components`. Cette version n'exécute encore aucun conteneur, processus, tool ou modèle.
+Endpoints initiaux : `GET /health` et `GET /v1/components`. Le module Docker peut détecter le moteur, lister les conteneurs et démarrer/arrêter un conteneur par identifiant. Ces opérations ne sont pas exposées par l'API HTTP à ce stade. Les méthodes de cycle de vie exigent un `PermissionSet` explicitement accordé ; les permissions déclarées dans un manifeste ne sont jamais accordées automatiquement.
 
 ## Feuille de route envisagée
 
