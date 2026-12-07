@@ -11,6 +11,7 @@ pub mod inference_transport;
 pub mod manager;
 pub mod manifest;
 pub mod model_manager;
+pub mod operator_session;
 pub mod permission;
 pub mod permission_store;
 pub mod registry;
