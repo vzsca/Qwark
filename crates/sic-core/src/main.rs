@@ -535,15 +535,16 @@ mod tests {
             ));
         }
 
-        let missing_import_name = parse_args(&args(&["models", "import", "model.gguf"]));
+        let missing_import_name = parse_args(&args(&["models", "import", "model.gguf"]))
+            .err()
+            .expect("missing import name must be rejected");
         assert!(missing_import_name
-            .unwrap_err()
             .contains("sic-core models import <file.gguf> <display-name>"));
 
-        let extra_list_argument = parse_args(&args(&["models", "list", "extra"]));
-        assert!(extra_list_argument
-            .unwrap_err()
-            .contains("sic-core models list [--help]"));
+        let extra_list_argument = parse_args(&args(&["models", "list", "extra"]))
+            .err()
+            .expect("extra list argument must be rejected");
+        assert!(extra_list_argument.contains("sic-core models list [--help]"));
 
         assert!(parse_args(&args(&["models", "unknown"])).is_err());
     }
