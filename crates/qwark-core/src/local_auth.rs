@@ -463,10 +463,7 @@ mod tests {
         let first_identity = auth.identity(&credentials.token).unwrap();
         let second_identity = auth.identity(&credentials.token).unwrap();
         assert_eq!(first_identity.csrf_token, second_identity.csrf_token);
-        assert!(auth.validate(
-            &credentials.token,
-            Some(&first_identity.csrf_token)
-        ));
+        assert!(auth.validate(&credentials.token, Some(&first_identity.csrf_token)));
         assert!(auth.revoke(&credentials.token));
         assert!(!auth.validate(&credentials.token, None));
 
