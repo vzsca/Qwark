@@ -1492,10 +1492,8 @@ mod tests {
         let status_body = axum::body::to_bytes(status.into_body(), 4096)
             .await
             .unwrap();
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&status_body).unwrap()["setup_required"],
-            true
-        );
+        let status_json: serde_json::Value = serde_json::from_slice(&status_body).unwrap();
+        assert!(status_json["setup_required"].as_bool().unwrap());
 
         let registration = app
             .clone()
