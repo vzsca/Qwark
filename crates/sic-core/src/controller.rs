@@ -950,7 +950,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[tokio::test]
     async fn inference_creation_requires_exact_approval_and_holds_resources() {
         let (controller, runtime, _permissions, permission_path, audit_path) = setup();
         let profile = inference_profile();
