@@ -24,7 +24,8 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
         Some("--version" | "-V" | "version") if args.len() == 1 => Ok(CliCommand::Version),
         Some("components") => {
             let command = match args.get(1).map(String::as_str) {
-                None | Some("--help" | "-h" | "help") if args.len() <= 2 => ComponentsCommand::Help,
+                None => ComponentsCommand::Help,
+                Some("--help" | "-h" | "help") if args.len() == 2 => ComponentsCommand::Help,
                 Some("list") if args.len() == 2 => ComponentsCommand::List,
                 Some("install") if args.len() == 3 => ComponentsCommand::Install(args[2].clone()),
                 Some("uninstall") if args.len() == 3 => {
@@ -33,6 +34,9 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
                 Some("order") if args.len() == 2 => ComponentsCommand::Order,
                 Some("list" | "install" | "uninstall" | "order") => {
                     return Err("invalid number of arguments for components command".into());
+                }
+                Some("--help" | "-h" | "help") => {
+                    return Err("help does not accept additional arguments".into());
                 }
                 Some(other) => return Err(format!("unknown components command '{other}'")),
             };
@@ -195,9 +199,14 @@ mod tests {
             Ok(CliCommand::Help)
         ));
         assert!(matches!(
+            parse_args(&args(&["components"])),
+            Ok(CliCommand::Components(ComponentsCommand::Help))
+        ));
+        assert!(matches!(
             parse_args(&args(&["components", "--help"])),
             Ok(CliCommand::Components(ComponentsCommand::Help))
         ));
+        assert!(parse_args(&args(&["components", "--help", "extra"])).is_err());
         assert!(matches!(
             parse_args(&args(&["--version"])),
             Ok(CliCommand::Version)
