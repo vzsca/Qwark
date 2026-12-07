@@ -32,7 +32,7 @@ use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use crate::{
     approval::ApprovalQueue,
     audit::AuditLog,
-    backup::{BackupInfo, BackupManager},
+    backup::BackupManager,
     chat::{ChatError, ChatService, ChatStreamEvent},
     controller::{ControllerError, RuntimeController},
     host_monitor::{HostResourceProvider, HostResourceSnapshot, SystemHostResourceProvider},
