@@ -28,7 +28,7 @@ use crate::{
     chat::{ChatError, ChatService, ChatStreamEvent},
     controller::{ControllerError, RuntimeController},
     host_monitor::{HostResourceProvider, HostResourceSnapshot, SystemHostResourceProvider},
-    manifest::{INFERENCE_COMPONENT_ID, Permission},
+    manifest::{ComponentManifest, INFERENCE_COMPONENT_ID, Permission},
     model_manager::ModelManager,
     operator_session::{OperatorSessions, SessionError},
     permission_store::PermissionStore,
@@ -618,13 +618,17 @@ async fn execute_inference_create(
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let model_manager = state.model_manager.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let model_file = model_manager
+        .model_file_path(&request.model_id)
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    drop(model_manager);
     let result = controller
         .execute_inference_create(
             &approval_id,
             INFERENCE_COMPONENT_ID,
             &request.profile,
             &request.model_id,
-            &model_manager,
+            model_file,
         )
         .await
         .map_err(|error| controller_status(&error))?;
