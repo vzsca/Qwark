@@ -506,7 +506,7 @@ async fn protect_local_api(
         } else {
             request
                 .headers()
-                .get("x-sic-csrf")
+                .get("x-qwark-csrf")
                 .and_then(|value| value.to_str().ok())
         };
         if !validate_api_session(sessions, token, is_safe_method, csrf) {
@@ -933,7 +933,7 @@ async fn send_message(
         .keep_alive(KeepAlive::default())
         .into_response();
     response.headers_mut().insert(
-        "x-sic-request-id",
+        "x-qwark-request-id",
         HeaderValue::from_str(&request_id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
     );
     Ok(response)
@@ -1112,7 +1112,7 @@ mod tests {
         }
 
         let root = std::env::temp_dir().join(format!(
-            "sic-api-session-{}-{}",
+            "qwark-api-session-{}-{}",
             std::process::id(),
             uuid::Uuid::new_v4()
         ));
@@ -1212,7 +1212,7 @@ mod tests {
                     .uri(format!("/v1/conversations/{conversation_id}/messages"))
                     .header(header::HOST, "127.0.0.1:4317")
                     .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                    .header("x-sic-csrf", &csrf_token)
+                    .header("x-qwark-csrf", &csrf_token)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
                         serde_json::json!({
@@ -1236,7 +1236,7 @@ mod tests {
                     .uri(format!("/v1/conversations/{conversation_id}/messages"))
                     .header(header::HOST, "127.0.0.1:4317")
                     .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                    .header("x-sic-csrf", &csrf_token)
+                    .header("x-qwark-csrf", &csrf_token)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
                         serde_json::json!({
@@ -1250,7 +1250,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(streamed.status(), StatusCode::OK);
-        assert!(streamed.headers().contains_key("x-sic-request-id"));
+        assert!(streamed.headers().contains_key("x-qwark-request-id"));
         let stream_body = axum::body::to_bytes(streamed.into_body(), 16 * 1024)
             .await
             .unwrap();
@@ -1282,7 +1282,7 @@ mod tests {
                     .uri("/v1/chat/requests/request-test")
                     .header(header::HOST, "127.0.0.1:4317")
                     .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                    .header("x-sic-csrf", &csrf_token)
+                    .header("x-qwark-csrf", &csrf_token)
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1314,7 +1314,7 @@ mod tests {
         use std::{fs, time::Duration};
 
         let root = std::env::temp_dir().join(format!(
-            "sic-api-registry-{}-{}",
+            "qwark-api-registry-{}-{}",
             std::process::id(),
             uuid::Uuid::new_v4()
         ));
