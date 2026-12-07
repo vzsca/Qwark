@@ -90,7 +90,36 @@ impl RuntimeManager {
             };
             results.push(info);
         }
-        *self.statuses.write().await = results.clone();
+        {
+            let mut previous = self.statuses.write().await;
+            for current in &results {
+                if let Some(old) = previous.iter().find(|old| old.kind == current.kind) {
+                    if old.health != current.health {
+                        match current.health {
+                            RuntimeHealth::Available => tracing::info!(
+                                runtime = ?current.kind,
+                                previous = ?old.health,
+                                "Runtime health recovered"
+                            ),
+                            RuntimeHealth::Unavailable | RuntimeHealth::Degraded => tracing::warn!(
+                                runtime = ?current.kind,
+                                previous = ?old.health,
+                                health = ?current.health,
+                                diagnostic = current.diagnostic.as_deref().unwrap_or("none"),
+                                "Runtime health changed"
+                            ),
+                        }
+                    } else if old.detail != current.detail {
+                        tracing::info!(
+                            runtime = ?current.kind,
+                            detail = current.detail.as_deref().unwrap_or("none"),
+                            "Runtime runtime information changed"
+                        );
+                    }
+                }
+            }
+            *previous = results.clone();
+        }
         results
     }
 
