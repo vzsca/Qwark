@@ -14,7 +14,8 @@ use crate::{
 const MAX_APPROVAL_TTL_MS: u64 = 15 * 60 * 1000;
 const MAX_PENDING_GLOBAL: usize = 1_024;
 const MAX_PENDING_PER_COMPONENT: usize = 32;
-const MAX_REQUESTS_PER_MINUTE_PER_COMPONENT: usize = 20;
+const MAX_REQUESTS_PER_MINUTE_PER_COMPONENT: usize = 40;
+const MAX_REQUESTS_PER_MINUTE_GLOBAL: usize = 200;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApprovalError {
@@ -92,10 +93,16 @@ impl ApprovalQueue {
         let now_instant = Instant::now();
         {
             let mut history = self.request_history.lock().map_err(|_| ApprovalError::LockPoisoned)?;
+            history.retain(|_, requests| {
+                requests.retain(|requested_at| now_instant.duration_since(*requested_at) < Duration::from_secs(60));
+                !requests.is_empty()
+            });
+            let global_count: usize = history.values().map(VecDeque::len).sum();
             let requests = history.entry(component_id.to_owned()).or_default();
-            requests.retain(|requested_at| now_instant.duration_since(*requested_at) < Duration::from_secs(60));
-            if requests.len() >= MAX_REQUESTS_PER_MINUTE_PER_COMPONENT {
-                return Err(ApprovalError::InvalidRequest("component approval request rate limit reached".into()));
+            if requests.len() >= MAX_REQUESTS_PER_MINUTE_PER_COMPONENT
+                || global_count >= MAX_REQUESTS_PER_MINUTE_GLOBAL
+            {
+                return Err(ApprovalError::InvalidRequest("approval request rate limit reached".into()));
             }
             requests.push_back(now_instant);
         }
