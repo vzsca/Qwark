@@ -1472,7 +1472,8 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let database = root.join("auth.sqlite3");
         let auth = Arc::new(LocalAuth::open(&database).unwrap());
-        let app = router_with_state(ApiState::new(Registry::default()).with_local_auth(auth.clone()));
+        let app =
+            router_with_state(ApiState::new(Registry::default()).with_local_auth(auth.clone()));
 
         let status = app
             .clone()
@@ -1486,7 +1487,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(status.status(), StatusCode::OK);
-        let status_body = axum::body::to_bytes(status.into_body(), 4096).await.unwrap();
+        let status_body = axum::body::to_bytes(status.into_body(), 4096)
+            .await
+            .unwrap();
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&status_body).unwrap()["setup_required"],
             true
@@ -1523,8 +1526,9 @@ mod tests {
             .next()
             .unwrap()
             .to_owned();
-        let registration_body =
-            axum::body::to_bytes(registration.into_body(), 4096).await.unwrap();
+        let registration_body = axum::body::to_bytes(registration.into_body(), 4096)
+            .await
+            .unwrap();
         let registration_json: serde_json::Value =
             serde_json::from_slice(&registration_body).unwrap();
         let initial_csrf = registration_json["csrf_token"].as_str().unwrap().to_owned();
