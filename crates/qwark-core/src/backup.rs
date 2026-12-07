@@ -405,31 +405,29 @@ fn collect_files(
     current: &Path,
     output: &mut Vec<BackupFile>,
 ) -> Result<(), BackupError> {
+    let metadata = fs::symlink_metadata(current)?;
+    if metadata.file_type().is_symlink() {
+        return Err(BackupError::Invalid(
+            "symbolic links are not allowed in backups",
+        ));
+    }
+    if metadata.is_file() {
+        let relative = current
+            .strip_prefix(root)
+            .map_err(|_| BackupError::Invalid("backup path escaped root"))?;
+        output.push(BackupFile {
+            path: relative.to_string_lossy().replace('\\', "/"),
+            size_bytes: metadata.len(),
+            sha256: sha256_file(current)?,
+        });
+        return Ok(());
+    }
+    if !metadata.is_dir() {
+        return Err(BackupError::Invalid("special files are not allowed in backups"));
+    }
     for entry in fs::read_dir(current)? {
         let entry = entry?;
-        let kind = entry.file_type()?;
-        if kind.is_symlink() {
-            return Err(BackupError::Invalid(
-                "symbolic links are not allowed in backups",
-            ));
-        }
-        if kind.is_dir() {
-            collect_files(root, &entry.path(), output)?;
-        } else if kind.is_file() {
-            let path = entry.path();
-            let relative = path
-                .strip_prefix(root)
-                .map_err(|_| BackupError::Invalid("backup path escaped root"))?;
-            output.push(BackupFile {
-                path: relative.to_string_lossy().replace('\\', "/"),
-                size_bytes: entry.metadata()?.len(),
-                sha256: sha256_file(&path)?,
-            });
-        } else {
-            return Err(BackupError::Invalid(
-                "special files are not allowed in backups",
-            ));
-        }
+        collect_files(root, &entry.path(), output)?;
     }
     Ok(())
 }
