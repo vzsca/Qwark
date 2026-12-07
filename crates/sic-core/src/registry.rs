@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     fs, io,
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -110,10 +111,10 @@ impl Registry {
             }
 
             let expected_id = entry.file_name().to_string_lossy().into_owned();
-            let loaded = fs::read_to_string(&manifest_path)
-                .map_err(|error| LoadIssue {
+            let loaded = read_manifest_text(&manifest_path)
+                .map_err(|message| LoadIssue {
                     path: manifest_path.clone(),
-                    message: error.to_string(),
+                    message,
                 })
                 .and_then(|contents| {
                     parse_manifest(&contents).map_err(|message| LoadIssue {
@@ -144,6 +145,32 @@ impl Registry {
 
         Ok(issues)
     }
+}
+
+fn read_manifest_text(path: &Path) -> Result<String, String> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("manifest must be a regular file; symbolic links are not allowed".into());
+    }
+    if metadata.len() > MAX_MANIFEST_BYTES {
+        return Err("manifest exceeds the 1 MiB size limit".into());
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(path).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err("manifest exceeds the 1 MiB size limit".into());
+    }
+    String::from_utf8(bytes).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
