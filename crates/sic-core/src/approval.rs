@@ -150,12 +150,12 @@ impl ApprovalQueue {
             "A sensitive action is awaiting explicit operator approval",
         )
         .and_then(|event| event.with_payload(&payload))
-        .and_then(|event| self.audit.append(&event).map_err(Into::into));
+        .and_then(|event| self.audit.append(&event));
         if let Err(error) = audit_result {
             if let Ok(mut pending) = self.pending.lock() {
                 pending.remove(&id);
             }
-            return Err(error);
+            return Err(error.into());
         }
 
         let mut pending = self.pending.lock().map_err(|_| ApprovalError::LockPoisoned)?;
