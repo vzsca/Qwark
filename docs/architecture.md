@@ -2,6 +2,22 @@
 
 This document records the current implementation boundary. The core discovers and validates component manifests and exposes a loopback-only read API. A runtime manager with read-only Docker and Podman health probes, a Docker container adapter, an explicit permission-grant model and a local component package manager are present. No component code is executed by the installer.
 
+## Local application state
+
+The Core resolves a stable per-user data directory independently of the current working directory. It creates separate `models`, `logs` and `cache` directories and opens `state.sqlite3`. On Unix, the application directories are restricted to owner-only permissions. Windows uses the current user's local application-data directory.
+
+The SQLite database uses explicit schema migrations tracked through `PRAGMA user_version`. Migration v1 creates:
+
+- `models`: model metadata and a relative path under the managed models directory; model binaries are never stored in SQLite;
+- `conversations`: persistent conversation identity, title and timestamps;
+- `messages`: ordered system/user/assistant messages with a foreign key and cascade deletion;
+- `settings`: JSON-encoded application settings with bounded values.
+
+Conversation creation, rename, listing and deletion are available through the storage module. Message insertion updates the conversation timestamp and allocates its sequence number in a transaction. Model metadata and JSON settings have persistence APIs. The Core initializes this storage at startup.
+
+This is the persistence foundation only: there is not yet a model downloader/importer, inference engine, chat HTTP route or UI. Database access is currently synchronous behind a process-local mutex; API integration must move blocking database work off Tokio request workers and apply bounded concurrency. Database symlink checks are a defensive preflight, not a race-free filesystem sandbox; the data directory must remain user-controlled and private.
+
+
 ## Component model
 
 A component manifest identifies a component independently from its implementation. The initial schema is `sic/v1` and is represented by `ComponentManifest` in `crates/sic-core/src/manifest.rs`.
