@@ -156,6 +156,8 @@ impl RuntimeController {
         &self,
         component_id: &str,
         profile: &crate::workload::WorkloadProfile,
+        model_id: &str,
+        model_manager: &crate::model_manager::ModelManager,
         ttl_ms: u64,
     ) -> Result<PendingApproval, ControllerError> {
         self.ensure_grant(component_id)?;
@@ -180,9 +182,11 @@ impl RuntimeController {
             )
             .into());
         }
+        model_manager.model_file_path(model_id)?;
         let summary = format!(
-            "Create stopped Inference workload from image '{}' using model source '{}', CPU={}m, memory={} bytes, PIDs={}",
+            "Create stopped Inference workload from image '{}' using model '{}' from source '{}', CPU={}m, memory={} bytes, PIDs={}",
             profile.image,
+            model_id,
             model_source,
             profile.cpu_millis,
             profile.memory_bytes,
@@ -193,7 +197,7 @@ impl RuntimeController {
                 component_id,
                 Permission::ContainerManagement,
                 &summary,
-                json!({"operation":"create_inference_container","profile":profile}),
+                json!({"operation":"create_inference_container","profile":profile,"model_id":model_id}),
                 ttl_ms,
             )
             .map_err(Into::into)
@@ -354,22 +358,23 @@ impl RuntimeController {
         }
     }
 
-    /// Execute an approved Inference creation using a model directory
-    /// resolved internally by ModelManager. The directory is never taken
+    /// Execute an approved Inference creation using the selected model file
+    /// resolved internally by ModelManager. A host path is never accepted
     /// from the approval payload or a component-controlled request.
     pub(crate) async fn execute_inference_create(
         &self,
         approval_id: &str,
         component_id: &str,
         profile: &crate::workload::WorkloadProfile,
+        model_id: &str,
         model_manager: &crate::model_manager::ModelManager,
     ) -> Result<ExecutionResult<String>, ControllerError> {
-        let expected = json!({"operation":"create_inference_container","profile":profile});
+        let expected = json!({"operation":"create_inference_container","profile":profile,"model_id":model_id});
         let approved = self.consume(approval_id, component_id, &expected).await?;
         let permissions = self.current_grants_async(component_id).await?;
         // Resolve the host path from Core-owned storage at execution time;
         // never accept a host path from the approval payload or component.
-        let model_directory = model_manager.model_mount_path()?;
+        let model_file = model_manager.model_file_path(model_id)?;
         let lease = self.resources.reserve(ResourceRequest {
             component_id: component_id.to_owned(),
             resources: crate::resource_manager::ResourceVector {
@@ -398,7 +403,7 @@ impl RuntimeController {
             .runtime
             .create_inference_container(
                 profile,
-                &model_directory,
+                &model_file,
                 &permissions,
                 component_id,
                 &approved.approval.id,
@@ -905,7 +910,7 @@ mod tests {
                 source: crate::workload::DataSource::ModelArtifacts,
                 source_id: "managed-models".into(),
                 access: crate::workload::MountAccess::ReadOnly,
-                container_target: "/models".into(),
+                container_target: "/model.gguf".into(),
             }],
             cpu_millis: 1_500,
             memory_bytes: 1024 * 1024 * 1024,
@@ -958,9 +963,12 @@ mod tests {
         let model_storage = crate::storage::AppStorage::open(&model_paths).unwrap();
         let model_manager =
             crate::model_manager::ModelManager::new(model_paths, model_storage.clone());
+        let model_source = model_root.join("tiny.gguf");
+        fs::write(&model_source, [b"GGUF".as_slice(), &2_u32.to_le_bytes(), &[0_u8; 16]].concat()).unwrap();
+        let model = model_manager.import_gguf(&model_source, "Tiny test model", None).unwrap();
 
         let mismatch_request = controller
-            .request_inference_create("controller-test", &profile, 60_000)
+             .request_inference_create("controller-test", &profile, &model.id, &model_manager, 60_000)
             .unwrap();
         assert!(
             controller
@@ -976,6 +984,7 @@ mod tests {
                         cpu_millis: 1_000,
                         ..profile.clone()
                     },
+                    &model.id,
                     &model_manager,
                 )
                 .await,
@@ -988,7 +997,7 @@ mod tests {
             .unwrap();
         assert!(controller.approve(&request.id, "local_operator").unwrap());
         let container_id = controller
-            .execute_inference_create(&request.id, "controller-test", &profile, &model_manager)
+            .execute_inference_create(&request.id, "controller-test", &profile, &model.id, &model_manager)
             .await
             .unwrap()
             .value;
