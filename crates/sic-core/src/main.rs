@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use sic_core::{
+use qwark_core::{
     api,
     manager::ComponentManager,
     model_manager::ModelManager,
@@ -91,24 +91,24 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
                 "list" => {
                     return Err(invalid(
                         "invalid arguments for models list",
-                        "sic-core models list [--help]",
+                        "qwark-core models list [--help]",
                     ));
                 }
                 "remove" => {
                     return Err(invalid(
                         "invalid arguments for models remove",
-                        "sic-core models remove <model-id>",
+                        "qwark-core models remove <model-id>",
                     ));
                 }
                 "import" => {
                     return Err(invalid(
                         "invalid arguments for models import",
-                        "sic-core models import <file.gguf> <display-name> [--license <license>]",
+                        "qwark-core models import <file.gguf> <display-name> [--license <license>]",
                     ));
                 }
                 other => {
                     return Err(format!(
-                        "unknown models command '{other}'. Run 'sic-core models --help'."
+                        "unknown models command '{other}'. Run 'qwark-core models --help'."
                     ));
                 }
             };
@@ -138,36 +138,36 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
                 "list" => {
                     return Err(invalid(
                         "invalid arguments for components list",
-                        "sic-core components list [--help]",
+                        "qwark-core components list [--help]",
                     ));
                 }
                 "install" => {
                     return Err(invalid(
                         "invalid arguments for components install",
-                        "sic-core components install <package-directory>",
+                        "qwark-core components install <package-directory>",
                     ));
                 }
                 "uninstall" => {
                     return Err(invalid(
                         "invalid arguments for components uninstall",
-                        "sic-core components uninstall <component-id>",
+                        "qwark-core components uninstall <component-id>",
                     ));
                 }
                 "order" => {
                     return Err(invalid(
                         "invalid arguments for components order",
-                        "sic-core components order",
+                        "qwark-core components order",
                     ));
                 }
                 other => {
                     return Err(format!(
-                        "unknown components command '{other}'. Run 'sic-core components --help'."
+                        "unknown components command '{other}'. Run 'qwark-core components --help'."
                     ));
                 }
             };
             Ok(CliCommand::Components(command))
         }
-        Some(other) => Err(format!("unknown command '{other}'. Run 'sic-core --help'.")),
+        Some(other) => Err(format!("unknown command '{other}'. Run 'qwark-core --help'.")),
     }
 }
 
@@ -176,11 +176,11 @@ fn print_help() {
         "Software IA Container
 
 Usage:
-  sic-core                         Start the local core API
-  sic-core components <command>    Manage installed components
-  sic-core models <command>        Manage local GGUF models
-  sic-core --help                  Show this help
-  sic-core --version               Show the version
+  qwark-core                         Start the local core API
+  qwark-core components <command>    Manage installed components
+  qwark-core models <command>        Manage local GGUF models
+  qwark-core --help                  Show this help
+  qwark-core --version               Show the version
 
 Model commands:
   models list
@@ -195,11 +195,11 @@ Component commands:
 
 Component storage:
   Default: ./components (relative to the current working directory)
-  Override: SIC_COMPONENTS_DIR (must be an absolute path)
+  Override: QWARK_COMPONENTS_DIR (must be an absolute path)
 
 Runtime configuration:
-  Default: ./sic-runtime.json (missing file uses built-in executable discovery)
-  Override: SIC_RUNTIME_CONFIG (must be an absolute path)
+  Default: ./qwark-runtime.json (missing file uses built-in executable discovery)
+  Override: QWARK_RUNTIME_CONFIG (must be an absolute path)
 
 The API listens on http://127.0.0.1:4317."
     );
@@ -213,25 +213,25 @@ fn component_root_from(
     if !path.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "SIC_COMPONENTS_DIR must be an absolute path",
+            "QWARK_COMPONENTS_DIR must be an absolute path",
         ));
     }
     Ok(path)
 }
 
 fn component_root() -> Result<PathBuf, Box<dyn Error>> {
-    let configured = env::var_os("SIC_COMPONENTS_DIR").map(PathBuf::from);
+    let configured = env::var_os("QWARK_COMPONENTS_DIR").map(PathBuf::from);
     let current_directory = env::current_dir()?;
     Ok(component_root_from(configured, &current_directory)?)
 }
 
 fn runtime_config_path() -> Result<PathBuf, Box<dyn Error>> {
-    let configured = env::var_os("SIC_RUNTIME_CONFIG").map(PathBuf::from);
-    let path = configured.unwrap_or(env::current_dir()?.join("sic-runtime.json"));
+    let configured = env::var_os("QWARK_RUNTIME_CONFIG").map(PathBuf::from);
+    let path = configured.unwrap_or(env::current_dir()?.join("qwark-runtime.json"));
     if !path.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "SIC_RUNTIME_CONFIG must be an absolute path",
+            "QWARK_RUNTIME_CONFIG must be an absolute path",
         )
         .into());
     }
@@ -242,11 +242,11 @@ fn run_models(command: ModelsCommand) -> Result<(), Box<dyn Error>> {
     match command {
         ModelsCommand::Help => println!(
             "Usage:
-  sic-core models list
-  sic-core models import <file.gguf> <display-name> [--license <license>]
-  sic-core models remove <model-id>
+  qwark-core models list
+  qwark-core models import <file.gguf> <display-name> [--license <license>]
+  qwark-core models remove <model-id>
 
-Run 'sic-core --help' for global options."
+Run 'qwark-core --help' for global options."
         ),
         ModelsCommand::List => {
             let paths = AppPaths::resolve()?;
@@ -299,10 +299,10 @@ fn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
         ComponentsCommand::Help => {
             println!(
                 "Usage:
-  sic-core components list
-  sic-core components install <package-directory>
-  sic-core components uninstall <component-id>
-  sic-core components order"
+  qwark-core components list
+  qwark-core components install <package-directory>
+  qwark-core components uninstall <component-id>
+  qwark-core components order"
             );
         }
         ComponentsCommand::List => {
@@ -354,7 +354,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     match parse_args(&args).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))? {
         CliCommand::Help => print_help(),
-        CliCommand::Version => println!("sic-core {}", env!("CARGO_PKG_VERSION")),
+        CliCommand::Version => println!("qwark-core {}", env!("CARGO_PKG_VERSION")),
         CliCommand::Components(command) => run_components(command)?,
         CliCommand::Models(command) => run_models(command)?,
         CliCommand::Serve => {
@@ -366,7 +366,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
                 .init();
 
             let mut registry = Registry::default();
-            registry.register(sic_core::manifest::inference_component_manifest())?;
+            registry.register(qwark_core::manifest::inference_component_manifest())?;
             let components_directory = component_root()?;
             let issues = registry.load_directory(&components_directory)?;
             for issue in issues {
@@ -403,7 +403,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
             tracing::info!(path = %runtime_path.display(), "Runtime configuration loaded");
 
             let (operator_sessions, pairing_code) =
-                sic_core::operator_session::OperatorSessions::new();
+                qwark_core::operator_session::OperatorSessions::new();
             println!("Local operator pairing code (one-time; keep it private): {pairing_code}");
             let operator_sessions = Arc::new(operator_sessions);
 
@@ -436,7 +436,7 @@ async fn main() -> ExitCode {
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("sic-core: {error}");
+            eprintln!("qwark-core: {error}");
             ExitCode::FAILURE
         }
     }
@@ -452,9 +452,9 @@ mod tests {
 
     #[test]
     fn component_root_uses_working_directory_and_requires_absolute_override() {
-        let cwd = std::env::temp_dir().join("sic-cli-test");
+        let cwd = std::env::temp_dir().join("qwark-cli-test");
         let expected_default = cwd.join("components");
-        let override_path = std::env::temp_dir().join("sic-cli-override/components");
+        let override_path = std::env::temp_dir().join("qwark-cli-override/components");
         assert_eq!(component_root_from(None, &cwd).unwrap(), expected_default);
         assert_eq!(
             component_root_from(Some(override_path.clone()), &cwd).unwrap(),
@@ -467,7 +467,7 @@ mod tests {
     fn runtime_config_path_requires_absolute_override() {
         assert!(runtime_config_path().is_ok());
         let cwd = std::env::current_dir().unwrap();
-        assert!(cwd.join("sic-runtime.json").is_absolute());
+        assert!(cwd.join("qwark-runtime.json").is_absolute());
     }
 
     #[test]
@@ -553,12 +553,12 @@ mod tests {
         let missing_import_name = parse_args(&args(&["models", "import", "model.gguf"]))
             .err()
             .expect("missing import name must be rejected");
-        assert!(missing_import_name.contains("sic-core models import <file.gguf> <display-name>"));
+        assert!(missing_import_name.contains("qwark-core models import <file.gguf> <display-name>"));
 
         let extra_list_argument = parse_args(&args(&["models", "list", "extra"]))
             .err()
             .expect("extra list argument must be rejected");
-        assert!(extra_list_argument.contains("sic-core models list [--help]"));
+        assert!(extra_list_argument.contains("qwark-core models list [--help]"));
 
         assert!(parse_args(&args(&["models", "unknown"])).is_err());
     }
