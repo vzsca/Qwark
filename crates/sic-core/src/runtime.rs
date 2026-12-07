@@ -35,7 +35,35 @@ pub enum RuntimeHealth {
 pub struct RuntimeInfo {
     pub kind: RuntimeKind,
     pub health: RuntimeHealth,
+    pub capabilities: RuntimeCapabilities,
     pub detail: Option<String>,
+}
+
+/// Features that an adapter can actually enforce, not merely advertise as goals.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct RuntimeCapabilities {
+    pub container_lifecycle: bool,
+    pub resource_limits: bool,
+    pub isolated_network: bool,
+    pub read_only_rootfs: bool,
+}
+
+/// Minimum runtime features required by a workload.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct RuntimeRequirements {
+    pub container_lifecycle: bool,
+    pub resource_limits: bool,
+    pub isolated_network: bool,
+    pub read_only_rootfs: bool,
+}
+
+impl RuntimeCapabilities {
+    pub fn satisfies(&self, requirements: RuntimeRequirements) -> bool {
+        (!requirements.container_lifecycle || self.container_lifecycle)
+            && (!requirements.resource_limits || self.resource_limits)
+            && (!requirements.isolated_network || self.isolated_network)
+            && (!requirements.read_only_rootfs || self.read_only_rootfs)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -117,6 +145,7 @@ where
 #[allow(dead_code)]
 pub(crate) trait RuntimeAdapter: Send + Sync {
     fn kind(&self) -> RuntimeKind;
+    fn capabilities(&self) -> RuntimeCapabilities;
     async fn health(&self) -> Result<RuntimeInfo, RuntimeError>;
 }
 
@@ -594,6 +623,15 @@ impl RuntimeAdapter for DockerRuntime {
         RuntimeKind::Docker
     }
 
+    fn capabilities(&self) -> RuntimeCapabilities {
+        RuntimeCapabilities {
+            container_lifecycle: true,
+            resource_limits: true,
+            isolated_network: true,
+            read_only_rootfs: true,
+        }
+    }
+
     async fn health(&self) -> Result<RuntimeInfo, RuntimeError> {
         match self
             .run(&[
@@ -606,11 +644,13 @@ impl RuntimeAdapter for DockerRuntime {
             Ok(version) => Ok(RuntimeInfo {
                 kind: RuntimeKind::Docker,
                 health: RuntimeHealth::Available,
+                capabilities: self.capabilities(),
                 detail: Some(format!("Docker Engine {}", version.trim())),
             }),
             Err(error) => Ok(RuntimeInfo {
                 kind: RuntimeKind::Docker,
                 health: RuntimeHealth::Unavailable,
+                capabilities: self.capabilities(),
                 detail: Some(error.to_string()),
             }),
         }
@@ -712,16 +752,22 @@ impl RuntimeAdapter for PodmanRuntime {
         RuntimeKind::Podman
     }
 
+    fn capabilities(&self) -> RuntimeCapabilities {
+        RuntimeCapabilities::default()
+    }
+
     async fn health(&self) -> Result<RuntimeInfo, RuntimeError> {
         match self.probe().await {
             Ok(version) => Ok(RuntimeInfo {
                 kind: RuntimeKind::Podman,
                 health: RuntimeHealth::Available,
+                capabilities: self.capabilities(),
                 detail: Some(format!("Podman Engine {version}")),
             }),
             Err(error) => Ok(RuntimeInfo {
                 kind: RuntimeKind::Podman,
                 health: RuntimeHealth::Unavailable,
+                capabilities: self.capabilities(),
                 detail: Some(error.to_string()),
             }),
         }
