@@ -374,7 +374,8 @@ mod tests {
 
     #[test]
     fn login_checks_password_and_rate_limits() {
-        let path = std::env::temp_dir().join(format!("qwark-auth-{}.sqlite3", random_hex(8).unwrap()));
+        let path =
+            std::env::temp_dir().join(format!("qwark-auth-{}.sqlite3", random_hex(8).unwrap()));
         let auth = LocalAuth::open(&path).unwrap();
         auth.register("owner", "Owner", "correct-horse-battery-staple")
             .unwrap();
