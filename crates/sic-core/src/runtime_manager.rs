@@ -1,8 +1,8 @@
 use std::{sync::Arc, time::Duration};
 
 use crate::runtime::{
-    DockerRuntime, PodmanRuntime, RuntimeAdapter, RuntimeHealth, RuntimeInfo,
-    RuntimeKind, RuntimeRequirements,
+    DockerRuntime, PodmanRuntime, RuntimeAdapter, RuntimeHealth, RuntimeInfo, RuntimeKind,
+    RuntimeRequirements,
 };
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
