@@ -369,7 +369,8 @@ impl RuntimeController {
         model_id: &str,
         model_manager: &crate::model_manager::ModelManager,
     ) -> Result<ExecutionResult<String>, ControllerError> {
-        let expected = json!({"operation":"create_inference_container","profile":profile,"model_id":model_id});
+        let expected =
+            json!({"operation":"create_inference_container","profile":profile,"model_id":model_id});
         let approved = self.consume(approval_id, component_id, &expected).await?;
         let permissions = self.current_grants_async(component_id).await?;
         // Resolve the host path from Core-owned storage at execution time;
@@ -964,11 +965,23 @@ mod tests {
         let model_manager =
             crate::model_manager::ModelManager::new(model_paths, model_storage.clone());
         let model_source = model_root.join("tiny.gguf");
-        fs::write(&model_source, [b"GGUF".as_slice(), &2_u32.to_le_bytes(), &[0_u8; 16]].concat()).unwrap();
-        let model = model_manager.import_gguf(&model_source, "Tiny test model", None).unwrap();
+        fs::write(
+            &model_source,
+            [b"GGUF".as_slice(), &2_u32.to_le_bytes(), &[0_u8; 16]].concat(),
+        )
+        .unwrap();
+        let model = model_manager
+            .import_gguf(&model_source, "Tiny test model", None)
+            .unwrap();
 
         let mismatch_request = controller
-             .request_inference_create("controller-test", &profile, &model.id, &model_manager, 60_000)
+            .request_inference_create(
+                "controller-test",
+                &profile,
+                &model.id,
+                &model_manager,
+                60_000,
+            )
             .unwrap();
         assert!(
             controller
@@ -993,11 +1006,23 @@ mod tests {
         assert!(runtime.calls.lock().unwrap().is_empty());
 
         let request = controller
-            .request_inference_create("controller-test", &profile, &model.id, &model_manager, 60_000)
+            .request_inference_create(
+                "controller-test",
+                &profile,
+                &model.id,
+                &model_manager,
+                60_000,
+            )
             .unwrap();
         assert!(controller.approve(&request.id, "local_operator").unwrap());
         let container_id = controller
-            .execute_inference_create(&request.id, "controller-test", &profile, &model.id, &model_manager)
+            .execute_inference_create(
+                &request.id,
+                "controller-test",
+                &profile,
+                &model.id,
+                &model_manager,
+            )
             .await
             .unwrap()
             .value;
