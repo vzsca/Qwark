@@ -967,19 +967,34 @@ mod tests {
 
         fs::remove_dir_all(package).unwrap();
         for _ in 0..30 {
-            if state.components().await.is_empty()
-                && permissions.pending_requests().unwrap().is_empty()
-            {
+            let component_removed = !state
+                .components()
+                .await
+                .iter()
+                .any(|component| component.id == "sample-skill");
+            let permission_request_removed = !permissions
+                .pending_requests()
+                .unwrap()
+                .contains_key("sample-skill");
+            if component_removed && permission_request_removed {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        assert!(state.components().await.is_empty());
+        let components = state.components().await;
+        assert_eq!(components.len(), 1);
+        assert_eq!(components[0].id, INFERENCE_COMPONENT_ID);
         assert!(
             !permissions
                 .permission_set_for("sample-skill")
                 .unwrap()
                 .allows(&Permission::Network)
+        );
+        assert!(
+            !permissions
+                .pending_requests()
+                .unwrap()
+                .contains_key("sample-skill")
         );
         fs::remove_dir_all(root).unwrap();
     }
