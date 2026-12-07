@@ -1151,6 +1151,60 @@ impl DockerRuntime {
         Ok(())
     }
 
+    async fn inference_container_network(
+        &self,
+        id: &str,
+    ) -> Result<Option<(String, String)>, RuntimeError> {
+        let output = self
+            .run(&["inspect".into(), "--type=container".into(), id.into()])
+            .await?;
+        let documents: Vec<serde_json::Value> = serde_json::from_str(&output).map_err(|error| {
+            RuntimeError::Operation(format!("Docker container inspect returned invalid JSON: {error}"))
+        })?;
+        if documents.len() != 1 {
+            return Err(RuntimeError::Operation(
+                "Docker inspect must return exactly one container".into(),
+            ));
+        }
+        let labels = documents[0].pointer("/Config/Labels");
+        let workload = labels
+            .and_then(|value| value.get("sic.workload"))
+            .and_then(serde_json::Value::as_str);
+        if workload != Some("inference") {
+            return Ok(None);
+        }
+        let approval_id = labels
+            .and_then(|value| value.get("sic.approval"))
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| RuntimeError::InvalidContainerSpec(
+                "inference container is missing its approval label".into(),
+            ))?;
+        let expected_name = crate::inference_network::network_name(approval_id)
+            .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
+        let network_label = labels
+            .and_then(|value| value.get("sic.network"))
+            .and_then(serde_json::Value::as_str);
+        if network_label != Some(expected_name.as_str()) {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "inference container network label does not match its approval".into(),
+            ));
+        }
+        Ok(Some((approval_id.to_owned(), expected_name)))
+    }
+
+    async fn require_secure_inference_engine(&self) -> Result<(), RuntimeError> {
+        let version = self
+            .run(&[
+                "version".into(),
+                "--format".into(),
+                "{{.Server.Version}}".into(),
+            ])
+            .await?;
+        crate::inference_network::validate_engine_version(version.trim()).map_err(|error| {
+            RuntimeError::Operation(format!("inference networking is unavailable: {error}"))
+        })
+    }
+
     pub(crate) async fn start_container(
         &self,
         id: &str,
@@ -1159,7 +1213,38 @@ impl DockerRuntime {
     ) -> Result<(), RuntimeError> {
         Self::require_container_permission(permissions)?;
         self.verify_owner(id, component_id).await?;
+        let inference_network = self.inference_container_network(id).await?;
+        if let Some((approval_id, _)) = &inference_network {
+            self.require_secure_inference_engine().await?;
+            self.verify_inference_network(component_id, approval_id).await?;
+        }
+
         self.run(&["start".into(), id.into()]).await?;
+        if let Some((_, network_name)) = inference_network {
+            let inspect = self
+                .run(&["inspect".into(), "--type=container".into(), id.into()])
+                .await?;
+            if let Err(error) =
+                crate::inference_transport::endpoint_from_inspect_json_for_network(
+                    &inspect,
+                    &network_name,
+                )
+            {
+                if let Err(stop_error) = self
+                    .run(&["stop".into(), "--time".into(), "10".into(), id.into()])
+                    .await
+                {
+                    tracing::error!(
+                        container = %id,
+                        error = %stop_error,
+                        "Failed to stop inference container after endpoint validation failed"
+                    );
+                }
+                return Err(RuntimeError::InvalidContainerSpec(format!(
+                    "started inference container failed endpoint verification: {error}"
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -1184,9 +1269,23 @@ impl DockerRuntime {
     ) -> Result<(), RuntimeError> {
         Self::require_container_permission(permissions)?;
         self.verify_owner(id, component_id).await?;
+        let inference_network = self.inference_container_network(id).await?;
         // Deliberately omit --force and --volumes: removal must not silently
         // terminate a running workload or delete data stored in anonymous volumes.
         self.run(&["rm".into(), id.into()]).await?;
+        if let Some((approval_id, network_name)) = inference_network {
+            if let Err(error) = self
+                .remove_inference_network(component_id, &approval_id)
+                .await
+            {
+                tracing::warn!(
+                    component = %component_id,
+                    network = %network_name,
+                    error = %error,
+                    "Inference container was removed but its dedicated network cleanup failed"
+                );
+            }
+        }
         Ok(())
     }
 
