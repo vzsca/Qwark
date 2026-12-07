@@ -427,9 +427,12 @@ fn router_with_state(state: ApiState) -> Router {
     state.start_registry_monitor();
     state.start_host_resource_monitor();
     Router::new()
-        .route("/", get(ui_index))
-        .route("/assets/app.css", get(ui_css))
-        .route("/assets/app.js", get(ui_js))
+        .route("/", get(ui_chat))
+        .route("/models", get(ui_models))
+        .route("/status", get(ui_status))
+        .route("/skills-tools", get(ui_skills_tools))
+        .route("/chat/{conversation_id}", get(ui_chat_conversation))
+        .route("/assets/{*path}", get(ui_asset))
         .route("/health", get(health))
         .route("/v1/auth/status", get(auth_status))
         .route("/v1/auth/register", post(auth_register))
@@ -544,7 +547,7 @@ async fn protect_local_api(
     }
 
     let path = request.uri().path();
-    let is_public_asset = matches!(path, "/" | "/assets/app.css" | "/assets/app.js");
+    let is_public_asset = is_ui_path(path);
     let is_health = path == "/health";
     let is_public_auth = matches!(
         path,
@@ -1202,22 +1205,166 @@ async fn cancel_chat_request(
     }
 }
 
-async fn ui_index() -> Html<&'static str> {
-    Html(include_str!("../../../ui/index.html"))
+async fn ui_chat() -> Html<String> {
+    render_ui("chat", "Chat", None)
 }
 
-async fn ui_css() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-        include_str!("../../../ui/app.css"),
-    )
+async fn ui_chat_conversation(Path(conversation_id): Path<String>) -> Response {
+    if Uuid::parse_str(&conversation_id).is_err() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    render_ui("chat", "Chat", Some(&conversation_id)).into_response()
 }
 
-async fn ui_js() -> impl IntoResponse {
+async fn ui_models() -> Html<String> {
+    render_ui("models", "Models", None)
+}
+
+async fn ui_status() -> Html<String> {
+    render_ui("status", "Qwark Health", None)
+}
+
+async fn ui_skills_tools() -> Html<String> {
+    render_ui("skills-tools", "Skills & tools", None)
+}
+
+fn render_ui(page: &str, title: &str, conversation_id: Option<&str>) -> Html<String> {
+    let fragment_path = format!("pages/{page}.html");
+    let stylesheet = format!("/assets/css/{page}.css");
+    let fragment = UI_ASSETS
+        .iter()
+        .find(|(name, _, _)| *name == fragment_path)
+        .map(|(_, _, body)| *body)
+        .unwrap_or("");
+    let document = include_str!("../../../ui/index.html")
+        .replace("{{PAGE_TITLE}}", title)
+        .replace("{{PAGE}}", page)
+        .replace("{{CONVERSATION_ID}}", conversation_id.unwrap_or(""))
+        .replace("{{PAGE_CONTENT}}", fragment)
+        .replace("{{PAGE_STYLESHEET}}", &stylesheet);
+    Html(document)
+}
+
+/// Static workspace files, embedded at build time. One entry per page: its HTML
+/// fragment, its stylesheet and its module, plus the shared modules.
+const UI_ASSETS: &[(&str, &str, &str)] = &[
     (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("../../../ui/app.js"),
-    )
+        "css/base.css",
+        "text/css; charset=utf-8",
+        include_str!("../../../ui/css/base.css"),
+    ),
+    (
+        "css/chat.css",
+        "text/css; charset=utf-8",
+        include_str!("../../../ui/css/chat.css"),
+    ),
+    (
+        "css/models.css",
+        "text/css; charset=utf-8",
+        include_str!("../../../ui/css/models.css"),
+    ),
+    (
+        "css/skills-tools.css",
+        "text/css; charset=utf-8",
+        include_str!("../../../ui/css/skills-tools.css"),
+    ),
+    (
+        "css/status.css",
+        "text/css; charset=utf-8",
+        include_str!("../../../ui/css/status.css"),
+    ),
+    (
+        "js/approval.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/approval.js"),
+    ),
+    (
+        "js/auth.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/auth.js"),
+    ),
+    (
+        "js/core.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/core.js"),
+    ),
+    (
+        "js/main.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/main.js"),
+    ),
+    (
+        "js/model-control.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/model-control.js"),
+    ),
+    (
+        "js/pages/chat.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/pages/chat.js"),
+    ),
+    (
+        "js/pages/models.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/pages/models.js"),
+    ),
+    (
+        "js/pages/skills-tools.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/pages/skills-tools.js"),
+    ),
+    (
+        "js/pages/status.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/pages/status.js"),
+    ),
+    (
+        "js/sidebar.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/sidebar.js"),
+    ),
+    (
+        "js/system.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/system.js"),
+    ),
+    (
+        "pages/chat.html",
+        "text/html; charset=utf-8",
+        include_str!("../../../ui/pages/chat.html"),
+    ),
+    (
+        "pages/models.html",
+        "text/html; charset=utf-8",
+        include_str!("../../../ui/pages/models.html"),
+    ),
+    (
+        "pages/skills-tools.html",
+        "text/html; charset=utf-8",
+        include_str!("../../../ui/pages/skills-tools.html"),
+    ),
+    (
+        "pages/status.html",
+        "text/html; charset=utf-8",
+        include_str!("../../../ui/pages/status.html"),
+    ),
+];
+
+/// Paths that serve the workspace shell or its static files. They carry no user
+/// data, so they are reachable before sign-in; everything under `/v1` is not.
+fn is_ui_path(path: &str) -> bool {
+    matches!(path, "/" | "/models" | "/status" | "/skills-tools")
+        || path.starts_with("/chat/")
+        || path.starts_with("/assets/")
+}
+
+async fn ui_asset(Path(path): Path<String>) -> Response {
+    match UI_ASSETS.iter().find(|(name, _, _)| *name == path) {
+        Some((_, content_type, body)) => {
+            ([(header::CONTENT_TYPE, *content_type)], *body).into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn health() -> Json<serde_json::Value> {
@@ -1401,15 +1548,68 @@ mod tests {
         }
     }
 
+    #[test]
+    fn every_file_under_ui_is_embedded_as_an_asset() {
+        fn collect(dir: &std::path::Path, root: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    collect(&path, root, found);
+                } else {
+                    let relative = path.strip_prefix(root).unwrap();
+                    found.push(relative.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui");
+        let mut files = Vec::new();
+        collect(&root, &root, &mut files);
+        for file in files
+            .into_iter()
+            .filter(|file| file != "index.html" && file != "README.md")
+        {
+            assert!(
+                UI_ASSETS.iter().any(|(name, _, _)| *name == file),
+                "ui/{file} is not listed in UI_ASSETS"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn workspace_shell_and_assets_are_served_without_an_operator_session() {
         use tower::ServiceExt;
 
         let app = router(Registry::default());
         let assets = [
-            ("/", "text/html", "Qwark"),
-            ("/assets/app.css", "text/css", ":root"),
-            ("/assets/app.js", "text/javascript", "auth-form"),
+            ("/", "text/html", "data-page=\"chat\""),
+            (
+                "/chat/0b6f0c1e-1d9a-4e0a-9c3e-2f1c5b7a8d90",
+                "text/html",
+                "data-page=\"chat\"",
+            ),
+            ("/models", "text/html", "data-page=\"models\""),
+            ("/status", "text/html", "data-page=\"status\""),
+            ("/skills-tools", "text/html", "data-page=\"skills-tools\""),
+            ("/assets/css/base.css", "text/css", ":root"),
+            ("/assets/css/chat.css", "text/css", ".composer"),
+            ("/assets/js/main.js", "text/javascript", "initAuth"),
+            ("/assets/js/pages/chat.js", "text/javascript", "mount"),
+            ("/assets/js/pages/models.js", "text/javascript", "mount"),
+            ("/assets/js/pages/status.js", "text/javascript", "mount"),
+            (
+                "/assets/js/pages/skills-tools.js",
+                "text/javascript",
+                "mount",
+            ),
+            ("/assets/pages/chat.html", "text/html", "composer"),
+            (
+                "/assets/pages/models.html",
+                "text/html",
+                "model-import-form",
+            ),
+            ("/assets/pages/status.html", "text/html", "health-grid"),
+            ("/assets/pages/skills-tools.html", "text/html", "tools-list"),
         ];
 
         for (path, expected_content_type, expected_marker) in assets {
