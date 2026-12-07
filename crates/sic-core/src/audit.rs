@@ -383,7 +383,7 @@ mod tests {
 
     fn test_path() -> PathBuf {
         std::env::temp_dir().join(format!(
-            "sic-audit-{}-{}.jsonl",
+            "qwark-audit-{}-{}.jsonl",
             std::process::id(),
             NEXT_ID.fetch_add(1, Ordering::Relaxed)
         ))
