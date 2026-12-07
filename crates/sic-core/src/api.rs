@@ -150,8 +150,12 @@ async fn list_components(State(state): State<ApiState>) -> Json<Vec<ComponentMan
     Json(state.components())
 }
 
-async fn host_resources(State(state): State<ApiState>) -> Json<HostResourceSnapshot> {
-    Json(state.host_resources())
+async fn host_resources(
+    State(state): State<ApiState>,
+) -> Result<Json<HostResourceSnapshot>, StatusCode> {
+    tokio::task::spawn_blocking(move || Json(state.host_resources()))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 async fn runtime_status(State(state): State<ApiState>) -> Json<Vec<RuntimeInfo>> {
