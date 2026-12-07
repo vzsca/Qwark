@@ -276,7 +276,7 @@ fn ensure_reserved_inference_component(registry: &mut Registry) -> Result<(), St
     }
 }
 
-pub fn router_with_storage(
+pub async fn router_with_storage(
     mut registry: Registry,
     config: RuntimeConfig,
     component_root: PathBuf,
