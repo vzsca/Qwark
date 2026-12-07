@@ -200,7 +200,12 @@ impl AuditLog {
         options.read(true);
         configure_no_follow(&mut options);
         let file = options.open(&self.path)?;
-        validate_regular_file(&file)?;
+        let metadata = validate_regular_file(&file)?;
+        if metadata.len() > MAX_LOG_BYTES {
+            return Err(AuditError::InvalidLog(
+                "log exceeds the 64 MiB limit".into(),
+            ));
+        }
         Ok(file)
     }
 
