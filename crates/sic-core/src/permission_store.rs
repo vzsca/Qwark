@@ -153,10 +153,6 @@ impl PermissionStore {
             "permission_request_attempted", Some(manifest.id.clone()), "permission_request", "requested", "component", None,
             "Component permission declaration recorded as a request; no grant was created",
         )?)?;
-        self.audit.append(&AuditEvent::new(
-            "permission_grant_attempted", Some(component_id.to_owned()), "permission_grant", "operator_approved", "local_operator", None,
-            "Operator grant was durably requested for a previously declared permission",
-        )?)?;
         self.persist(&candidate)?;
         *data = candidate;
         Ok(())
@@ -189,6 +185,10 @@ impl PermissionStore {
             .entry(component_id.to_owned())
             .or_default()
             .insert(permission);
+        self.audit.append(&AuditEvent::new(
+            "permission_grant_attempted", Some(component_id.to_owned()), "permission_grant", "operator_approved", "local_operator", None,
+            "Operator grant was durably requested for a previously declared permission",
+        )?)?;
         self.persist(&candidate)?;
         *data = candidate;
         Ok(())
@@ -231,7 +231,9 @@ impl PermissionStore {
         if !valid_id(component_id) {
             return Err(PermissionStoreError::InvalidComponentId);
         }
+        let _file_lock = Self::acquire_file_lock(&self.path)?;
         let mut data = self.data.lock().map_err(|_| PermissionStoreError::LockPoisoned)?;
+        self.reload_locked(&mut data)?;
         let mut candidate = data.clone();
         let existed = candidate.requested.remove(component_id).is_some()
             | candidate.granted.remove(component_id).is_some();
