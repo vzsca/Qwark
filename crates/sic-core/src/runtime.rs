@@ -1,9 +1,9 @@
-use std::time::Duration;
+use std::{process::Stdio, time::Duration};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::{process::Command, time::timeout};
+use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
 use crate::{manifest::Permission, permission::PermissionSet};
 
@@ -103,32 +103,43 @@ impl DockerRuntime {
     }
 
     async fn run(&self, args: &[String]) -> Result<String, RuntimeError> {
-        let output = timeout(
-            COMMAND_TIMEOUT,
-            Command::new(&self.executable)
-                .args(args)
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await
-        .map_err(|_| RuntimeError::Timeout)?
-        .map_err(|error| {
-            RuntimeError::Operation(format!("unable to launch Docker CLI: {error}"))
+        let mut child = Command::new(&self.executable)
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|error| {
+                RuntimeError::Operation(format!("unable to launch Docker CLI: {error}"))
+            })?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            RuntimeError::Operation("Docker stdout pipe was not available".into())
+        })?;
+        let stderr = child.stderr.take().ok_or_else(|| {
+            RuntimeError::Operation("Docker stderr pipe was not available".into())
         })?;
 
-        if output.stdout.len() > MAX_COMMAND_OUTPUT || output.stderr.len() > MAX_COMMAND_OUTPUT {
-            return Err(RuntimeError::OutputTooLarge);
-        }
+        let (stdout, stderr, status) = timeout(COMMAND_TIMEOUT, async {
+            let stdout = read_bounded(stdout);
+            let stderr = read_bounded(stderr);
+            let status = async {
+                child.wait().await.map_err(|error| {
+                    RuntimeError::Operation(format!("unable to wait for Docker CLI: {error}"))
+                })
+            };
+            tokio::try_join!(stdout, stderr, status)
+        })
+        .await
+        .map_err(|_| RuntimeError::Timeout)??;
 
-        if !output.status.success() {
+        if !status.success() {
             return Err(RuntimeError::Operation(format!(
-                "Docker command failed ({}): {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
+                "Docker command failed ({status}): {}",
+                String::from_utf8_lossy(&stderr).trim()
             )));
         }
 
-        String::from_utf8(output.stdout).map_err(|error| {
+        String::from_utf8(stdout).map_err(|error| {
             RuntimeError::Operation(format!("Docker returned non-UTF-8 output: {error}"))
         })
     }
