@@ -25,3 +25,12 @@ jobs:
         run: cargo test --workspace --all-targets
       - name: Build documentation
         run: cargo doc --workspace --no-deps
+      - name: Smoke-test CLI
+        run: |
+          cargo run -p sic-core -- --help
+          cargo run -p sic-core -- --version
+          cargo run -p sic-core -- components --help
+          cargo run -p sic-core -- components list
+          cargo run -p sic-core -- components install ./examples/hello-skill
+          cargo run -p sic-core -- components order
+          cargo run -p sic-core -- components uninstall hello-skill
