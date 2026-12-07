@@ -1,6 +1,6 @@
 # Core architecture (initial contract)
 
-This document records the current implementation boundary. The core discovers and validates component manifests and exposes a loopback-only read API. A first Docker adapter, an explicit permission-grant model and a local component package manager are present. No component code is executed by the installer.
+This document records the current implementation boundary. The core discovers and validates component manifests and exposes a loopback-only read API. A Docker adapter, an explicit permission-grant model and a local component package manager are present. No component code is executed by the installer.
 
 ## Component model
 
@@ -31,11 +31,11 @@ At startup, the core scans immediate subdirectories of `./components` for `compo
 
 ## Initial Docker adapter
 
-The adapter uses the Docker CLI without invoking a shell. It supports Docker Engine health detection, listing containers, creating containers with a fixed restrictive profile, and starting or stopping containers by validated hexadecimal ID. Container creation and lifecycle operations require an explicit `container_management` grant.
+The adapter uses the Docker CLI without invoking a shell. A runtime-neutral `ContainerRuntimeAdapter` contract defines listing, creation, start, stop and removal operations; Docker is the first implementation. It supports Docker Engine health detection, listing containers, creating containers with a fixed restrictive profile, and starting, stopping or removing containers by validated hexadecimal ID. Container creation and lifecycle operations require an explicit `container_management` grant. Removal is non-forced and does not request volume deletion.
 
-Container creation currently requires an image already present locally and pinned by SHA-256 digest. It uses `--pull=never`, disables networking, makes the root filesystem read-only, drops all Linux capabilities, enables `no-new-privileges`, runs as UID/GID 65532, and applies fixed limits (1 CPU, 512 MiB memory, 128 PIDs and 1,024 open files). A restricted 64 MiB `/tmp` tmpfs is the only writable filesystem location. Host mounts, published ports, privileged mode and caller-selected network settings are not configurable.
+Container creation currently requires an image already present locally and pinned by SHA-256 digest. It uses `--pull=never`, disables networking, makes the root filesystem read-only, drops all Linux capabilities, enables `no-new-privileges`, runs as UID/GID 65532, and applies fixed limits (1 CPU, 512 MiB memory, 128 PIDs and 1,024 open files). A restricted 64 MiB `/tmp` tmpfs is the only writable filesystem location. Container JSON logs are rotated at 10 MiB per file with at most three files. Host mounts, published ports, privileged mode and caller-selected network settings are not configurable.
 
-Docker CLI calls have a 30-second timeout and stdout/stderr are read with a 64 KiB per-stream limit. The adapter does not yet provide a complete sandbox or a defense against a compromised Docker daemon or host kernel. Runtime operations are not exposed through HTTP, and there is no user-facing approval workflow or persistent permission store yet.
+Docker CLI calls have a 30-second timeout and stdout/stderr are read with a 64 KiB per-stream limit. The adapter exposes lifecycle operations through a runtime-neutral trait, but no HTTP endpoint or CLI command invokes them yet. The adapter does not yet provide a complete sandbox or a defense against a compromised Docker daemon or host kernel. Runtime operations are not exposed through HTTP, and there is no user-facing approval workflow or persistent permission store yet.
 
 ## Local API
 
