@@ -171,8 +171,7 @@ fn read_manifest_text(path: &Path) -> Result<String, String> {
     options.read(true);
     configure_no_follow(&mut options);
     let file = options.open(path).map_err(|error| error.to_string())?;
-    let opened_metadata =
-        validate_regular_file(&file).map_err(|error| error.to_string())?;
+    let opened_metadata = validate_regular_file(&file).map_err(|error| error.to_string())?;
     if opened_metadata.len() > MAX_MANIFEST_BYTES {
         return Err("manifest exceeds the 1 MiB size limit".into());
     }
