@@ -242,7 +242,7 @@ impl PermissionStore {
     /// Reconciles persisted requests and grants with the currently installed
     /// component catalogue. Removed components lose all stored permissions;
     /// permissions no longer declared by a component are revoked.
-    pub(crate) fn reconcile_components(
+    pub fn reconcile_components(
         &self,
         manifests: &[ComponentManifest],
     ) -> Result<(), PermissionStoreError> {
