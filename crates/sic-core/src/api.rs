@@ -1123,7 +1123,7 @@ mod tests {
             .with_operator_sessions(Arc::new(sessions));
         state.chat = Some(chat);
         let generation_slots = Arc::clone(&state.chat_generation_slots);
-        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        let (cancel_tx, cancel_rx) = watch::channel(false);
         state
             .active_chat_requests
             .lock()
