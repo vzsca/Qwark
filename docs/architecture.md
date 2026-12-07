@@ -59,6 +59,12 @@ The Docker adapter reports Docker Engine availability and server version. The Po
 Podman support is deliberately limited to discovery. It does not create, start, stop, list or remove containers and advertises no workload capabilities. Each adapter declares the controls it currently enforces: container lifecycle, resource limits, isolated networking and a read-only root filesystem. Docker advertises the controls enforced by its current container profile. A workload can express minimum RuntimeRequirements; the manager selects the first registered adapter that is healthy and satisfies every requirement. Registration order is the deterministic tie-breaker (Docker before Podman by default). If no adapter qualifies, selection returns no runtime and never silently weakens requirements. Selection is a compatibility decision only: runtime health and capabilities do not grant permissions or bypass approvals.
 
 
+## Runtime monitoring
+
+The API router starts a single background monitor per `RuntimeManager`. The monitor performs an initial probe, then refreshes its cached status every 15 seconds. Each adapter is probed sequentially with a three-second deadline; an individual timeout or failure is represented in that adapter's status and does not stop the monitor. `GET /v1/runtimes` reads the last completed snapshot and does not spawn a process or perform a fresh probe. The initial snapshot can be empty until the first probe completes.
+
+When a runtime changes between available, unavailable or degraded states, the monitor emits a structured tracing event. Changes to the human-readable detail are also logged, allowing detected version changes to be observed without parsing logs as an API. Monitoring is read-only: it does not start, stop, restart or repair Docker or Podman. The monitor task remains active for the lifetime of the Tokio runtime and holds the manager alive while running.
+
 ## Runtime configuration
 
 Runtime health reports include stable machine-readable diagnostic codes alongside human-readable details. Codes distinguish missing executables, executable permission failures, daemon connectivity failures, probe timeouts and malformed responses. They are diagnostic hints only and never grant runtime permissions.
