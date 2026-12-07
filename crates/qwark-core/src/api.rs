@@ -138,9 +138,15 @@ impl ApiState {
         }
     }
 
-    pub fn with_api_port(mut self, port: u16) -> Self { self.api_port = port; self }
+    pub fn with_api_port(mut self, port: u16) -> Self {
+        self.api_port = port;
+        self
+    }
 
-    pub fn with_inference_image(mut self, image: Option<String>) -> Self { self.inference_image = image; self }
+    pub fn with_inference_image(mut self, image: Option<String>) -> Self {
+        self.inference_image = image;
+        self
+    }
 
     pub fn with_storage(mut self, storage: AppStorage) -> Self {
         self.storage = Some(storage);
@@ -358,7 +364,11 @@ pub fn router_with_storage(
         .map_err(|error| format!("QWARK_API_PORT must be a valid TCP port: {error}"))?
         .filter(|value| *value > 0)
         .unwrap_or(4317);
-    Ok(router_with_state(state.with_api_port(port).with_inference_image(inference_image)))
+    Ok(router_with_state(
+        state
+            .with_api_port(port)
+            .with_inference_image(inference_image),
+    ))
 }
 
 pub fn router(registry: Registry) -> Router {
@@ -473,9 +483,14 @@ fn router_with_state(state: ApiState) -> Router {
 fn is_local_authority(authority: &str, port: u16) -> bool {
     let authority = authority.to_ascii_lowercase();
     for host in ["localhost", "127.0.0.1", "[::1]"] {
-        if authority == host && port == 80 { return true; }
+        if authority == host && port == 80 {
+            return true;
+        }
         if let Some(value) = authority.strip_prefix(&format!("{host}:"))
-            && value.parse::<u16>().ok() == Some(port) { return true; }
+            && value.parse::<u16>().ok() == Some(port)
+        {
+            return true;
+        }
     }
     false
 }
@@ -485,13 +500,20 @@ async fn protect_local_api(
     request: Request<Body>,
     next: Next,
 ) -> Response {
-    let host_is_local = request.headers().get(header::HOST)
+    let host_is_local = request
+        .headers()
+        .get(header::HOST)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|host| is_local_authority(host, state.api_port));
-    let origin_is_local = request.headers().get(header::ORIGIN)
+    let origin_is_local = request
+        .headers()
+        .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok())
-        .is_none_or(|origin| origin.strip_prefix("http://")
-            .is_some_and(|authority| is_local_authority(authority, state.api_port)));
+        .is_none_or(|origin| {
+            origin
+                .strip_prefix("http://")
+                .is_some_and(|authority| is_local_authority(authority, state.api_port))
+        });
 
     if !host_is_local || !origin_is_local {
         return StatusCode::FORBIDDEN.into_response();
@@ -600,7 +622,12 @@ async fn revoke_operator_session(
 
 #[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum InferenceResourcePreset { Compact, #[default] Balanced, Performance }
+enum InferenceResourcePreset {
+    Compact,
+    #[default]
+    Balanced,
+    Performance,
+}
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -610,7 +637,10 @@ struct InferenceCreateRequest {
     preset: InferenceResourcePreset,
 }
 
-fn core_inference_profile(image: &str, preset: InferenceResourcePreset) -> crate::workload::WorkloadProfile {
+fn core_inference_profile(
+    image: &str,
+    preset: InferenceResourcePreset,
+) -> crate::workload::WorkloadProfile {
     let (cpu_millis, memory_bytes, pids_limit) = match preset {
         InferenceResourcePreset::Compact => (1_000, 2 * 1024 * 1024 * 1024, 96),
         InferenceResourcePreset::Balanced => (2_000, 4 * 1024 * 1024 * 1024, 128),
@@ -625,9 +655,14 @@ fn core_inference_profile(image: &str, preset: InferenceResourcePreset) -> crate
             access: crate::workload::MountAccess::ReadOnly,
             container_target: "/model.gguf".into(),
         }],
-        cpu_millis, memory_bytes, pids_limit,
-        read_only_rootfs: true, no_new_privileges: true, privileged: false,
-        published_ports: Vec::new(), host_network: false,
+        cpu_millis,
+        memory_bytes,
+        pids_limit,
+        read_only_rootfs: true,
+        no_new_privileges: true,
+        privileged: false,
+        published_ports: Vec::new(),
+        host_network: false,
     }
 }
 
@@ -671,7 +706,10 @@ async fn request_inference_create(
 ) -> Result<Json<crate::approval::PendingApproval>, StatusCode> {
     let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let model_manager = state.model_manager.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let image = state.inference_image.as_deref().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let image = state
+        .inference_image
+        .as_deref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let profile = core_inference_profile(image, request.preset);
     let approval = controller
         .request_inference_create(
@@ -694,13 +732,22 @@ async fn list_approvals(
     State(state): State<ApiState>,
 ) -> Result<Json<Vec<crate::approval::PendingApproval>>, StatusCode> {
     let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    controller.list_pending_approvals().map(Json).map_err(|error| controller_status(&error))
+    controller
+        .list_pending_approvals()
+        .map(Json)
+        .map_err(|error| controller_status(&error))
 }
 
 fn operator_actor(state: &ApiState, headers: &axum::http::HeaderMap) -> Result<String, StatusCode> {
-    let sessions = state.operator_sessions.as_ref().ok_or(StatusCode::UNAUTHORIZED)?;
-    let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default();
+    let sessions = state
+        .operator_sessions
+        .as_ref()
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or_default();
     sessions.actor_id(token).ok_or(StatusCode::UNAUTHORIZED)
 }
 
@@ -710,8 +757,13 @@ async fn approve_action(
     headers: axum::http::HeaderMap,
     Json(request): Json<ApprovalDecisionRequest>,
 ) -> StatusCode {
-    let actor = match operator_actor(&state, &headers) { Ok(actor) => actor, Err(status) => return status };
-    let Some(controller) = state.controller else { return StatusCode::SERVICE_UNAVAILABLE; };
+    let actor = match operator_actor(&state, &headers) {
+        Ok(actor) => actor,
+        Err(status) => return status,
+    };
+    let Some(controller) = state.controller else {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    };
     match controller.approve(&approval_id, &actor, &request.confirmation_code) {
         Ok(true) => StatusCode::NO_CONTENT,
         Ok(false) => StatusCode::CONFLICT,
@@ -724,8 +776,13 @@ async fn deny_action(
     Path(approval_id): Path<String>,
     headers: axum::http::HeaderMap,
 ) -> StatusCode {
-    let actor = match operator_actor(&state, &headers) { Ok(actor) => actor, Err(status) => return status };
-    let Some(controller) = state.controller else { return StatusCode::SERVICE_UNAVAILABLE; };
+    let actor = match operator_actor(&state, &headers) {
+        Ok(actor) => actor,
+        Err(status) => return status,
+    };
+    let Some(controller) = state.controller else {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    };
     match controller.deny(&approval_id, &actor) {
         Ok(true) => StatusCode::NO_CONTENT,
         Ok(false) => StatusCode::CONFLICT,
@@ -741,15 +798,25 @@ async fn execute_inference_create(
     let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let model_manager = state.model_manager.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let model_manager = (*model_manager).clone();
-    let image = state.inference_image.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let image = state
+        .inference_image
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let profile = core_inference_profile(&image, request.preset);
     let model_id = request.model_id;
     let task = tokio::spawn(async move {
-        controller.execute_inference_create(
-            &approval_id, INFERENCE_COMPONENT_ID, &profile, &model_id, model_manager,
-        ).await
+        controller
+            .execute_inference_create(
+                &approval_id,
+                INFERENCE_COMPONENT_ID,
+                &profile,
+                &model_id,
+                model_manager,
+            )
+            .await
     });
-    let result = task.await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    let result = task
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .map_err(|error| controller_status(&error))?;
     Ok(Json(serde_json::json!({
         "container_id": result.value,
@@ -776,9 +843,13 @@ async fn execute_inference_start(
     let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let approval_id = request.approval_id;
     let task = tokio::spawn(async move {
-        controller.execute_start(&approval_id, INFERENCE_COMPONENT_ID, &container_id).await
+        controller
+            .execute_start(&approval_id, INFERENCE_COMPONENT_ID, &container_id)
+            .await
     });
-    let result = task.await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    let result = task
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .map_err(|error| controller_status(&error))?;
     Ok(Json(serde_json::json!({
         "started": true,
@@ -816,9 +887,13 @@ async fn execute_inference_stop(
     let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let approval_id = request.approval_id;
     let task = tokio::spawn(async move {
-        controller.execute_stop(&approval_id, INFERENCE_COMPONENT_ID, &container_id).await
+        controller
+            .execute_stop(&approval_id, INFERENCE_COMPONENT_ID, &container_id)
+            .await
     });
-    let result = task.await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    let result = task
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .map_err(|error| controller_status(&error))?;
     Ok(Json(serde_json::json!({
         "stopped": true,
@@ -845,9 +920,13 @@ async fn execute_inference_remove(
     let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let approval_id = request.approval_id;
     let task = tokio::spawn(async move {
-        controller.execute_remove(&approval_id, INFERENCE_COMPONENT_ID, &container_id).await
+        controller
+            .execute_remove(&approval_id, INFERENCE_COMPONENT_ID, &container_id)
+            .await
     });
-    let result = task.await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    let result = task
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .map_err(|error| controller_status(&error))?;
     Ok(Json(serde_json::json!({
         "removed": true,

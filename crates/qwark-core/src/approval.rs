@@ -194,10 +194,19 @@ impl ApprovalQueue {
 
     #[cfg(test)]
     pub(crate) fn confirmation_code_for_test(&self, id: &str) -> Option<String> {
-        self.pending.lock().ok()?.get(id).map(|record| record.confirmation_code.clone())
+        self.pending
+            .lock()
+            .ok()?
+            .get(id)
+            .map(|record| record.confirmation_code.clone())
     }
 
-    pub(crate) fn approve(&self, id: &str, actor: &str, confirmation_code: &str) -> Result<bool, ApprovalError> {
+    pub(crate) fn approve(
+        &self,
+        id: &str,
+        actor: &str,
+        confirmation_code: &str,
+    ) -> Result<bool, ApprovalError> {
         if actor.trim().is_empty() || actor.len() > 128 {
             return Err(ApprovalError::InvalidRequest(
                 "invalid approval actor".into(),
@@ -215,7 +224,8 @@ impl ApprovalQueue {
             let Some(record) = pending.get_mut(id) else {
                 return Ok(false);
             };
-            if record.processing || record.approved_by.is_some()
+            if record.processing
+                || record.approved_by.is_some()
                 || !constant_time_eq(&supplied_hash, &record.confirmation_hash)
             {
                 return Ok(false);
@@ -450,7 +460,10 @@ impl ApprovalQueue {
 }
 
 fn constant_time_eq(left: &[u8; 32], right: &[u8; 32]) -> bool {
-    left.iter().zip(right).fold(0_u8, |diff, (a, b)| diff | (a ^ b)) == 0
+    left.iter()
+        .zip(right)
+        .fold(0_u8, |diff, (a, b)| diff | (a ^ b))
+        == 0
 }
 
 fn now_ms() -> u128 {
@@ -495,8 +508,20 @@ mod tests {
             .unwrap();
 
         assert!(queue.take_approved(&request.id).unwrap().is_none());
-        assert!(!queue.approve(&request.id, "local_user", "incorrect-code").unwrap());
-        assert!(queue.approve(&request.id, "local_user", &queue.confirmation_code_for_test(&request.id).unwrap()).unwrap());
+        assert!(
+            !queue
+                .approve(&request.id, "local_user", "incorrect-code")
+                .unwrap()
+        );
+        assert!(
+            queue
+                .approve(
+                    &request.id,
+                    "local_user",
+                    &queue.confirmation_code_for_test(&request.id).unwrap()
+                )
+                .unwrap()
+        );
         let approved = queue.take_approved(&request.id).unwrap().unwrap();
         assert_eq!(approved.payload["path"], "report.txt");
         assert!(queue.take_approved(&request.id).unwrap().is_none());

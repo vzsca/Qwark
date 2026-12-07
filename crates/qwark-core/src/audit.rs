@@ -195,7 +195,6 @@ impl AuditLog {
         Ok(file)
     }
 
-
     pub fn append(&self, event: &AuditEvent) -> Result<(), AuditError> {
         event.validate()?;
         let _file_lock = self.acquire_file_lock()?;
@@ -217,7 +216,9 @@ impl AuditLog {
             let mut tail = String::with_capacity((length - tail_start) as usize);
             reader.read_to_string(&mut tail)?;
             if !tail.ends_with('\n') {
-                return Err(AuditError::InvalidLog("audit segment ends with an incomplete JSONL record".into()));
+                return Err(AuditError::InvalidLog(
+                    "audit segment ends with an incomplete JSONL record".into(),
+                ));
             }
             let last_line = tail.lines().last().ok_or_else(|| {
                 AuditError::InvalidLog("audit segment contains no complete JSONL record".into())
@@ -250,10 +251,15 @@ impl AuditLog {
         {
             let segment = self.path.with_file_name(format!(
                 "{}.segment-{previous_sequence:020}",
-                self.path.file_name().and_then(|name| name.to_str()).unwrap_or("audit.jsonl")
+                self.path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("audit.jsonl")
             ));
             if segment.exists() {
-                return Err(AuditError::InvalidLog("audit segment already exists; refusing to overwrite it".into()));
+                return Err(AuditError::InvalidLog(
+                    "audit segment already exists; refusing to overwrite it".into(),
+                ));
             }
             fs::rename(&self.path, &segment)?;
             let mut create = OpenOptions::new();
@@ -301,7 +307,10 @@ impl AuditLog {
 
     fn segment_paths(&self) -> Result<Vec<PathBuf>, AuditError> {
         let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
-        let filename = self.path.file_name().and_then(|name| name.to_str())
+        let filename = self
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
             .ok_or_else(|| AuditError::InvalidLog("audit path has no UTF-8 filename".into()))?;
         let prefix = format!("{filename}.segment-");
         let mut paths = Vec::new();
@@ -344,7 +353,9 @@ fn resolve_file_path(path: PathBuf) -> Result<PathBuf, AuditError> {
 
 fn verify_contents(contents: &str) -> Result<(u64, String), AuditError> {
     if !contents.is_empty() && !contents.ends_with('\n') {
-        return Err(AuditError::InvalidLog("audit log ends with an incomplete JSONL record".into()));
+        return Err(AuditError::InvalidLog(
+            "audit log ends with an incomplete JSONL record".into(),
+        ));
     }
     let mut reader = BufReader::new(contents.as_bytes());
     verify_reader(&mut reader, (0, String::new()))
@@ -362,37 +373,54 @@ fn verify_reader<R: BufRead>(
     loop {
         line.clear();
         let read = reader.read_line(&mut line)?;
-        if read == 0 { break; }
+        if read == 0 {
+            break;
+        }
         line_number += 1;
         if !line.ends_with('\n') {
-            return Err(AuditError::InvalidLog("audit log ends with an incomplete JSONL record".into()));
+            return Err(AuditError::InvalidLog(
+                "audit log ends with an incomplete JSONL record".into(),
+            ));
         }
         let record_text = line.trim_end_matches('\n');
         if record_text.is_empty() {
-            return Err(AuditError::InvalidLog(format!("empty audit record at line {line_number}")));
+            return Err(AuditError::InvalidLog(format!(
+                "empty audit record at line {line_number}"
+            )));
         }
-        let mut record: AuditEvent = serde_json::from_str(record_text)
-            .map_err(|error| AuditError::InvalidLog(format!("invalid record at line {line_number}: {error}")))?;
+        let mut record: AuditEvent = serde_json::from_str(record_text).map_err(|error| {
+            AuditError::InvalidLog(format!("invalid record at line {line_number}: {error}"))
+        })?;
         record.validate()?;
         if record.sequence == 0 && record.hash.is_empty() {
             if chain_started {
-                return Err(AuditError::InvalidLog(format!("unchained record after hash chain start at line {line_number}")));
+                return Err(AuditError::InvalidLog(format!(
+                    "unchained record after hash chain start at line {line_number}"
+                )));
             }
             continue;
         }
         chain_started = true;
-        if record.sequence != expected_sequence || record.previous_hash != expected_previous || !is_hash(&record.hash) {
-            return Err(AuditError::InvalidLog(format!("hash-chain sequence mismatch at line {line_number}")));
+        if record.sequence != expected_sequence
+            || record.previous_hash != expected_previous
+            || !is_hash(&record.hash)
+        {
+            return Err(AuditError::InvalidLog(format!(
+                "hash-chain sequence mismatch at line {line_number}"
+            )));
         }
         let claimed_hash = record.hash.clone();
         record.hash.clear();
         let canonical = serde_json::to_vec(&record)?;
         if hash_hex(&canonical) != claimed_hash {
-            return Err(AuditError::InvalidLog(format!("hash-chain integrity failure at line {line_number}")));
+            return Err(AuditError::InvalidLog(format!(
+                "hash-chain integrity failure at line {line_number}"
+            )));
         }
         chain = (record.sequence, claimed_hash.clone());
         expected_previous = claimed_hash;
-        expected_sequence = expected_sequence.checked_add(1)
+        expected_sequence = expected_sequence
+            .checked_add(1)
             .ok_or_else(|| AuditError::InvalidLog("audit sequence overflow".into()))?;
     }
     Ok(chain)
@@ -471,7 +499,8 @@ mod tests {
                 "test",
                 Some(format!("rotation-{index}")),
                 "x".repeat(1_500),
-            ).unwrap();
+            )
+            .unwrap();
             log.append(&event).unwrap();
         }
         let segments = log.segment_paths().unwrap();
@@ -481,7 +510,9 @@ mod tests {
         let reopened = AuditLog::open(&path).unwrap();
         reopened.append(&event()).unwrap();
         reopened.verify_chain().unwrap();
-        for segment in reopened.segment_paths().unwrap() { let _ = fs::remove_file(segment); }
+        for segment in reopened.segment_paths().unwrap() {
+            let _ = fs::remove_file(segment);
+        }
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(path.with_extension("lock"));
     }

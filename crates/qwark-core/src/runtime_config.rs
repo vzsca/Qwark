@@ -21,10 +21,16 @@ pub struct RuntimeConfig {
 }
 
 fn valid_image_digest(image: &str) -> bool {
-    let Some((repository, digest)) = image.rsplit_once("@sha256:") else { return false; };
-    !repository.is_empty() && repository.len() <= 255
-        && repository.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._/-:".contains(&byte))
-        && digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    let Some((repository, digest)) = image.rsplit_once("@sha256:") else {
+        return false;
+    };
+    !repository.is_empty()
+        && repository.len() <= 255
+        && repository.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._/-:".contains(&byte)
+        })
+        && digest.len() == 64
+        && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 impl RuntimeConfig {
@@ -84,8 +90,15 @@ impl RuntimeConfig {
 
         let config: Self = serde_json::from_slice(&bytes)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        if config.inference_image.as_deref().is_some_and(|image| !valid_image_digest(image)) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "inference_image must be pinned to a valid sha256 digest"));
+        if config
+            .inference_image
+            .as_deref()
+            .is_some_and(|image| !valid_image_digest(image))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "inference_image must be pinned to a valid sha256 digest",
+            ));
         }
         for (name, executable) in [
             ("docker_executable", config.docker_executable.as_ref()),
@@ -150,7 +163,13 @@ mod tests {
         let config = RuntimeConfig::load(&path).unwrap();
         assert_eq!(config.docker_executable, Some(docker));
         assert_eq!(config.podman_executable, Some(podman));
-        assert!(config.inference_image.as_deref().unwrap().ends_with(&"a".repeat(64)));
+        assert!(
+            config
+                .inference_image
+                .as_deref()
+                .unwrap()
+                .ends_with(&"a".repeat(64))
+        );
         fs::remove_file(path).unwrap();
     }
 
@@ -161,7 +180,11 @@ mod tests {
         assert!(RuntimeConfig::load(&path).is_err());
         fs::write(&path, r#"{"unexpected":true}"#).unwrap();
         assert!(RuntimeConfig::load(&path).is_err());
-        fs::write(&path, r#"{"inference_image":"ghcr.io/qwark/inference:latest"}"#).unwrap();
+        fs::write(
+            &path,
+            r#"{"inference_image":"ghcr.io/qwark/inference:latest"}"#,
+        )
+        .unwrap();
         assert!(RuntimeConfig::load(&path).is_err());
         fs::remove_file(path).unwrap();
     }
