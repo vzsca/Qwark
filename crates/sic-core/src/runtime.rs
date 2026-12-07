@@ -142,7 +142,7 @@ impl DockerRuntime {
                 "-a".into(),
                 "--no-trunc".into(),
                 "--format".into(),
-                "{{.ID}}\\t{{.Names}}\\t{{.State}}\\t{{.Status}}".into(),
+                "{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Status}}".into(),
             ])
             .await?;
 
@@ -150,7 +150,7 @@ impl DockerRuntime {
             .lines()
             .filter(|line| !line.trim().is_empty())
             .map(|line| {
-                let fields: Vec<&str> = line.splitn(4, '\\t').collect();
+                let fields: Vec<&str> = line.splitn(4, '\t').collect();
                 if fields.len() != 4 {
                     return Err(RuntimeError::Operation(
                         "unexpected Docker container listing format".into(),
@@ -256,7 +256,7 @@ impl DockerRuntime {
             || total_length > MAX_TOTAL_ARGUMENT_LENGTH
             || command
                 .iter()
-                .any(|argument| argument.len() > MAX_ARGUMENT_LENGTH || argument.contains('\\0'))
+                .any(|argument| argument.len() > MAX_ARGUMENT_LENGTH || argument.contains('\0'))
         {
             return Err(RuntimeError::InvalidContainerSpec(
                 "command exceeds the argument count, length or character limits".into(),
