@@ -193,7 +193,7 @@ The repository contains an initial technical foundation. Technologies and integr
 | Area | Status |
 |---|---|
 | Vision and overall architecture | Under design |
-| Rust core and local API | Loopback API and read-only registry |
+| Rust core and local API | Loopback API with read-only registry, host telemetry and runtime health endpoints |
 | Permission policy | Explicit grants are separate from manifest requests |
 | Docker adapter | Absolute executable path, clean environment, forced local default context, restrictive creation, owner labels and ownership checks on every lifecycle mutation |
 | User interface | Not started |
@@ -224,7 +224,7 @@ Start the local API:
 cargo run -p sic-core
 ```
 
-The API binds to `http://127.0.0.1:4317`. Components are discovered from immediate subdirectories of the executable-relative `components` directory, or from the absolute path configured by `SIC_COMPONENTS_DIR`; each contains `component.yaml` or `component.yml`.
+The API binds to `http://127.0.0.1:4317`. Components are discovered from immediate subdirectories of `./components` relative to the current working directory, or from the absolute path configured by `SIC_COMPONENTS_DIR`; each contains `component.yaml` or `component.yml`.
 
 The `examples/hello-skill` directory demonstrates the manifest format but is not installed or loaded automatically.
 
