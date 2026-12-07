@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use serde::Serialize;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use async_trait::async_trait;
 use thiserror::Error;
@@ -19,6 +19,7 @@ pub enum ChatStreamEvent {
     Token { content: String },
     Done { message: Message },
     Error { message: String },
+    Cancelled,
 }
 
 #[async_trait]
@@ -43,6 +44,8 @@ pub enum ChatError {
     Backend(String),
     #[error("chat storage worker failed: {0}")]
     Worker(#[from] tokio::task::JoinError),
+    #[error("generation was cancelled")]
+    Cancelled,
 }
 
 /// Coordinates persistent conversation history with a pluggable inference
@@ -109,7 +112,7 @@ impl ChatService {
         model_id: &str,
         content: &str,
     ) -> Result<Message, ChatError> {
-        self.send_message_with_events(conversation_id, model_id, content, None)
+        self.send_message_with_events(conversation_id, model_id, content, None, None)
             .await
     }
 
@@ -119,6 +122,7 @@ impl ChatService {
         model_id: &str,
         content: &str,
         events: Option<mpsc::Sender<ChatStreamEvent>>,
+        cancellation: Option<watch::Receiver<bool>>,
     ) -> Result<Message, ChatError> {
         let storage = self.storage.clone();
         let conversation_id_owned = conversation_id.to_owned();
@@ -149,11 +153,31 @@ impl ChatService {
         })
         .await??;
 
-        let response = self
-            .backend
-            .generate(&model, &context, events.clone())
-            .await
-            .map_err(ChatError::Backend)?;
+        // Dropping the SSE receiver (for example, when the UI disconnects)
+        // or explicitly cancelling the request drops the inference future.
+        // reqwest then aborts the in-flight response stream instead of keeping
+        // a GPU generation running with nobody consuming its output.
+        let generation = self.backend.generate(&model, &context, events.clone());
+        tokio::pin!(generation);
+        let response = match (events.as_ref(), cancellation.as_mut()) {
+            (Some(events), Some(cancellation)) => tokio::select! {
+                result = &mut generation => result.map_err(ChatError::Backend)?,
+                _ = events.closed() => return Err(ChatError::Cancelled),
+                _ = wait_for_cancellation(cancellation) => {
+                    let _ = events.send(ChatStreamEvent::Cancelled).await;
+                    return Err(ChatError::Cancelled);
+                }
+            },
+            (Some(events), None) => tokio::select! {
+                result = &mut generation => result.map_err(ChatError::Backend)?,
+                _ = events.closed() => return Err(ChatError::Cancelled),
+            },
+            (None, Some(cancellation)) => tokio::select! {
+                result = &mut generation => result.map_err(ChatError::Backend)?,
+                _ = wait_for_cancellation(cancellation) => return Err(ChatError::Cancelled),
+            },
+            (None, None) => generation.await.map_err(ChatError::Backend)?,
+        };
 
         let storage = self.storage.clone();
         let conversation_id = conversation_id.to_owned();
@@ -169,6 +193,17 @@ impl ChatService {
                 .await;
         }
         Ok(message)
+    }
+}
+
+async fn wait_for_cancellation(cancellation: &mut watch::Receiver<bool>) {
+    loop {
+        if *cancellation.borrow() {
+            return;
+        }
+        if cancellation.changed().await.is_err() {
+            return;
+        }
     }
 }
 
@@ -332,6 +367,64 @@ mod tests {
         assert_eq!(history[0].content, "keep this");
 
         drop(service);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancellation_stops_generation_without_persisting_an_assistant_turn() {
+        struct WaitingBackend;
+
+        #[async_trait]
+        impl InferenceBackend for WaitingBackend {
+            async fn generate(
+                &self,
+                _model: &ModelRecord,
+                _context: &[Message],
+                _events: Option<mpsc::Sender<ChatStreamEvent>>,
+            ) -> Result<String, String> {
+                std::future::pending().await
+            }
+        }
+
+        let root = temp_root();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        storage
+            .upsert_model(&ModelRecord {
+                id: "test-model".into(),
+                name: "Test model".into(),
+                format: "gguf".into(),
+                relative_path: "test-model.gguf".into(),
+                size_bytes: 32,
+                sha256: Some("a".repeat(64)),
+                license: None,
+                created_at: String::new(),
+            })
+            .unwrap();
+        let service = ChatService::new(storage, Arc::new(WaitingBackend));
+        let conversation = service.create_conversation("Cancellation").unwrap();
+        let (events_tx, mut events_rx) = mpsc::channel(4);
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let task = tokio::spawn(async move {
+            service
+                .send_message_with_events(
+                    &conversation.id,
+                    "test-model",
+                    "stop this generation",
+                    Some(events_tx),
+                    Some(cancel_rx),
+                )
+                .await
+        });
+
+        cancel_tx.send(true).unwrap();
+        assert!(matches!(task.await.unwrap(), Err(ChatError::Cancelled)));
+        assert!(matches!(
+            events_rx.recv().await,
+            Some(ChatStreamEvent::Cancelled)
+        ));
+
+        drop(cancel_tx);
         fs::remove_dir_all(root).unwrap();
     }
 
