@@ -59,7 +59,6 @@ impl RuntimeManager {
                 .iter()
                 .find(|status| status.kind == adapter.kind())?;
             (status.health == RuntimeHealth::Available
-                && status.capabilities.container_lifecycle
                 && status.capabilities.satisfies(requirements))
             .then(|| adapter.kind())
         })
@@ -306,7 +305,7 @@ mod tests {
     }
 
     #[test]
-    fn selection_is_deterministic_and_skips_unhealthy_adapters() {
+    fn selection_is_deterministic_and_falls_back_to_compatible_runtime() {
         let manager = RuntimeManager::default();
         let statuses = vec![
             RuntimeInfo {
@@ -333,7 +332,7 @@ mod tests {
         docker_unavailable[0].health = RuntimeHealth::Unavailable;
         assert_eq!(
             manager.select(&docker_unavailable, RuntimeRequirements::default()),
-            None
+            Some(RuntimeKind::Podman)
         );
     }
 }
