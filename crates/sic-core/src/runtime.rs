@@ -153,7 +153,7 @@ pub struct DockerRuntime {
 impl Default for DockerRuntime {
     fn default() -> Self {
         #[cfg(windows)]
-        let candidates = [r"C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe"];
+        let candidates = [r"C:\Program Files\Docker\Docker\resources\bin\docker.exe"];
         #[cfg(target_os = "macos")]
         let candidates = ["/opt/homebrew/bin/docker", "/usr/local/bin/docker"];
         #[cfg(all(unix, not(target_os = "macos")))]
