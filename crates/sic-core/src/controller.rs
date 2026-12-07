@@ -804,7 +804,7 @@ mod tests {
 
     fn path(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
-            "sic-controller-{name}-{}-{}.jsonl",
+            "qwark-controller-{name}-{}-{}.jsonl",
             std::process::id(),
             NEXT_PATH.fetch_add(1, Ordering::Relaxed)
         ))
@@ -973,7 +973,7 @@ mod tests {
 
     fn spec() -> ContainerCreateSpec {
         ContainerCreateSpec {
-            name: "sic-test".into(),
+            name: "qwark-test".into(),
             image: format!("example/test@sha256:{}", "a".repeat(64)),
             command: vec!["/app/run".into()],
             resources: crate::resource_manager::ResourceVector {
