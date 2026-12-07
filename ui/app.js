@@ -107,7 +107,8 @@ $("auth-form").addEventListener("submit",async event=>{
  const submit=$("auth-submit");submit.disabled=true;
  try{
   const response=await fetch(setup?"/v1/auth/register":"/v1/auth/login",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
-  if(!response.ok){let message=response.status===429?"Too many attempts. Wait five minutes before trying again.":response.status===409?(setup?"An account already exists. Sign in instead.":"No local account is configured."):response.status===401?"Username or password is incorrect.":response.status===400?"Check the username, display name and password requirements.":"Authentication failed.";try{const data=await response.text();if(data&&!message)message=data}catch{}throw Error(message)}
+  if(response.status===409&&setup){setAuthMode(false);throw Error("A local account was created in another tab. Sign in with that account.")}
+  if(!response.ok){let message=response.status===429?"Too many attempts. Wait five minutes before trying again.":response.status===409?"No local account is configured.":response.status===401?"Username or password is incorrect.":response.status===400?"Check the username, display name and password requirements.":"Authentication failed.";try{const data=await response.text();if(data&&!message)message=data}catch{}throw Error(message)}
   $("auth-password").value="";$("auth-confirm-password").value="";
   await authMe();await start();
  }catch(error){$("auth-error").textContent=error.message}
