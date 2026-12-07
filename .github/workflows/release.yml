@@ -21,7 +21,22 @@ jobs:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Verify release tag and main ancestry
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+(-beta\\.[0-9]+)?$ ]]; then
+            echo "Unsupported release tag: $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+            echo "Refusing to release a commit that is not reachable from main." >&2
+            exit 1
+          }
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
@@ -99,7 +114,7 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           mkdir -p dist/qwark
           install -m 0755 target/release/qwark dist/qwark/qwark
-          cp README.md LICENSE docs/beta-quickstart.md dist/qwark/
+          cp README.md LICENSE SECURITY.md qwark-runtime.example.json docs/beta-quickstart.md docs/inference-image-contract.md dist/qwark/
           tar -C dist -czf "dist/qwark-${version}-linux-x86_64.tar.gz" qwark
           rm -rf dist/qwark
 
@@ -110,7 +125,7 @@ jobs:
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
           New-Item -ItemType Directory -Force -Path dist/qwark | Out-Null
           Copy-Item target/release/qwark.exe dist/qwark/qwark.exe
-          Copy-Item README.md, LICENSE, docs/beta-quickstart.md dist/qwark/
+          Copy-Item README.md, LICENSE, SECURITY.md, qwark-runtime.example.json, docs/beta-quickstart.md, docs/inference-image-contract.md dist/qwark/
           Compress-Archive -Path dist/qwark/* -DestinationPath "dist/qwark-$version-windows-x86_64.zip"
           Remove-Item -Recurse -Force dist/qwark
 
