@@ -164,7 +164,7 @@ The initial single-process inference proposal is superseded by the container-fir
 The application has three isolated responsibilities:
 
 1. **Core (host process):** local UI/API, identity and operator session, policy enforcement, permission checks, approvals, encryption-key access, audit, persistent metadata, resource accounting, container lifecycle and request routing.
-2. **Inference container(s):** model-serving runtime (initially llama.cpp server). Model artifacts are mounted read-only and only the selected model is exposed to the relevant instance. Containers have no published host ports; the Core proxies inference requests over a private Docker network.
+2. **Inference container(s):** model-serving runtime (initially llama.cpp server). Model artifacts are mounted read-only and only the selected model is exposed to the relevant instance. The current Docker transport uses a Core-created internal bridge and one ephemeral host port bound exclusively to `127.0.0.1`; arbitrary, wildcard and LAN-facing publications are forbidden. The Core is the only intended host-side client.
 3. **Memory container(s):** document parsing, chunking, embedding/indexing and retrieval for imported files. Memory data is isolated from model-serving containers and scoped by workspace. The Core authorizes every operation and mediates access to sensitive content.
 
 The model binary is not copied into the inference image. It remains in managed host storage and is mounted read-only into a short-lived or managed inference container. Imported user documents and their derived indexes are stored separately from model artifacts.
