@@ -414,6 +414,20 @@ mod tests {
     }
 
     #[test]
+    fn uninstall_cleanup_removes_requests_and_grants() {
+        let path = test_path();
+        let store = PermissionStore::open(&path).unwrap();
+        store.request(&manifest()).unwrap();
+        store.approve("demo-tool", Permission::Network).unwrap();
+        store.forget_component("demo-tool").unwrap();
+        assert!(!store.permission_set_for("demo-tool").unwrap().allows(&Permission::Network));
+        assert!(!store.pending_requests().unwrap().contains_key("demo-tool"));
+        let reopened = PermissionStore::open(&path).unwrap();
+        assert!(!reopened.permission_set_for("demo-tool").unwrap().allows(&Permission::Network));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
     fn revocation_is_persisted() {
         let path = test_path();
         let store = PermissionStore::open(&path).unwrap();
