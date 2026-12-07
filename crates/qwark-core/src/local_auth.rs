@@ -12,6 +12,8 @@ use ring::{
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
+
+use crate::totp;
 use thiserror::Error;
 
 const PASSWORD_ITERATIONS: u32 = 600_000;
@@ -37,6 +39,12 @@ pub enum AuthError {
     InvalidCredentials,
     #[error("login temporarily rate limited")]
     RateLimited,
+    #[error("two-factor authentication code required")]
+    TwoFactorRequired,
+    #[error("invalid two-factor authentication code")]
+    InvalidTwoFactor,
+    #[error("two-factor authentication is already enabled")]
+    TwoFactorAlreadyEnabled,
     #[error("authentication state unavailable")]
     Unavailable,
 }
@@ -85,7 +93,17 @@ impl LocalAuth {
                 expires_at INTEGER NOT NULL,
                 created_at INTEGER NOT NULL
              );
-             CREATE INDEX IF NOT EXISTS idx_local_sessions_expiry ON local_sessions(expires_at);",
+             CREATE INDEX IF NOT EXISTS idx_local_sessions_expiry ON local_sessions(expires_at);
+             CREATE TABLE IF NOT EXISTS local_totp (
+                singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+                secret BLOB NOT NULL,
+                enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
+                created_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS local_recovery_codes (
+                code_hash BLOB PRIMARY KEY,
+                created_at INTEGER NOT NULL
+             );",
         )?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
@@ -160,7 +178,12 @@ impl LocalAuth {
         self.create_session(username, display_name.to_owned())
     }
 
-    pub fn login(&self, username: &str, password: &str) -> Result<AuthCredentials, AuthError> {
+    pub fn login(
+        &self,
+        username: &str,
+        password: &str,
+        two_factor_code: Option<&str>,
+    ) -> Result<AuthCredentials, AuthError> {
         let username = username.trim().to_ascii_lowercase();
 
         // Keep the rate-limit lock through verification so parallel requests
@@ -196,9 +219,138 @@ impl LocalAuth {
             return Err(AuthError::InvalidCredentials);
         }
 
+        let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+        let secret = connection
+            .query_row(
+                "SELECT secret FROM local_totp WHERE singleton=1 AND enabled=1",
+                [],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()?;
+        if let Some(secret) = secret {
+            let Some(code) = two_factor_code else {
+                return Err(AuthError::TwoFactorRequired);
+            };
+            if !verify_two_factor_code(&connection, &secret, code)? {
+                failures.push_back(Instant::now());
+                return Err(AuthError::InvalidTwoFactor);
+            }
+        }
+        drop(connection);
+
         failures.clear();
         drop(failures);
         self.create_session(account.0, account.1)
+    }
+
+    pub fn two_factor_enabled(&self) -> Result<bool, AuthError> {
+        let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+        connection
+            .query_row(
+                "SELECT enabled FROM local_totp WHERE singleton=1",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()
+            .map(|enabled| enabled.unwrap_or(false))
+            .map_err(AuthError::from)
+    }
+
+    pub fn begin_two_factor_setup(&self) -> Result<(String, String), AuthError> {
+        let secret = totp::generate_secret().map_err(|_| AuthError::Random)?;
+        let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let enabled: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_totp WHERE singleton=1 AND enabled=1)",
+            [],
+            |row| row.get(0),
+        )?;
+        if enabled {
+            return Err(AuthError::TwoFactorAlreadyEnabled);
+        }
+        let username: String = transaction.query_row(
+            "SELECT username FROM local_account WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        ).optional()?.ok_or(AuthError::NotConfigured)?;
+        transaction.execute(
+            "INSERT INTO local_totp(singleton,secret,enabled,created_at)
+             VALUES(1,?1,0,?2)
+             ON CONFLICT(singleton) DO UPDATE SET secret=excluded.secret,enabled=0,created_at=excluded.created_at",
+            params![secret.as_slice(), now_unix()],
+        )?;
+        transaction.execute("DELETE FROM local_recovery_codes", [])?;
+        transaction.commit()?;
+        Ok((
+            totp::encode_secret(&secret),
+            totp::provisioning_uri(&username, &secret),
+        ))
+    }
+
+    pub fn confirm_two_factor_setup(&self, code: &str) -> Result<Vec<String>, AuthError> {
+        let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (secret, enabled): (Vec<u8>, bool) = transaction.query_row(
+            "SELECT secret,enabled FROM local_totp WHERE singleton=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?.ok_or(AuthError::InvalidTwoFactor)?;
+        if enabled {
+            return Err(AuthError::TwoFactorAlreadyEnabled);
+        }
+        if !totp::verify(&secret, code, now_unix() as u64) {
+            return Err(AuthError::InvalidTwoFactor);
+        }
+
+        let recovery_codes = (0..10)
+            .map(|_| random_hex(8).map(|code| code.to_ascii_uppercase()))
+            .collect::<Result<Vec<_>, _>>()?;
+        for recovery_code in &recovery_codes {
+            let normalized = recovery_code.to_ascii_lowercase();
+            transaction.execute(
+                "INSERT INTO local_recovery_codes(code_hash,created_at) VALUES(?1,?2)",
+                params![digest(normalized.as_bytes()).as_slice(), now_unix()],
+            )?;
+        }
+        transaction.execute(
+            "UPDATE local_totp SET enabled=1 WHERE singleton=1",
+            [],
+        )?;
+        transaction.commit()?;
+        Ok(recovery_codes)
+    }
+
+    pub fn disable_two_factor(
+        &self,
+        password: &str,
+        code: &str,
+    ) -> Result<(), AuthError> {
+        let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (salt, expected): (Vec<u8>, Vec<u8>) = transaction.query_row(
+            "SELECT salt,password_hash FROM local_account WHERE singleton=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?.ok_or(AuthError::NotConfigured)?;
+        if password.is_empty()
+            || password.len() > 1024
+            || !constant_time_eq(&hash_password(password, &salt), &expected)
+        {
+            return Err(AuthError::InvalidCredentials);
+        }
+        let secret: Vec<u8> = transaction.query_row(
+            "SELECT secret FROM local_totp WHERE singleton=1 AND enabled=1",
+            [],
+            |row| row.get(0),
+        ).optional()?.ok_or(AuthError::InvalidTwoFactor)?;
+        if !verify_two_factor_code(&transaction, &secret, code)? {
+            return Err(AuthError::InvalidTwoFactor);
+        }
+        transaction.execute("DELETE FROM local_totp", [])?;
+        transaction.execute("DELETE FROM local_recovery_codes", [])?;
+        transaction.execute("DELETE FROM local_sessions", [])?;
+        transaction.commit()?;
+        Ok(())
     }
 
     fn create_session(
@@ -304,6 +456,29 @@ impl LocalAuth {
     }
 }
 
+fn verify_two_factor_code(
+    connection: &Connection,
+    secret: &[u8],
+    supplied: &str,
+) -> Result<bool, AuthError> {
+    if totp::verify(secret, supplied, now_unix() as u64) {
+        return Ok(true);
+    }
+    let normalized = supplied
+        .chars()
+        .filter(|character| *character != '-')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if normalized.len() != 16 || !normalized.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Ok(false);
+    }
+    let changed = connection.execute(
+        "DELETE FROM local_recovery_codes WHERE code_hash=?1",
+        params![digest(normalized.as_bytes()).as_slice()],
+    )?;
+    Ok(changed == 1)
+}
+
 fn hash_password(password: &str, salt: &[u8]) -> [u8; 32] {
     let mut output = [0u8; 32];
     pbkdf2::derive(
@@ -398,7 +573,7 @@ mod tests {
             auth.login("owner", "incorrect-password"),
             Err(AuthError::InvalidCredentials)
         ));
-        assert!(auth.login("owner", "correct-horse-battery-staple").is_ok());
+        assert!(auth.login("owner", "correct-horse-battery-staple", None).is_ok());
         drop(auth);
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
@@ -446,6 +621,78 @@ mod tests {
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
         let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
+    }
+
+    #[test]
+    fn optional_totp_requires_a_code_and_recovery_codes_are_single_use() {
+        let path =
+            std::env::temp_dir().join(format!("qwark-auth-{}.sqlite3", random_hex(8).unwrap()));
+        let auth = LocalAuth::open(&path).unwrap();
+        auth.register("owner", "Owner", "correct-horse-battery-staple")
+            .unwrap();
+        assert!(!auth.two_factor_enabled().unwrap());
+
+        let (secret, uri) = auth.begin_two_factor_setup().unwrap();
+        assert!(uri.starts_with("otpauth://totp/Qwark:owner?"));
+        let secret_bytes = decode_base32_for_test(&secret);
+        let code = totp::code_at(&secret_bytes, now_unix() as u64 / 30);
+        let recovery_codes = auth.confirm_two_factor_setup(&code).unwrap();
+        assert_eq!(recovery_codes.len(), 10);
+        assert!(auth.two_factor_enabled().unwrap());
+
+        assert!(matches!(
+            auth.login("owner", "correct-horse-battery-staple", None),
+            Err(AuthError::TwoFactorRequired)
+        ));
+        assert!(matches!(
+            auth.login("owner", "correct-horse-battery-staple", Some("000000")),
+            Err(AuthError::InvalidTwoFactor)
+        ));
+        assert!(auth
+            .login(
+                "owner",
+                "correct-horse-battery-staple",
+                Some(&recovery_codes[0])
+            )
+            .is_ok());
+        assert!(matches!(
+            auth.login(
+                "owner",
+                "correct-horse-battery-staple",
+                Some(&recovery_codes[0])
+            ),
+            Err(AuthError::InvalidTwoFactor)
+        ));
+
+        let current_code = totp::code_at(&secret_bytes, now_unix() as u64 / 30);
+        auth.disable_two_factor("correct-horse-battery-staple", &current_code)
+            .unwrap();
+        assert!(!auth.two_factor_enabled().unwrap());
+
+        drop(auth);
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
+        let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
+    }
+
+    fn decode_base32_for_test(encoded: &str) -> Vec<u8> {
+        let mut output = Vec::new();
+        let mut buffer = 0_u32;
+        let mut bits = 0_u8;
+        for byte in encoded.bytes() {
+            let value = match byte {
+                b'A'..=b'Z' => byte - b'A',
+                b'2'..=b'7' => byte - b'2' + 26,
+                _ => panic!("invalid base32"),
+            };
+            buffer = (buffer << 5) | u32::from(value);
+            bits += 5;
+            if bits >= 8 {
+                bits -= 8;
+                output.push((buffer >> bits) as u8);
+            }
+        }
+        output
     }
 
     #[test]
