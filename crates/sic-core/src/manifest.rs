@@ -3,18 +3,18 @@ use serde::{Deserialize, Serialize};
 use crate::runtime::RuntimeKind;
 use semver::Version;
 
-pub const MANIFEST_API_VERSION: &str = "sic/v1";
+pub const MANIFEST_API_VERSION: &str = "qwark/v1";
 pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 /// Reserved Core-owned component used for approved local inference workloads.
 /// User-installed packages cannot replace this identity.
-pub const INFERENCE_COMPONENT_ID: &str = "sic-core-inference";
+pub const INFERENCE_COMPONENT_ID: &str = "qwark-core-inference";
 
 pub fn inference_component_manifest() -> ComponentManifest {
     ComponentManifest {
         api_version: MANIFEST_API_VERSION.into(),
         id: INFERENCE_COMPONENT_ID.into(),
-        name: "SIC Core Inference".into(),
+        name: "Qwark Core Inference".into(),
         version: "0.1.0".into(),
         description: "Core-managed local model inference runtime.".into(),
         kind: ComponentKind::Model,
@@ -220,7 +220,7 @@ mod tests {
 
     #[test]
     fn rejects_yaml_anchors_and_aliases() {
-        let input = "api_version: sic/v1\nid: sample-tool\nname: Sample\nversion: 0.1.0\ndescription: test\nkind: tool\nruntime: remote\npermissions: &perms [network]\ndependencies: *perms\n";
+        let input = "api_version: qwark/v1\nid: sample-tool\nname: Sample\nversion: 0.1.0\ndescription: test\nkind: tool\nruntime: remote\npermissions: &perms [network]\ndependencies: *perms\n";
         assert!(
             parse_manifest(input)
                 .unwrap_err()
