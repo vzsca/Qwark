@@ -6,6 +6,8 @@ use std::{
 
 use serde::Deserialize;
 
+use crate::file_security::{configure_no_follow, validate_regular_file};
+
 const MAX_CONFIG_SIZE: u64 = 16 * 1024;
 
 /// Persisted executable-path configuration for local runtimes.
@@ -22,11 +24,7 @@ impl RuntimeConfig {
         let mut options = OpenOptions::new();
         options.read(true);
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
-        }
+        configure_no_follow(&mut options);
 
         #[cfg(windows)]
         {
@@ -52,7 +50,7 @@ impl RuntimeConfig {
             }
             Err(error) => return Err(error),
         };
-        let metadata = file.metadata()?;
+        let metadata = validate_regular_file(&file)?;
         if !metadata.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
