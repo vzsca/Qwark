@@ -1229,17 +1229,40 @@ impl DockerRuntime {
             self.verify_inference_network(component_id, approval_id).await?;
         }
 
-        self.run(&["start".into(), id.into()]).await?;
-        if let Some((_, network_name)) = inference_network {
-            let inspect = self
-                .run(&["inspect".into(), "--type=container".into(), id.into()])
-                .await?;
-            if let Err(error) =
-                crate::inference_transport::endpoint_from_inspect_json_for_network(
-                    &inspect,
-                    &network_name,
-                )
+        if let Err(start_error) = self.run(&["start".into(), id.into()]).await {
+            if inference_network.is_some()
+                && let Err(stop_error) = self
+                    .run(&["stop".into(), "--time".into(), "10".into(), id.into()])
+                    .await
             {
+                tracing::error!(
+                    container = %id,
+                    error = %stop_error,
+                    "Failed to stop inference container after Docker start returned an error"
+                );
+            }
+            return Err(start_error);
+        }
+        if let Some((_, network_name)) = inference_network {
+            let verification = match self
+                .run(&["inspect".into(), "--type=container".into(), id.into()])
+                .await
+            {
+                Ok(inspect) => {
+                    crate::inference_transport::endpoint_from_inspect_json_for_network(
+                        &inspect,
+                        &network_name,
+                    )
+                    .map(|_| ())
+                    .map_err(|error| {
+                        RuntimeError::InvalidContainerSpec(format!(
+                            "started inference container failed endpoint verification: {error}"
+                        ))
+                    })
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = verification {
                 if let Err(stop_error) = self
                     .run(&["stop".into(), "--time".into(), "10".into(), id.into()])
                     .await
@@ -1247,12 +1270,10 @@ impl DockerRuntime {
                     tracing::error!(
                         container = %id,
                         error = %stop_error,
-                        "Failed to stop inference container after endpoint validation failed"
+                        "Failed to stop inference container after endpoint verification failed"
                     );
                 }
-                return Err(RuntimeError::InvalidContainerSpec(format!(
-                    "started inference container failed endpoint verification: {error}"
-                )));
+                return Err(error);
             }
         }
         Ok(())
