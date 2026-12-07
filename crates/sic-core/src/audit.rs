@@ -154,7 +154,7 @@ impl AuditLog {
     fn acquire_file_lock(&self) -> Result<File, AuditError> {
         let lock_path = self.path.with_extension("lock");
         let mut options = OpenOptions::new();
-        options.read(true).write(true).create(true);
+        options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -289,7 +289,13 @@ fn resolve_file_path(path: PathBuf) -> Result<PathBuf, AuditError> {
 }
 
 fn hash_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(64);
+    for byte in Sha256::digest(bytes) {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    output
 }
 
 fn is_hash(value: &str) -> bool {
