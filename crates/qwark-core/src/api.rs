@@ -436,7 +436,7 @@ fn router_with_state(state: ApiState) -> Router {
         .route("/chat/{conversation_id}", get(ui_chat_conversation))
         .route("/assets/{*path}", get(ui_asset))
         .merge(ui_pages::router())
-        .route("/health", get(health))
+        .route("/healthz", get(health))
         .route("/v1/auth/status", get(auth_status))
         .route("/v1/auth/register", post(auth_register))
         .route("/v1/auth/login", post(auth_login))
@@ -551,7 +551,7 @@ async fn protect_local_api(
 
     let path = request.uri().path();
     let is_public_asset = is_ui_path(path);
-    let is_health = path == "/health";
+    let is_health = path == "/healthz";
     let is_public_auth = matches!(
         path,
         "/v1/auth/status" | "/v1/auth/register" | "/v1/auth/login"
