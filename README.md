@@ -194,7 +194,7 @@ The repository contains an initial technical foundation. Technologies and integr
 |---|---|
 | Vision and overall architecture | Under design |
 | Rust core and local API | Loopback API with a component catalogue refreshed every 2 seconds, host telemetry, cached Docker/Podman health snapshots and background monitoring |
-| Permission policy | Explicit grants are separate from manifest requests |
+| Permission policy | Persistent grants are separate from manifest requests; the Core reconciles requests with the live catalogue and removes grants for removed or no-longer-declared permissions |
 | Docker adapter | Absolute executable path, minimal environment allowlist, inspected default context, rejection of remote endpoints, explicit local endpoint pinning, restrictive creation, owner labels and ownership checks on every lifecycle mutation |
 | User interface | Not started |
 | Component registry and manifest | Initial `sic/v1` schema, local discovery and declared dependencies |
@@ -205,7 +205,7 @@ The repository contains an initial technical foundation. Technologies and integr
 | Native / VM adapters | To be evaluated and implemented incrementally |
 | Model adapters | To be designed |
 | Tool and skill execution | To be specified |
-| Permissions and isolation | Transactional, cross-process-locked grants; uninstall cleanup; bounded random-ID approval queue; hash-chained audit records; internal-only runtime controller; no UI/API/AI-dispatch integration |
+| Permissions and isolation | Transactional, cross-process-locked grants; startup and live-catalogue reconciliation; stale component and undeclared grants are revoked; bounded random-ID approval queue; hash-chained audit records; internal-only runtime controller; no UI/API/AI-dispatch integration |
 | Resource management | Host CPU topology, memory and disk telemetry; thread-safe reservations integrated with container create/remove; Docker applies CPU, RAM and PID limits; no GPU telemetry, persistent leases or storage quota |
 | Tests, documentation and examples | Initial unit tests, CI, architecture documentation and a skill example |
 
