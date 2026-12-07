@@ -227,7 +227,7 @@ Start Qwark Core and its bundled local web interface:
 cargo run --locked -p qwark-core
 ```
 
-Open `http://127.0.0.1:4317` in your browser. The interface is served directly by Qwark Core; pair it with the one-time code printed in the terminal. The API and UI bind to loopback only. The API binds to `http://127.0.0.1:4317` by default; set `QWARK_API_PORT` to choose another local port. Sensitive approval challenges are printed to the Core terminal and must be entered separately by the operator; they are not returned by the approval API. Components are discovered from immediate subdirectories of `./components` relative to the current working directory, or from the absolute path configured by `QWARK_COMPONENTS_DIR`; each contains `component.yaml` or `component.yml`. The catalogue is refreshed in the background every 2 seconds, so successful CLI installs and removals become visible without restarting the Core.
+Open `http://127.0.0.1:4317` in your browser. The interface is served directly by Qwark Core; pair it with the one-time code printed in the terminal. The Models workspace supports GGUF upload, catalogue display, model selection, and approval-gated inference container creation/start/stop. The one-time approval challenge remains displayed in the Core terminal and must be entered in the browser dialog. The API and UI bind to loopback only. The API binds to `http://127.0.0.1:4317` by default; set `QWARK_API_PORT` to choose another local port. Sensitive approval challenges are printed to the Core terminal and must be entered separately by the operator; they are not returned by the approval API. Components are discovered from immediate subdirectories of `./components` relative to the current working directory, or from the absolute path configured by `QWARK_COMPONENTS_DIR`; each contains `component.yaml` or `component.yml`. The catalogue is refreshed in the background every 2 seconds, so successful CLI installs and removals become visible without restarting the Core.
 
 The `examples/hello-skill` directory demonstrates the manifest format but is not installed or loaded automatically.
 
@@ -261,7 +261,7 @@ cargo run --locked -p qwark-core -- --version
 - `GET /assets/app.css` and `GET /assets/app.js`: bundled interface assets.
 - `GET /health`: service health.
 - `GET /v1/components`: discovered and validated component manifests.
-- `GET /v1/models`: imported model catalogue (metadata only).
+- `GET /v1/models`: imported model catalogue (metadata only).\n- `POST /v1/models/import`: authenticated multipart GGUF upload (streamed to a temporary file, validated and copied into managed storage; 64 GiB request limit).\n- `GET /v1/models/{model_id}/container`: current Core-process model-to-container association.
 - `GET /v1/host/resources`: cached host CPU topology, memory and disk snapshot (refreshed in the background approximately every 2 seconds).
 - `GET /v1/runtimes`: read-only Docker and Podman health status plus explicit capability flags.
 - `GET /v1/inference/containers`: containers owned by the Core inference component.
