@@ -133,13 +133,16 @@ fn validate_loopback_endpoint(endpoint: &str) -> Result<Url, String> {
         );
     }
 
-    let ip = match url.host() {
-        Some(reqwest::UrlHost::Ipv4(address)) => IpAddr::V4(address),
-        Some(reqwest::UrlHost::Ipv6(address)) => IpAddr::V6(address),
-        Some(reqwest::UrlHost::Domain(_)) | None => {
-            return Err("inference endpoint host must be a literal loopback IP address".into());
-        }
-    };
+    let host = url
+        .host_str()
+        .ok_or_else(|| "inference endpoint is missing a host".to_owned())?;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(host);
+    let ip = host
+        .parse::<IpAddr>()
+        .map_err(|_| "inference endpoint host must be a literal loopback IP address".to_owned())?;
 
     if !ip.is_loopback() {
         return Err("inference endpoint must use a loopback IP address".into());
