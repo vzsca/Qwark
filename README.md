@@ -2,7 +2,7 @@
 
 > A local-first, modular platform for orchestrating AI models, tools, skills and execution environments.
 
-**Project status:** The Rust core currently provides a loopback-only read API, a component registry, explicit permission grants, an initial Docker CLI adapter and a local component package manager. Full orchestration and the user interface are still under development.
+**Project status:** The Rust core currently provides a loopback-only read API, a component registry, explicit permission grants, an initial Docker CLI adapter, a local component package manager and read-only host resource telemetry. Full orchestration and the user interface are still under development.
 
 ## Vision
 
@@ -205,7 +205,7 @@ The repository contains an initial technical foundation. Technologies and integr
 | Model adapters | To be designed |
 | Tool and skill execution | To be specified |
 | Permissions and isolation | Persistent permission store, expiring approval queue, append-only audit log and permission/approval-gated runtime controller; no UI/API/AI-dispatch integration |
-| Resource management | Thread-safe reservations integrated with container create/remove; Docker applies CPU, RAM and PID limits; no host telemetry, persistent leases, storage quota or GPU-memory enforcement |
+| Resource management | Host CPU topology, memory and disk telemetry; thread-safe reservations integrated with container create/remove; Docker applies CPU, RAM and PID limits; no GPU telemetry, persistent leases or storage quota |
 | Tests, documentation and examples | Initial unit tests, CI, architecture documentation and a skill example |
 
 ## Building and running
@@ -255,7 +255,7 @@ cargo run -p sic-core -- --version
 ### Initial API endpoints
 
 - `GET /health`: service health.
-- `GET /v1/components`: discovered and validated component manifests.
+- `GET /v1/components`: discovered and validated component manifests.\n- `GET /v1/host/resources`: read-only host CPU topology, memory and disk snapshot.
 
 Docker lifecycle methods are not exposed through the HTTP API. The adapter can check Docker Engine availability, list containers, create containers with a fixed restrictive profile, and start, stop or remove a container by ID. A runtime-neutral `ContainerRuntimeAdapter` contract keeps the lifecycle API independent of Docker. Creation and lifecycle operations require an explicitly granted `container_management` permission. A manifest request never grants a permission automatically. The persistent permission store records component-scoped requests, approvals and revocations, but is not yet connected to the CLI, HTTP API or runtime dispatcher.
 
@@ -265,7 +265,7 @@ The controller is currently an internal library boundary only: it is not wired t
 
 Container creation currently requires a locally available image pinned by SHA-256 digest. It disables networking, uses a read-only root filesystem, drops all Linux capabilities, enables `no-new-privileges`, runs as a non-root numeric user, and applies fixed CPU, memory, PID and file-descriptor limits. Only a restricted temporary filesystem is writable. Host mounts, published ports and privileged mode are not exposed by this initial API. Docker CLI calls have a 30-second timeout and bounded output. Container JSON logs are rotated at 10 MiB per file with at most three files. This is a hardened starting profile, not a complete sandbox; daemon access and the host kernel remain trusted parts of the security boundary.
 
-The core includes a configurable `ResourceManager` for atomic resource reservations. The `RuntimeController` reserves requested resources before container creation, releases them if creation fails, retains the lease for the container's lifetime, and releases it after successful removal. Docker applies per-container CPU, memory and PID limits. Storage is accounted for but no Docker storage quota is configured; GPU-memory limits are rejected by this adapter. Capacity is caller-supplied, leases are in-memory and are not reconciled after a core restart.
+The core includes a configurable `ResourceManager` for atomic resource reservations. The `RuntimeController` reserves requested resources before container creation, releases them if creation fails, retains the lease for the container's lifetime, and releases it after successful removal. Docker applies per-container CPU, memory and PID limits. Storage is accounted for but no Docker storage quota is configured; GPU-memory limits are rejected by this adapter. Capacity is caller-supplied, leases are in-memory and are not reconciled after a core restart. A separate `HostResourceProvider` reports system CPU topology, memory totals/usage/availability and mounted disk capacity through `GET /v1/host/resources`. The current system collector does not report CPU utilization, GPU presence or VRAM; these fields are deliberately not inferred. The endpoint returns a fresh snapshot when requested and is not a real-time streaming feed.
 
 ## Roadmap
 
