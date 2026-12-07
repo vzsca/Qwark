@@ -1,0 +1,76 @@
+# Qwark Beta — Quickstart
+
+> This guide describes the current early-preview workflow. It is not a claim that every planned Qwark feature is available.
+
+## Requirements
+
+- Windows 10/11 x86-64 or a supported x86-64 Linux distribution.
+- A local account with permission to run Qwark and write to its application-data directory.
+- Docker Engine 28.3.3 or newer for the current isolated inference-container transport.
+- Sufficient free disk space for the application and any GGUF models you import.
+
+The current release packages are command-line launchers for a local web workspace. They are not native desktop installers.
+
+## Download and verify
+
+1. Download the archive matching your operating system from the GitHub Release.
+2. Download `SHA256SUMS.txt`.
+3. Verify the archive checksum before extracting it.
+
+On Linux:
+
+```sh
+sha256sum --check SHA256SUMS.txt
+tar -xzf qwark-*-linux-x86_64.tar.gz
+cd qwark
+./qwark
+```
+
+On Windows, verify the SHA-256 value with:
+
+```powershell
+Get-FileHash .\qwark-*-windows-x86_64.zip -Algorithm SHA256
+```
+
+Compare the displayed hash with the matching line in `SHA256SUMS.txt`, extract the ZIP, then run `qwark.exe`.
+
+## Start the local workspace
+
+Run `qwark` from the extracted directory. The Core listens on `http://127.0.0.1:4317` by default and prints a one-time operator pairing code in its terminal.
+
+1. Keep the terminal open while using Qwark.
+2. Open [http://127.0.0.1:4317](http://127.0.0.1:4317) in your browser.
+3. Enter the one-time pairing code shown in the terminal.
+4. Use the workspace to inspect the available local features.
+
+The API is bound to loopback. Do not expose it through a LAN address, reverse proxy, public tunnel or port-forward.
+
+## Inference availability
+
+The repository does not yet publish a maintained reference inference image. The example runtime configuration therefore does not contain a usable image digest.
+
+The inference container expects an image pinned by SHA-256 that implements the Qwark inference image contract:
+
+- listens on `0.0.0.0:8080` inside the container;
+- serves `/health`;
+- implements the OpenAI-compatible streaming endpoint `/v1/chat/completions`;
+- loads the single model file at the path supplied in `QWARK_MODEL_PATH`.
+
+Do not use an arbitrary third-party image as a substitute. Until Qwark publishes and validates a reference image and its digest, model import/catalogue functionality must not be interpreted as a guarantee that inference can be started.
+
+## Current limitations
+
+This preview does not claim to provide:
+
+- document ingestion, RAG or semantic memory;
+- a plugin marketplace or a complete plugin manager;
+- persistent multi-user accounts;
+- a maintained, preconfigured inference image;
+- recovery/reconciliation of inference containers after an unexpected Core restart;
+- production-grade backup, migration or upgrade tooling.
+
+Check the release notes and the repository's public-beta readiness document before reporting a bug.
+
+## Report a problem
+
+Use the repository's Bug report issue template. Include the Qwark version, operating system, steps to reproduce and relevant sanitized logs. Never include pairing codes, session tokens, model files, private prompts or other secrets.
