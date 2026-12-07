@@ -1,0 +1,409 @@
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Component, Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use rusqlite::{Connection, OpenFlags, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::storage::AppPaths;
+
+const BACKUP_FORMAT_VERSION: u32 = 1;
+
+#[derive(Debug, Error)]
+pub enum BackupError {
+    #[error("backup I/O failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("backup database operation failed: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("backup manifest is invalid: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("invalid backup: {0}")]
+    Invalid(&'static str),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BackupFile {
+    pub path: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BackupManifest {
+    pub format_version: u32,
+    pub created_at_unix: u64,
+    pub files: Vec<BackupFile>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BackupInfo {
+    pub id: String,
+    pub created_at_unix: u64,
+    pub size_bytes: u64,
+    pub files: usize,
+}
+
+#[derive(Clone)]
+pub struct BackupManager {
+    paths: AppPaths,
+}
+
+impl BackupManager {
+    pub fn new(paths: AppPaths) -> Self {
+        Self { paths }
+    }
+
+    fn root(&self) -> PathBuf {
+        self.paths.root.join("backups")
+    }
+
+    pub fn create(&self) -> Result<BackupInfo, BackupError> {
+        let root = self.root();
+        fs::create_dir_all(&root)?;
+        restrict_directory_permissions(&root)?;
+        if fs::symlink_metadata(&root)?.file_type().is_symlink() {
+            return Err(BackupError::Invalid("backup directory must not be a symlink"));
+        }
+
+        let id = format!("backup-{}-{}", now_unix(), Uuid::new_v4().simple());
+        let destination = root.join(&id);
+        fs::create_dir(&destination)?;
+        restrict_directory_permissions(&destination)?;
+
+        let result = (|| {
+            let database = destination.join("state.sqlite3");
+            let connection = Connection::open_with_flags(
+                &self.paths.database,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?;
+            connection.busy_timeout(std::time::Duration::from_secs(10))?;
+            connection.execute("VACUUM INTO ?1", params![database.to_string_lossy().as_ref()])?;
+            restrict_file_permissions(&database)?;
+
+            for name in ["models", "logs"] {
+                let source = self.paths.root.join(name);
+                let target = destination.join(name);
+                copy_tree(&source, &target)?;
+            }
+
+            let mut files = Vec::new();
+            for name in ["state.sqlite3", "models", "logs"] {
+                collect_files(&destination, &destination.join(name), &mut files)?;
+            }
+            files.sort_by(|left, right| left.path.cmp(&right.path));
+            let manifest = BackupManifest {
+                format_version: BACKUP_FORMAT_VERSION,
+                created_at_unix: now_unix(),
+                files,
+            };
+            let manifest_path = destination.join("manifest.json");
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&manifest_path)?;
+            file.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
+            file.sync_all()?;
+            restrict_file_permissions(&manifest_path)?;
+            info(&id, &manifest)
+        })();
+
+        match result {
+            Ok(info) => Ok(info),
+            Err(error) => {
+                let _ = fs::remove_dir_all(&destination);
+                Err(error)
+            }
+        }
+    }
+
+    pub fn list(&self) -> Result<Vec<BackupInfo>, BackupError> {
+        let root = self.root();
+        if !root.exists() {
+            return Ok(Vec::new());
+        }
+        if fs::symlink_metadata(&root)?.file_type().is_symlink() {
+            return Err(BackupError::Invalid("backup directory must not be a symlink"));
+        }
+        let mut backups = Vec::new();
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            let metadata = entry.file_type()?;
+            if !metadata.is_dir() || metadata.is_symlink() {
+                continue;
+            }
+            let id = entry.file_name().to_string_lossy().into_owned();
+            if let Ok(manifest) = read_manifest(&entry.path()) {
+                if let Ok(item) = info(&id, &manifest) {
+                    backups.push(item);
+                }
+            }
+        }
+        backups.sort_by(|left, right| right.created_at_unix.cmp(&left.created_at_unix));
+        Ok(backups)
+    }
+
+    pub fn verify(&self, id: &str) -> Result<BackupInfo, BackupError> {
+        let directory = self.backup_path(id)?;
+        let manifest = read_manifest(&directory)?;
+        if manifest.format_version != BACKUP_FORMAT_VERSION || manifest.files.is_empty() {
+            return Err(BackupError::Invalid("unsupported or empty backup manifest"));
+        }
+
+        let mut seen = std::collections::BTreeSet::new();
+        for item in &manifest.files {
+            let relative = Path::new(&item.path);
+            if relative.as_os_str().is_empty()
+                || relative.components().any(|part| !matches!(part, Component::Normal(_)))
+                || !seen.insert(item.path.clone())
+            {
+                return Err(BackupError::Invalid("backup contains an unsafe or duplicate path"));
+            }
+            let file_path = directory.join(relative);
+            let metadata = fs::symlink_metadata(&file_path)?;
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(BackupError::Invalid("backup entries must be regular files"));
+            }
+            if metadata.len() != item.size_bytes || sha256_file(&file_path)? != item.sha256 {
+                return Err(BackupError::Invalid("backup file integrity check failed"));
+            }
+        }
+
+        if !seen.contains("state.sqlite3") {
+            return Err(BackupError::Invalid("backup database is missing"));
+        }
+        let database = Connection::open_with_flags(
+            directory.join("state.sqlite3"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let integrity: String =
+            database.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        if integrity != "ok" {
+            return Err(BackupError::Invalid("backup database integrity check failed"));
+        }
+        info(id, &manifest)
+    }
+
+    pub fn restore(&self, id: &str) -> Result<(), BackupError> {
+        let source = self.backup_path(id)?;
+        self.verify(id)?;
+        let stage = self.paths.root.join(format!(".restore-{}", Uuid::new_v4()));
+        let rollback = self.paths.root.join(format!(".rollback-{}", Uuid::new_v4()));
+        fs::create_dir(&stage)?;
+        fs::create_dir(&rollback)?;
+        let result = (|| {
+            for name in ["state.sqlite3", "models", "logs"] {
+                let from = source.join(name);
+                let to = stage.join(name);
+                if from.is_dir() {
+                    copy_tree(&from, &to)?;
+                } else {
+                    fs::copy(&from, &to)?;
+                    restrict_file_permissions(&to)?;
+                }
+            }
+
+            let names = ["state.sqlite3", "models", "logs"];
+            let mut moved_old = Vec::new();
+            let mut installed = Vec::new();
+            for name in names {
+                let current = self.paths.root.join(name);
+                if current.exists() {
+                    let saved = rollback.join(name);
+                    fs::rename(&current, &saved)?;
+                    moved_old.push(name);
+                }
+            }
+            for name in names {
+                let staged = stage.join(name);
+                if let Err(error) = fs::rename(&staged, self.paths.root.join(name)) {
+                    for installed_name in installed.iter().rev() {
+                        let _ = fs::remove_dir_all(self.paths.root.join(installed_name));
+                        let _ = fs::remove_file(self.paths.root.join(installed_name));
+                    }
+                    for old_name in moved_old.iter().rev() {
+                        let _ = fs::rename(rollback.join(old_name), self.paths.root.join(old_name));
+                    }
+                    return Err(BackupError::Io(error));
+                }
+                installed.push(name);
+            }
+            Ok(())
+        })();
+
+        let _ = fs::remove_dir_all(&stage);
+        match result {
+            Ok(()) => {
+                let _ = fs::remove_dir_all(&rollback);
+                let _ = fs::remove_file(self.paths.database.with_extension("sqlite3-wal"));
+                let _ = fs::remove_file(self.paths.database.with_extension("sqlite3-shm"));
+                Ok(())
+            }
+            Err(error) => {
+                let _ = fs::remove_dir_all(&rollback);
+                Err(error)
+            }
+        }
+    }
+
+    fn backup_path(&self, id: &str) -> Result<PathBuf, BackupError> {
+        if id.len() > 96
+            || !id.starts_with("backup-")
+            || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return Err(BackupError::Invalid("invalid backup identifier"));
+        }
+        let root = self.root();
+        if fs::symlink_metadata(&root)?.file_type().is_symlink() {
+            return Err(BackupError::Invalid("backup directory must not be a symlink"));
+        }
+        let path = root.join(id);
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(BackupError::Invalid("backup must be a real directory"));
+        }
+        Ok(path)
+    }
+}
+
+fn read_manifest(directory: &Path) -> Result<BackupManifest, BackupError> {
+    let path = directory.join("manifest.json");
+    let metadata = fs::symlink_metadata(&path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > 4 * 1024 * 1024 {
+        return Err(BackupError::Invalid("invalid backup manifest file"));
+    }
+    Ok(serde_json::from_slice(&fs::read(path)?)?)
+}
+
+fn info(id: &str, manifest: &BackupManifest) -> Result<BackupInfo, BackupError> {
+    let size_bytes = manifest.files.iter().try_fold(0_u64, |total, file| {
+        total.checked_add(file.size_bytes).ok_or(BackupError::Invalid("backup size overflow"))
+    })?;
+    Ok(BackupInfo {
+        id: id.to_owned(),
+        created_at_unix: manifest.created_at_unix,
+        size_bytes,
+        files: manifest.files.len(),
+    })
+}
+
+fn copy_tree(source: &Path, destination: &Path) -> Result<(), BackupError> {
+    let metadata = fs::symlink_metadata(source)?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(BackupError::Invalid("backup source must be a real directory"));
+    }
+    fs::create_dir_all(destination)?;
+    restrict_directory_permissions(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let target = destination.join(entry.file_name());
+        if kind.is_symlink() {
+            return Err(BackupError::Invalid("symbolic links are not allowed in backups"));
+        } else if kind.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), &target)?;
+            restrict_file_permissions(&target)?;
+        } else {
+            return Err(BackupError::Invalid("special files are not allowed in backups"));
+        }
+    }
+    Ok(())
+}
+
+fn collect_files(root: &Path, current: &Path, output: &mut Vec<BackupFile>) -> Result<(), BackupError> {
+    for entry in fs::read_dir(current)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            return Err(BackupError::Invalid("symbolic links are not allowed in backups"));
+        }
+        if kind.is_dir() {
+            collect_files(root, &entry.path(), output)?;
+        } else if kind.is_file() {
+            let path = entry.path();
+            let relative = path.strip_prefix(root).map_err(|_| BackupError::Invalid("backup path escaped root"))?;
+            output.push(BackupFile {
+                path: relative.to_string_lossy().replace('\\', "/"),
+                size_bytes: entry.metadata()?.len(),
+                sha256: sha256_file(&path)?,
+            });
+        } else {
+            return Err(BackupError::Invalid("special files are not allowed in backups"));
+        }
+    }
+    Ok(())
+}
+
+fn sha256_file(path: &Path) -> Result<String, BackupError> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 { break; }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+#[cfg(unix)]
+fn restrict_directory_permissions(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+}
+#[cfg(not(unix))]
+fn restrict_directory_permissions(_path: &Path) -> std::io::Result<()> { Ok(()) }
+
+#[cfg(unix)]
+fn restrict_file_permissions(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+}
+#[cfg(not(unix))]
+fn restrict_file_permissions(_path: &Path) -> std::io::Result<()> { Ok(()) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::AppPaths;
+
+    #[test]
+    fn backup_can_be_created_verified_and_restored() {
+        let root = std::env::temp_dir().join(format!("qwark-backup-test-{}", Uuid::new_v4()));
+        let paths = AppPaths::under(&root).unwrap();
+        fs::write(paths.models.join("sample.gguf"), b"model-data").unwrap();
+        fs::write(paths.logs.join("audit.jsonl"), b"event").unwrap();
+        let manager = BackupManager::new(paths.clone());
+        let backup = manager.create().unwrap();
+        assert_eq!(manager.verify(&backup.id).unwrap().files, 3);
+
+        fs::write(paths.models.join("sample.gguf"), b"changed").unwrap();
+        manager.restore(&backup.id).unwrap();
+        assert_eq!(fs::read(paths.models.join("sample.gguf")).unwrap(), b"model-data");
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn backup_verification_detects_tampering() {
+        let root = std::env::temp_dir().join(format!("qwark-backup-tamper-{}", Uuid::new_v4()));
+        let paths = AppPaths::under(&root).unwrap();
+        fs::write(paths.logs.join("audit.jsonl"), b"event").unwrap();
+        let manager = BackupManager::new(paths.clone());
+        let backup = manager.create().unwrap();
+        fs::write(paths.root.join("backups").join(&backup.id).join("logs/audit.jsonl"), b"tampered").unwrap();
+        assert!(manager.verify(&backup.id).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+}
