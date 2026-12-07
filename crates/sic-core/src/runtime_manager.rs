@@ -138,14 +138,15 @@ impl RuntimeManager {
             return;
         }
 
-        let manager = Arc::clone(self);
+        let manager = Arc::downgrade(self);
         handle.spawn(async move {
-            manager.refresh().await;
-            let mut interval = tokio::time::interval(MONITOR_INTERVAL);
-            interval.tick().await;
             loop {
-                interval.tick().await;
+                let Some(manager) = manager.upgrade() else {
+                    break;
+                };
                 manager.refresh().await;
+                drop(manager);
+                tokio::time::sleep(MONITOR_INTERVAL).await;
             }
         });
     }
