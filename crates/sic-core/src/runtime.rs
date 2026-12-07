@@ -427,9 +427,12 @@ impl DockerRuntime {
             approval_id,
         )
         .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
-        let documents: Vec<serde_json::Value> = serde_json::from_str(&inspect).map_err(|error| {
-            RuntimeError::Operation(format!("Docker network inspect returned invalid JSON: {error}"))
-        })?;
+        let documents: Vec<serde_json::Value> =
+            serde_json::from_str(&inspect).map_err(|error| {
+                RuntimeError::Operation(format!(
+                    "Docker network inspect returned invalid JSON: {error}"
+                ))
+            })?;
         let attached = documents[0]
             .get("Containers")
             .and_then(serde_json::Value::as_object)
@@ -861,7 +864,9 @@ impl DockerRuntime {
             component_id,
             approval_id,
         )?;
-        let network_name = self.ensure_inference_network(component_id, approval_id).await?;
+        let network_name = self
+            .ensure_inference_network(component_id, approval_id)
+            .await?;
         let create_result = match self.run(&args).await {
             Ok(output) => {
                 let id = output.trim();
@@ -891,7 +896,8 @@ impl DockerRuntime {
                             Self::validate_container_id(ids[0]).map(|()| ids[0].to_owned())
                         } else {
                             Err(RuntimeError::Operation(
-                                "timed-out inference creation could not be recovered uniquely".into(),
+                                "timed-out inference creation could not be recovered uniquely"
+                                    .into(),
                             ))
                         }
                     }
@@ -1036,16 +1042,16 @@ impl DockerRuntime {
                             entries.len() == 1
                                 && entries[0].get("HostIp").and_then(serde_json::Value::as_str)
                                     == Some("127.0.0.1")
-                                && entries[0].get("HostPort").and_then(serde_json::Value::as_str)
+                                && entries[0]
+                                    .get("HostPort")
+                                    .and_then(serde_json::Value::as_str)
                                     == Some("")
                         })
             });
         let network_binding_valid = container
             .pointer("/NetworkSettings/Networks")
             .and_then(serde_json::Value::as_object)
-            .is_some_and(|networks| {
-                networks.len() == 1 && networks.contains_key(network_name)
-            });
+            .is_some_and(|networks| networks.len() == 1 && networks.contains_key(network_name));
 
         let valid = profile.kind == crate::workload::WorkloadKind::Inference
             && label_matches("sic.managed", "true")
@@ -1056,8 +1062,7 @@ impl DockerRuntime {
             && label_matches("sic.network", network_name)
             && config.get("Image").and_then(serde_json::Value::as_str)
                 == Some(profile.image.as_str())
-            && host.get("NetworkMode").and_then(serde_json::Value::as_str)
-                == Some(network_name)
+            && host.get("NetworkMode").and_then(serde_json::Value::as_str) == Some(network_name)
             && host
                 .get("ReadonlyRootfs")
                 .and_then(serde_json::Value::as_bool)
@@ -1169,7 +1174,9 @@ impl DockerRuntime {
             .run(&["inspect".into(), "--type=container".into(), id.into()])
             .await?;
         let documents: Vec<serde_json::Value> = serde_json::from_str(&output).map_err(|error| {
-            RuntimeError::Operation(format!("Docker container inspect returned invalid JSON: {error}"))
+            RuntimeError::Operation(format!(
+                "Docker container inspect returned invalid JSON: {error}"
+            ))
         })?;
         if documents.len() != 1 {
             return Err(RuntimeError::Operation(
@@ -1186,9 +1193,11 @@ impl DockerRuntime {
         let approval_id = labels
             .and_then(|value| value.get("sic.approval"))
             .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| RuntimeError::InvalidContainerSpec(
-                "inference container is missing its approval label".into(),
-            ))?;
+            .ok_or_else(|| {
+                RuntimeError::InvalidContainerSpec(
+                    "inference container is missing its approval label".into(),
+                )
+            })?;
         let expected_name = crate::inference_network::network_name(approval_id)
             .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
         let network_label = labels
@@ -1226,7 +1235,8 @@ impl DockerRuntime {
         let inference_network = self.inference_container_network(id).await?;
         if let Some((approval_id, _)) = &inference_network {
             self.require_secure_inference_engine().await?;
-            self.verify_inference_network(component_id, approval_id).await?;
+            self.verify_inference_network(component_id, approval_id)
+                .await?;
         }
 
         if let Err(start_error) = self.run(&["start".into(), id.into()]).await {
@@ -1248,18 +1258,16 @@ impl DockerRuntime {
                 .run(&["inspect".into(), "--type=container".into(), id.into()])
                 .await
             {
-                Ok(inspect) => {
-                    crate::inference_transport::endpoint_from_inspect_json_for_network(
-                        &inspect,
-                        &network_name,
-                    )
-                    .map(|_| ())
-                    .map_err(|error| {
-                        RuntimeError::InvalidContainerSpec(format!(
-                            "started inference container failed endpoint verification: {error}"
-                        ))
-                    })
-                }
+                Ok(inspect) => crate::inference_transport::endpoint_from_inspect_json_for_network(
+                    &inspect,
+                    &network_name,
+                )
+                .map(|_| ())
+                .map_err(|error| {
+                    RuntimeError::InvalidContainerSpec(format!(
+                        "started inference container failed endpoint verification: {error}"
+                    ))
+                }),
                 Err(error) => Err(error),
             };
             if let Err(error) = verification {
@@ -1642,7 +1650,10 @@ mod tests {
         assert!(mount.contains("target=/models,readonly"));
         assert!(mount.contains(canonical.to_str().unwrap()));
         assert_eq!(args.last().unwrap(), &inference_profile().image);
-        assert!(args.iter().any(|argument| argument == "--publish=127.0.0.1::8080/tcp"));
+        assert!(
+            args.iter()
+                .any(|argument| argument == "--publish=127.0.0.1::8080/tcp")
+        );
 
         std::fs::remove_dir_all(directory).unwrap();
     }
