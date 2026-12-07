@@ -39,8 +39,11 @@ pub struct SystemHostResourceProvider;
 
 impl HostResourceProvider for SystemHostResourceProvider {
     fn snapshot(&self) -> HostResourceSnapshot {
-        let mut system = System::new_all();
-        system.refresh_all();
+        // Process enumeration is unnecessary for host-level CPU topology and
+        // memory telemetry. Avoid `new_all`/`refresh_all` on this hot path.
+        let mut system = System::new();
+        system.refresh_cpu();
+        system.refresh_memory();
 
         let disks = Disks::new_with_refreshed_list()
             .iter()
