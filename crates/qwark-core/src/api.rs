@@ -1249,7 +1249,8 @@ async fn import_model(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .map_err(|_| StatusCode::BAD_REQUEST)?;
         Ok((StatusCode::CREATED, Json(imported)))
-    }.await;
+    }
+    .await;
     let _ = tokio::fs::remove_file(&temp_path).await;
     result
 }
