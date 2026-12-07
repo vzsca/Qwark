@@ -1186,8 +1186,8 @@ mod tests {
             .await
             .unwrap();
         let stream_text = String::from_utf8(stream_body.to_vec()).unwrap();
-        assert!(stream_text.contains("\\"type\\":\\"token\\""));
-        assert!(stream_text.contains("\\"type\\":\\"done\\""));
+        assert!(stream_text.contains(r#""type":"token""#));
+        assert!(stream_text.contains(r#""type":"done""#));
         assert!(stream_text.contains("test response"));
 
         let missing_csrf = app
