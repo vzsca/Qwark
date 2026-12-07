@@ -708,7 +708,7 @@ impl DockerRuntime {
         }
 
         let cpu_limit = format!("{:.3}", profile.cpu_millis as f64 / 1_000.0);
-        let mut args = vec![
+        let args = vec![
             "create".into(),
             "--pull=never".into(),
             "--name=sic-inference".into(),
@@ -741,7 +741,7 @@ impl DockerRuntime {
         ];
         // This profile deliberately has no caller-controlled command field.
         // The image's pinned entrypoint is the only executable contract.
-        Ok(std::mem::take(&mut args))
+        Ok(args)
     }
 
     fn validate_container_name(name: &str) -> Result<(), RuntimeError> {
@@ -1099,6 +1099,116 @@ mod tests {
             command: vec!["/app/start".into(), "--safe-mode".into()],
             resources: default_container_resources(),
         }
+    }
+
+    fn inference_profile() -> crate::workload::WorkloadProfile {
+        crate::workload::WorkloadProfile {
+            kind: crate::workload::WorkloadKind::Inference,
+            image: format!("ghcr.io/example/inference@sha256:{}", "a".repeat(64)),
+            mounts: vec![crate::workload::DataMount {
+                source: crate::workload::DataSource::ModelArtifacts,
+                source_id: "managed-models".into(),
+                access: crate::workload::MountAccess::ReadOnly,
+                container_target: "/models".into(),
+            }],
+            cpu_millis: 2_000,
+            memory_bytes: 2 * 1024 * 1024 * 1024,
+            pids_limit: 128,
+            read_only_rootfs: true,
+            no_new_privileges: true,
+            privileged: false,
+            published_ports: Vec::new(),
+            host_network: false,
+        }
+    }
+
+    #[test]
+    fn builds_restrictive_inference_container_arguments() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+
+        let directory = std::env::temp_dir().join(format!(
+            "sic-inference-models-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let canonical = std::fs::canonicalize(&directory).unwrap();
+        let args = DockerRuntime::build_inference_workload_args(
+            &inference_profile(),
+            &canonical,
+            "test-component",
+            "ap-0123456789abcdef0123456789abcdef",
+        )
+        .unwrap();
+
+        for expected in [
+            "--name=sic-inference",
+            "--network=none",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges:true",
+            "--pids-limit=128",
+            "--memory=2147483648",
+            "--memory-swap=2147483648",
+            "--cpus=2.000",
+        ] {
+            assert!(args.iter().any(|argument| argument == expected));
+        }
+        let mount = args
+            .iter()
+            .find(|argument| argument.starts_with("--mount="))
+            .unwrap();
+        assert!(mount.contains("target=/models,readonly"));
+        assert!(mount.contains(canonical.to_str().unwrap()));
+        assert_eq!(args.last().unwrap(), &inference_profile().image);
+        assert!(!args.iter().any(|argument| argument.starts_with("--publish")));
+
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn rejects_memory_profile_in_inference_docker_path() {
+        let mut profile = inference_profile();
+        profile.kind = crate::workload::WorkloadKind::Memory;
+        profile.mounts[0].source = crate::workload::DataSource::MemoryVault;
+        profile.mounts[0].access = crate::workload::MountAccess::ReadWrite;
+        profile.mounts[0].container_target = "/vault".into();
+        assert!(DockerRuntime::build_inference_workload_args(
+            &profile,
+            Path::new("/nonexistent"),
+            "test-component",
+            "ap-0123456789abcdef0123456789abcdef",
+        )
+        .is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_model_mount_sources() {
+        use std::{os::unix::fs::symlink, sync::atomic::{AtomicU64, Ordering}};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+
+        let root = std::env::temp_dir().join(format!(
+            "sic-inference-symlink-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let target = root.join("target");
+        let link = root.join("link");
+        std::fs::create_dir_all(&target).unwrap();
+        symlink(&target, &link).unwrap();
+
+        assert!(DockerRuntime::build_inference_workload_args(
+            &inference_profile(),
+            &link,
+            "test-component",
+            "ap-0123456789abcdef0123456789abcdef",
+        )
+        .is_err());
+
+        std::fs::remove_file(link).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
