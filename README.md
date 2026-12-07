@@ -2,7 +2,7 @@
 
 > A local-first, modular platform for orchestrating AI models, tools, skills and execution environments.
 
-**Project status:** The Rust core currently provides a loopback-only read API, a component registry, explicit permission grants, an initial Docker CLI adapter, a local component package manager and read-only host resource telemetry. Full orchestration and the user interface are still under development.
+**Project status:** The Rust core currently provides a loopback-only read API, a component registry, explicit permission grants, a Docker CLI adapter, a local component package manager, read-only host resource telemetry and background Docker/Podman health monitoring. Full orchestration and the user interface are still under development.
 
 ## Vision
 
@@ -193,13 +193,13 @@ The repository contains an initial technical foundation. Technologies and integr
 | Area | Status |
 |---|---|
 | Vision and overall architecture | Under design |
-| Rust core and local API | Loopback API with read-only registry, host telemetry and Docker/Podman runtime discovery |
+| Rust core and local API | Loopback API with read-only registry, host telemetry, cached Docker/Podman health snapshots and background monitoring |
 | Permission policy | Explicit grants are separate from manifest requests |
 | Docker adapter | Absolute executable path, clean environment, forced local default context, restrictive creation, owner labels and ownership checks on every lifecycle mutation |
 | User interface | Not started |
 | Component registry and manifest | Initial `sic/v1` schema, local discovery and declared dependencies |
 | Component manager | Controlled local installation, listing, dependency ordering and protected uninstall |
-| Runtime abstraction | Docker and Podman discovery, explicit capability declarations and deterministic healthy-runtime selection; container lifecycle is implemented for Docker only |
+| Runtime abstraction | Docker and Podman discovery, persisted executable configuration, 15-second background health monitoring, transition logs and deterministic healthy-runtime selection; container lifecycle is implemented for Docker only |
 | Docker orchestration | Initial CLI adapter; hardening and integration tests remain |
 | Podman adapter | Read-only health discovery implemented; container lifecycle and controller integration are not implemented |
 | Native / VM adapters | To be evaluated and implemented incrementally |
@@ -271,6 +271,10 @@ The controller, approval queue and raw runtime lifecycle methods are restricted 
 Container creation currently requires a locally available image pinned by SHA-256 digest. Docker receives a `--` option terminator before the image. Every container receives `sic.managed`, `sic.component` and unique `sic.approval` labels; list operations filter by owner and every start/stop/remove operation verifies the component label with `docker inspect`. Timed-out create calls attempt bounded recovery using the unique approval label. Docker is invoked only through an absolute executable path, with inherited environment and stdin cleared and the `default` context forced. It disables networking, uses a read-only root filesystem, drops all Linux capabilities, enables `no-new-privileges`, runs as a non-root numeric user, and applies fixed CPU, memory, PID and file-descriptor limits. Only a restricted temporary filesystem is writable. Host mounts, published ports and privileged mode are not exposed by this initial API. Docker CLI calls have a 30-second timeout and bounded output. Container JSON logs are rotated at 10 MiB per file with at most three files. This is a hardened starting profile, not a complete sandbox; daemon access and the host kernel remain trusted parts of the security boundary.
 
 The core includes a configurable `ResourceManager` for atomic resource reservations. The `RuntimeController` reserves requested resources before container creation, releases them if creation fails, retains the lease for the container's lifetime, and releases it after successful removal. Starting a container requires a lease tracked by the current core instance; after a restart, unknown containers cannot be started until resource reconciliation is implemented. Docker applies per-container CPU, memory and PID limits. Storage is accounted for but no Docker storage quota is configured; GPU-memory limits are rejected by this adapter. Capacity is caller-supplied, leases are in-memory and are not reconciled after a core restart. A separate `HostResourceProvider` reports system CPU topology, memory totals/usage/availability and mounted disk capacity through `GET /v1/host/resources`. The current system collector does not report CPU utilization, GPU presence or VRAM; these fields are deliberately not inferred. The endpoint returns a fresh snapshot when requested and is not a real-time streaming feed.
+
+## Runtime monitoring
+
+The Core starts one background runtime monitor when the API router is created. It probes each registered runtime at startup and every 15 seconds thereafter, with an independent three-second deadline per runtime. `GET /v1/runtimes` returns the latest completed snapshot and does not launch runtime processes itself. Health-state transitions are written to the Core tracing log; a change in reported runtime details (including a detected version change) is logged separately. Monitoring is read-only and never starts, stops or repairs a runtime. The first snapshot may be empty briefly while the initial probe is running.
 
 ## Runtime configuration
 
