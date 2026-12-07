@@ -27,7 +27,7 @@ pub enum ControllerError {
     #[error("model manager error: {0}")]
     ModelManager(#[from] crate::model_manager::ModelManagerError),
     #[error("model manager worker failed: {0}")]
-    ModelManagerTask(#[from] tokio::task::JoinError),
+    ModelManagerTask(tokio::task::JoinError),
     #[error("resource manager error: {0}")]
     Resource(#[from] ResourceError),
     #[error("resource lease tracking lock is poisoned")]
@@ -387,7 +387,8 @@ impl RuntimeController {
         let model_id_owned = model_id.to_owned();
         let model_file =
             tokio::task::spawn_blocking(move || model_manager.model_file_path(&model_id_owned))
-                .await??;
+                .await
+                .map_err(ControllerError::ModelManagerTask)??;
         let lease = self.resources.reserve(ResourceRequest {
             component_id: component_id.to_owned(),
             resources: crate::resource_manager::ResourceVector {
@@ -1130,7 +1131,7 @@ mod tests {
                 "controller-test",
                 &profile,
                 &model.id,
-                model_manager.model_file_path(&model.id).unwrap(),
+                model_manager.clone(),
             )
             .await
             .unwrap()
