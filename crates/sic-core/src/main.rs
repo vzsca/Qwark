@@ -173,7 +173,7 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
 
 fn print_help() {
     println!(
-        "Software IA Container
+        "Qwark
 
 Usage:
   qwark                         Start the local core API
@@ -409,7 +409,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
             let address = SocketAddr::from(([127, 0, 0, 1], 4317));
             let listener = tokio::net::TcpListener::bind(address).await?;
-            tracing::info!(%address, "Software IA Container core listening");
+            tracing::info!(%address, "Qwark core listening");
 
             axum::serve(
                 listener,
