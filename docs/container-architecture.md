@@ -39,9 +39,11 @@ runtime controller. The controller has a dedicated approval request and
 execution path for Inference profiles, checks the exact approved profile,
 rechecks the persistent permission grant, reserves CPU/RAM/PID resources,
 and tracks the resulting container lease until removal. A controller test
-covers approval matching and lease release. This path is not yet exposed by
-the public API or UI, and it still requires a Core-owned model path resolver
-at its call site; the application does not yet launch inference workloads. The temporary `network=none` setting
+covers approval matching and lease release. The controller resolves the
+model mount directory through the Core-owned ModelManager at execution time
+and accepts only the fixed `managed-models` logical source ID. This path is
+not yet exposed by the public API or UI; the application does not yet launch
+inference workloads. The temporary `network=none` setting
 intentionally prevents service connectivity until a Core-owned private
 network lifecycle and a cross-platform Core-to-container communication design
 are implemented. There is no memory container,
@@ -50,10 +52,11 @@ per-model/per-workspace lifecycle lock in the running application yet.
 Do not interpret the target architecture below as a claim that those features
 are already operational.
 
-The next implementation work is to resolve logical data sources inside Core,
-translate validated profiles into a typed runtime request, and enforce the
-same constraints in Docker creation and post-create inspection before adding
-either service.
+The next implementation work is to expose the approved Inference lifecycle
+through the local API and UI, design a cross-platform Core-to-Inference
+communication channel, and implement the Core-owned private network lifecycle.
+Memory remains blocked until encrypted vault storage and OS-backed key
+brokering are available.
 
 ## System boundary
 
