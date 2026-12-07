@@ -31,10 +31,15 @@ read-only model bind mount, resource limits, read-only root filesystem,
 dropped capabilities, no-new-privileges and network isolation; it rejects
 Memory profiles and unsafe model paths. The inspection validator checks the
 effective Docker configuration, labels, resource limits and complete mount
-set, and rejects deviations from the profile. Neither helper is yet invoked
-by the runtime controller. The temporary `network=none` setting intentionally
-prevents service connectivity until a Core-owned private network lifecycle is
-implemented. No inference container is currently launched by the application. There is no memory container,
+set, and rejects deviations from the profile. A Docker adapter operation now creates the container in a stopped state,
+recovers uniquely by approval label after a CLI timeout, inspects the effective
+configuration, and removes a rejected container through the ownership-checked
+non-force removal path. This operation is not yet exposed through the
+runtime-controller approval flow or public API, so the application does not
+yet launch inference workloads. The temporary `network=none` setting
+intentionally prevents service connectivity until a Core-owned private
+network lifecycle and a cross-platform Core-to-container communication design
+are implemented. There is no memory container,
 encrypted vault, OS-backed key store, service protocol, or
 per-model/per-workspace lifecycle lock in the running application yet.
 Do not interpret the target architecture below as a claim that those features
