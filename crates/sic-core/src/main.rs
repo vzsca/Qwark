@@ -15,6 +15,7 @@ use sic_core::{
     registry::Registry,
     runtime_config::RuntimeConfig,
     storage::{AppPaths, AppStorage},
+    model_manager::ModelManager,
 };
 
 enum CliCommand {
@@ -22,9 +23,10 @@ enum CliCommand {
     Help,
     Version,
     Components(ComponentsCommand),
+    Models(ModelsCommand),
 }
 
-enum ComponentsCommand {
+enum ModelsCommand {\n    Help,\n    List,\n    Import { source: String, name: String, license: Option<String> },\n    Remove(String),\n}\n\nenum ComponentsCommand {
     Help,
     List,
     Install(String),
@@ -40,7 +42,7 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
         Some("--version" | "-V" | "version") => {
             Err("version does not accept additional arguments".into())
         }
-        Some("components") => {
+        Some("models") => {\n            let command = match args.get(1).map(String::as_str) {\n                None | Some("--help" | "-h" | "help") if args.len() <= 2 => ModelsCommand::Help,\n                Some("list") if args.len() == 2 => ModelsCommand::List,\n                Some("remove") if args.len() == 3 => ModelsCommand::Remove(args[2].clone()),\n                Some("import") if args.len() == 4 => ModelsCommand::Import { source: args[2].clone(), name: args[3].clone(), license: None },\n                Some("import") if args.len() == 6 && args[4] == "--license" => ModelsCommand::Import { source: args[2].clone(), name: args[3].clone(), license: Some(args[5].clone()) },\n                Some("list" | "remove" | "import") => return Err("invalid arguments for models command".into()),\n                Some(other) => return Err(format!("unknown models command '{other}'")),\n            };\n            Ok(CliCommand::Models(command))\n        }\n        Some("components") => {
             let command = match args.get(1).map(String::as_str) {
                 None => ComponentsCommand::Help,
                 Some("--help" | "-h" | "help") if args.len() == 2 => ComponentsCommand::Help,
@@ -86,7 +88,7 @@ fn print_help() {
 
 Usage:
   sic-core                         Start the local core API
-  sic-core components <command>    Manage installed components
+  sic-core components <command>    Manage installed components\n  sic-core models <command>        Manage local GGUF models
   sic-core --help                  Show this help
   sic-core --version               Show the version
 
@@ -141,7 +143,7 @@ fn runtime_config_path() -> Result<PathBuf, Box<dyn Error>> {
     Ok(path)
 }
 
-fn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
+fn run_models(command: ModelsCommand) -> Result<(), Box<dyn Error>> {\n    let paths = AppPaths::resolve()?;\n    let storage = AppStorage::open(&paths)?;\n    let manager = ModelManager::new(paths, storage);\n    match command {\n        ModelsCommand::Help => println!("Usage:\\n  sic-core models list\\n  sic-core models import <file.gguf> <display-name> [--license <license>]\\n  sic-core models remove <model-id>"),\n        ModelsCommand::List => {\n            let models = manager.list()?;\n            if models.is_empty() { println!("No models imported."); }\n            for model in models { println!("{}  {}  {:.2} GiB  {}", model.id, model.name, model.size_bytes as f64 / 1_073_741_824.0, model.sha256.as_deref().unwrap_or("hash unavailable")); }\n        }\n        ModelsCommand::Import { source, name, license } => {\n            let model = manager.import_gguf(Path::new(&source), &name, license.as_deref())?;\n            println!("Imported {} ({}) — {} bytes — SHA-256 {}", model.name, model.id, model.size_bytes, model.sha256.as_deref().unwrap_or("unavailable"));\n        }\n        ModelsCommand::Remove(id) => { manager.remove(&id)?; println!("Removed model {id}"); }\n    }\n    Ok(())\n}\n\nfn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
     match command {
         ComponentsCommand::Help => {
             println!(
@@ -202,7 +204,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     match parse_args(&args).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))? {
         CliCommand::Help => print_help(),
         CliCommand::Version => println!("sic-core {}", env!("CARGO_PKG_VERSION")),
-        CliCommand::Components(command) => run_components(command)?,
+        CliCommand::Components(command) => run_components(command)?,\n        CliCommand::Models(command) => run_models(command)?,
         CliCommand::Serve => {
             tracing_subscriber::fmt()
                 .with_env_filter(
@@ -236,7 +238,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
             );
 
             let app_paths = AppPaths::resolve()?;
-            let _app_storage = AppStorage::open(&app_paths)?;
+            let app_storage = AppStorage::open(&app_paths)?;
             tracing::info!(
                 database = %app_paths.database.display(),
                 models = %app_paths.models.display(),
