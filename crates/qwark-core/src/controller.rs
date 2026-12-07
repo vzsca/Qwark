@@ -140,19 +140,34 @@ impl RuntimeController {
         let mut containers_by_component = BTreeMap::new();
         for record in &records {
             if !containers_by_component.contains_key(&record.component_id) {
-                let containers = self.runtime.list_containers(&record.component_id).await?;
-                let ids = containers
-                    .into_iter()
-                    .map(|container| container.id)
-                    .collect::<std::collections::BTreeSet<_>>();
-                containers_by_component.insert(record.component_id.clone(), ids);
+                let containers = match self.runtime.list_containers(&record.component_id).await {
+                    Ok(containers) => Some(
+                        containers
+                            .into_iter()
+                            .map(|container| container.id)
+                            .collect::<std::collections::BTreeSet<_>>(),
+                    ),
+                    Err(error) => {
+                        tracing::warn!(
+                            component = %record.component_id,
+                            error = %error,
+                            "Could not inspect managed containers during startup; retaining durable reservations"
+                        );
+                        None
+                    }
+                };
+                containers_by_component.insert(record.component_id.clone(), containers);
             }
         }
 
         for record in records {
-            let exists = containers_by_component
-                .get(&record.component_id)
-                .is_some_and(|ids| ids.contains(&record.container_id));
+            let exists = match containers_by_component.get(&record.component_id) {
+                Some(Some(ids)) => ids.contains(&record.container_id),
+                // Docker may be unavailable at startup. Keep the durable record
+                // and reservation; do not assume the container has disappeared.
+                Some(None) => true,
+                None => false,
+            };
             if !exists {
                 storage.delete_managed_container(&record.container_id)?;
                 continue;
