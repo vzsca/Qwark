@@ -806,7 +806,7 @@ impl DockerRuntime {
         let args = vec![
             "create".into(),
             "--pull=never".into(),
-            "--name=qwark-inference".into(),
+            format!("--name=qwark-inference-{approval_id}"),
             "--label=qwark.managed=true".into(),
             format!("--label=qwark.component={component_id}"),
             format!("--label=qwark.approval={approval_id}"),
@@ -1655,7 +1655,7 @@ mod tests {
         .unwrap();
 
         for expected in [
-            "--name=qwark-inference",
+            "--name=qwark-inference-ap-0123456789abcdef0123456789abcdef",
             "--network=qwark-inf-ap-0123456789abcdef0123456789abcdef",
             "--publish=127.0.0.1::8080/tcp",
             "--read-only",
