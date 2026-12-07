@@ -263,15 +263,13 @@ impl RuntimeController {
     }
 
     fn ensure_grant(&self, component_id: &str) -> Result<(), ControllerError> {
-        let permissions = self.current_grants(component_id)?;
-        if permissions.allows(&Permission::ContainerManagement) {
-            Ok(())
-        } else {
-            Err(ControllerError::PermissionNotGranted)
-        }
+        self.current_grants(component_id).map(|_| ())
     }
 
-    fn current_grants(&self, component_id: &str) -> Result<crate::permission::PermissionSet, ControllerError> {
+    fn current_grants(
+        &self,
+        component_id: &str,
+    ) -> Result<crate::permission::PermissionSet, ControllerError> {
         let permissions = self.permissions.permission_set_for(component_id)?;
         if !permissions.allows(&Permission::ContainerManagement) {
             return Err(ControllerError::PermissionNotGranted);
@@ -472,7 +470,7 @@ mod tests {
         let runtime = Arc::new(FakeRuntime::default());
         let controller = RuntimeController::new(
             runtime.clone(),
-            permissions,
+            permissions.clone(),
             approvals,
             audit,
         );
@@ -494,19 +492,23 @@ mod tests {
             .request_create("controller-test", &spec(), 60_000)
             .unwrap();
         assert!(matches!(
-            controller.execute_create("wrong-id", "controller-test", &spec()).await,
+            controller
+                .execute_create("wrong-id", "controller-test", &spec())
+                .await,
             Err(ControllerError::ApprovalUnavailable)
         ));
         assert!(controller.approve(&request.id, "local_operator").unwrap());
         assert!(matches!(
-            controller.execute_create(
-                &request.id,
-                "controller-test",
-                &ContainerCreateSpec {
-                    name: "different".into(),
-                    ..spec()
-                }
-            ).await,
+            controller
+                .execute_create(
+                    &request.id,
+                    "controller-test",
+                    &ContainerCreateSpec {
+                        name: "different".into(),
+                        ..spec()
+                    }
+                )
+                .await,
             Err(ControllerError::ApprovalMismatch)
         ));
         assert!(runtime.calls.lock().unwrap().is_empty());
@@ -516,7 +518,7 @@ mod tests {
 
     #[tokio::test]
     async fn approved_action_executes_once_and_is_audited() {
-        let (controller, runtime, permission_path, audit_path) = setup();
+        let (controller, runtime, _permissions, permission_path, audit_path) = setup();
         let request = controller
             .request_start("controller-test", "0123456789ab", 60_000)
             .unwrap();
