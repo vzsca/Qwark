@@ -204,7 +204,7 @@ The repository contains an initial technical foundation. Technologies and integr
 | Podman / native / VM adapters | To be evaluated and implemented incrementally |
 | Model adapters | To be designed |
 | Tool and skill execution | To be specified |
-| Permissions and isolation | Persistent request/grant/revoke store implemented as a library; UI and API approval flow remain |
+| Permissions and isolation | Persistent request/grant/revoke store; expiring one-time approval queue and append-only local audit log are library primitives; no UI/API/runtime integration |
 | Resource management | Not started |
 | Tests, documentation and examples | Initial unit tests, CI, architecture documentation and a skill example |
 
@@ -258,6 +258,8 @@ cargo run -p sic-core -- --version
 - `GET /v1/components`: discovered and validated component manifests.
 
 Docker lifecycle methods are not exposed through the HTTP API. The adapter can check Docker Engine availability, list containers, create containers with a fixed restrictive profile, and start, stop or remove a container by ID. A runtime-neutral `ContainerRuntimeAdapter` contract keeps the lifecycle API independent of Docker. Creation and lifecycle operations require an explicitly granted `container_management` permission. A manifest request never grants a permission automatically. The persistent permission store records component-scoped requests, approvals and revocations, but is not yet connected to the CLI, HTTP API or runtime dispatcher.
+
+The core also provides an append-only JSONL audit log and an in-memory approval queue for sensitive actions. Approval requests capture the proposed JSON payload, require an explicit operator decision, expire within 15 minutes and can be consumed only once. Pending approvals are lost when the process exits. These are library-level primitives only: they are not connected to the permission store or execution dispatcher, actor identities are not authenticated, and the audit log is not tamper-proof or protected by cross-process locking. A caller must verify persistent permission grants separately and execute only the exact payload returned by the approval queue.
 
 Container creation currently requires a locally available image pinned by SHA-256 digest. It disables networking, uses a read-only root filesystem, drops all Linux capabilities, enables `no-new-privileges`, runs as a non-root numeric user, and applies fixed CPU, memory, PID and file-descriptor limits. Only a restricted temporary filesystem is writable. Host mounts, published ports and privileged mode are not exposed by this initial API. Docker CLI calls have a 30-second timeout and bounded output. Container JSON logs are rotated at 10 MiB per file with at most three files. This is a hardened starting profile, not a complete sandbox; daemon access and the host kernel remain trusted parts of the security boundary.
 
