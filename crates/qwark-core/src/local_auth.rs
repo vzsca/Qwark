@@ -720,6 +720,17 @@ mod tests {
         assert!(uri.starts_with("otpauth://totp/Qwark:owner?"));
         let secret_bytes = decode_base32_for_test(&secret);
         let code = totp::code_at(&secret_bytes, now_unix() as u64 / 30);
+        let stored_secret: Vec<u8> = auth
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT secret FROM local_totp WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_ne!(stored_secret, secret_bytes, "the TOTP seed must be encrypted at rest");
         let recovery_codes = auth
             .confirm_two_factor_setup("correct-horse-battery-staple", &code)
             .unwrap();
@@ -730,8 +741,13 @@ mod tests {
             auth.login("owner", "correct-horse-battery-staple", None),
             Err(AuthError::TwoFactorRequired)
         ));
+        let invalid_code = if code == "000000" { "000001" } else { "000000" };
         assert!(matches!(
-            auth.login("owner", "correct-horse-battery-staple", Some("000000")),
+            auth.login(
+                "owner",
+                "correct-horse-battery-staple",
+                Some(invalid_code)
+            ),
             Err(AuthError::InvalidTwoFactor)
         ));
         assert!(
@@ -751,7 +767,16 @@ mod tests {
             Err(AuthError::InvalidTwoFactor)
         ));
 
+        drop(auth);
+        let auth = LocalAuth::open(&path).unwrap();
         let current_code = totp::code_at(&secret_bytes, now_unix() as u64 / 30);
+        assert!(auth
+            .login(
+                "owner",
+                "correct-horse-battery-staple",
+                Some(&current_code)
+            )
+            .is_ok());
         auth.disable_two_factor("correct-horse-battery-staple", &current_code)
             .unwrap();
         assert!(!auth.two_factor_enabled().unwrap());
