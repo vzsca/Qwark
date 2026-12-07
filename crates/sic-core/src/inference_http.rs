@@ -251,7 +251,7 @@ mod tests {
         assert!(LocalOpenAiBackend::with_timeout("http://127.0.0.1:8080", Duration::ZERO).is_err());
     }
 
-    async fn serve_one_response(response: &'static str) -> String {
+    async fn serve_one_response(response: String) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -272,14 +272,11 @@ mod tests {
     #[tokio::test]
     async fn openai_backend_posts_to_local_chat_completions_and_reads_response() {
         let body = r#"{"choices":[{"message":{"content":"Hello from the local model"}}]}"#;
-        let endpoint = serve_one_response(Box::leak(
-            format!(
-                "HTTP/1.1 200 OK\\r\\nContent-Type: application/json\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n{body}",
-                body.len()
-            )
-            .into_boxed_str(),
-        ))
-        .await;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let endpoint = serve_one_response(response).await;
         let backend = LocalOpenAiBackend::with_timeout(&endpoint, Duration::from_secs(2))
             .unwrap();
         let model = ModelRecord {
@@ -307,8 +304,10 @@ mod tests {
 
     #[tokio::test]
     async fn readiness_probe_accepts_a_successful_local_health_response() {
-        let response = "HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\nConnection: close\\r\\n\\r\\nok";
-        let endpoint = serve_one_response(response).await;
+        let endpoint = serve_one_response(String::from(
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+        ))
+        .await;
 
         wait_until_ready(&endpoint, Duration::from_secs(2))
             .await
