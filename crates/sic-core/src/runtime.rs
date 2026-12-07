@@ -89,6 +89,10 @@ pub enum RuntimeError {
     Operation(String),
 }
 
+fn valid_approval_id(id: &str) -> bool {
+    id.strip_prefix("ap-").is_some_and(|value| value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 async fn read_bounded<R>(reader: R) -> Result<Vec<u8>, RuntimeError>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -121,6 +125,7 @@ pub(crate) trait ContainerRuntimeAdapter: RuntimeAdapter {
         spec: &ContainerCreateSpec,
         permissions: &PermissionSet,
         component_id: &str,
+        approval_id: &str,
     ) -> Result<String, RuntimeError>;
     async fn start_container(
         &self,
@@ -261,11 +266,34 @@ impl DockerRuntime {
         spec: &ContainerCreateSpec,
         permissions: &PermissionSet,
         component_id: &str,
+        approval_id: &str,
     ) -> Result<String, RuntimeError> {
         Self::require_container_permission(permissions)?;
         if !crate::manifest::valid_id(component_id) { return Err(RuntimeError::InvalidContainerSpec("invalid component ID".into())); }
-        let args = Self::build_create_args(spec, component_id)?;
-        let output = self.run(&args).await?;
+        if !valid_approval_id(approval_id) { return Err(RuntimeError::InvalidContainerSpec("invalid approval ID".into())); }
+        let args = Self::build_create_args(spec, component_id, approval_id)?;
+        let output = match self.run(&args).await {
+            Ok(output) => output,
+            Err(RuntimeError::Timeout) => {
+                // The Docker daemon may have completed creation after the CLI was killed.
+                // A unique approval label makes the result safely discoverable.
+                let mut recovered = None;
+                for _ in 0..20 {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    let query = self.run(&["ps".into(), "-aq".into(), "--filter".into(), format!("label=sic.approval={approval_id}")]).await;
+                    if let Ok(output) = query {
+                        let candidate = output.trim();
+                        if !candidate.is_empty() && Self::validate_container_id(candidate).is_ok() {
+                            recovered = Some(candidate.to_owned());
+                            break;
+                        }
+                    }
+                }
+                if let Some(id) = recovered { return Ok(id); }
+                return Err(RuntimeError::Timeout);
+            }
+            Err(error) => return Err(error),
+        };
         let id = output.trim();
         Self::validate_container_id(id)?;
         Ok(id.to_owned())
@@ -275,10 +303,11 @@ impl DockerRuntime {
         Self::build_create_args(spec, component_id).map(|_| ())
     }
 
-    fn build_create_args(spec: &ContainerCreateSpec, component_id: &str) -> Result<Vec<String>, RuntimeError> {
+    fn build_create_args(spec: &ContainerCreateSpec, component_id: &str, approval_id: &str) -> Result<Vec<String>, RuntimeError> {
         Self::validate_container_name(&spec.name)?;
         Self::validate_image_digest(&spec.image)?;
         if !crate::manifest::valid_id(component_id) { return Err(RuntimeError::InvalidContainerSpec("invalid component ID".into())); }
+        if !valid_approval_id(approval_id) { return Err(RuntimeError::InvalidContainerSpec("invalid approval ID".into())); }
         Self::validate_command(&spec.command)?;
 
         if spec.resources.cpu_millis == 0
@@ -301,6 +330,7 @@ impl DockerRuntime {
             format!("--name={}", spec.name),
             "--label=sic.managed=true".into(),
             format!("--label=sic.component={component_id}"),
+            format!("--label=sic.approval={approval_id}"),
             "--network=none".into(),
             "--read-only".into(),
             "--cap-drop=ALL".into(),
@@ -457,8 +487,9 @@ impl ContainerRuntimeAdapter for DockerRuntime {
         spec: &ContainerCreateSpec,
         permissions: &PermissionSet,
         component_id: &str,
+        approval_id: &str,
     ) -> Result<String, RuntimeError> {
-        DockerRuntime::create_container(self, spec, permissions, component_id).await
+        DockerRuntime::create_container(self, spec, permissions, component_id, approval_id).await
     }
 
     async fn start_container(
@@ -552,7 +583,7 @@ mod tests {
 
     #[test]
     fn container_creation_uses_restrictive_defaults() {
-        let args = DockerRuntime::build_create_args(&spec(), "test-component").unwrap();
+        let args = DockerRuntime::build_create_args(&spec(), "test-component", "ap-0123456789abcdef0123456789abcdef").unwrap();
         for required in [
             "--pull=never",
             "--network=none",
@@ -589,7 +620,7 @@ mod tests {
         value.resources.cpu_millis = 2_500;
         value.resources.memory_bytes = 1024 * 1024 * 1024;
         value.resources.pids = 64;
-        let args = DockerRuntime::build_create_args(&value, "test-component").unwrap();
+        let args = DockerRuntime::build_create_args(&value, "test-component", "ap-0123456789abcdef0123456789abcdef").unwrap();
         for required in [
             "--pids-limit=64",
             "--memory=1073741824",
