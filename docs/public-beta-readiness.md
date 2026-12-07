@@ -24,6 +24,8 @@ This checklist defines the release gates for the first public GitHub prerelease.
 
 ## Inference acceptance — release blocker for a chat-capable beta
 
+The required image behavior and security contract is documented in [Inference Image Contract](inference-image-contract.md).
+
 - [ ] Publish a maintained reference inference image.
 - [ ] Pin the image by its real immutable SHA-256 digest.
 - [ ] Verify the image contract: `QWARK_MODEL_PATH`, `/health`, and streaming `/v1/chat/completions`.
