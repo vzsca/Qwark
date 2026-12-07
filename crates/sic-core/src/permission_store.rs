@@ -57,50 +57,82 @@ impl PermissionStore {
         let path = path.into();
         let audit_path = path.with_extension("audit.jsonl");
         let audit = AuditLog::open(audit_path)?;
-        let data = match fs::symlink_metadata(&path) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink() || !metadata.is_file() {
-                    return Err(PermissionStoreError::InvalidStore(
-                        "store path must be a regular file, not a symlink".into(),
-                    ));
-                }
-                if metadata.len() > MAX_STORE_BYTES {
-                    return Err(PermissionStoreError::InvalidStore(
-                        "store exceeds the 1 MiB size limit".into(),
-                    ));
-                }
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if metadata.permissions().mode() & 0o077 != 0 {
-                        return Err(PermissionStoreError::InvalidStore(
-                            "store permissions are too broad; expected owner-only access".into(),
-                        ));
-                    }
-                }
-                let file = File::open(&path)?;
-                let mut bytes = Vec::with_capacity(metadata.len() as usize);
-                file.take(MAX_STORE_BYTES + 1).read_to_end(&mut bytes)?;
-                if bytes.len() as u64 > MAX_STORE_BYTES {
-                    return Err(PermissionStoreError::InvalidStore(
-                        "store exceeds the 1 MiB size limit".into(),
-                    ));
-                }
-                serde_json::from_slice(&bytes)?
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        let _file_lock = Self::acquire_file_lock(&path)?;
+        let data = match Self::read_store(&path)? {
+            Some(data) => data,
+            None => {
                 let initial = StoreData::default();
                 Self::write_atomic(&path, &initial)?;
                 initial
             }
+        };
+        Ok(Self { path, data: Mutex::new(data), audit })
+    }
+
+    fn acquire_file_lock(path: &Path) -> Result<File, PermissionStoreError> {
+        use fs2::FileExt;
+        let lock_path = path.with_extension("lock");
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = options.open(&lock_path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(PermissionStoreError::InvalidStore("permission lock path is not a regular file".into()));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o077 != 0 {
+                return Err(PermissionStoreError::InvalidStore("permission lock file must be owner-only".into()));
+            }
+        }
+        FileExt::lock_exclusive(&file)?;
+        Ok(file)
+    }
+
+    fn read_store(path: &Path) -> Result<Option<StoreData>, PermissionStoreError> {
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(PermissionStoreError::InvalidStore("store path must be a regular file, not a symlink".into()));
+        }
+        if metadata.len() > MAX_STORE_BYTES {
+            return Err(PermissionStoreError::InvalidStore("store exceeds the 1 MiB size limit".into()));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o077 != 0 {
+                return Err(PermissionStoreError::InvalidStore("store permissions are too broad; expected owner-only access".into()));
+            }
+        }
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = options.open(path)?;
+        let mut bytes = Vec::with_capacity(metadata.len() as usize);
+        file.take(MAX_STORE_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_STORE_BYTES {
+            return Err(PermissionStoreError::InvalidStore("store exceeds the 1 MiB size limit".into()));
+        }
+        Ok(Some(serde_json::from_slice(&bytes)?))
+    }
 
-        Ok(Self {
-            path,
-            data: Mutex::new(data),
-            audit,
-        })
+    fn reload_locked(&self, data: &mut StoreData) -> Result<(), PermissionStoreError> {
+        *data = Self::read_store(&self.path)?.unwrap_or_default();
+        Ok(())
     }
 
     /// Records a component's requested permissions. This never grants them.
@@ -108,10 +140,12 @@ impl PermissionStore {
         if !valid_id(&manifest.id) {
             return Err(PermissionStoreError::InvalidComponentId);
         }
+        let _file_lock = Self::acquire_file_lock(&self.path)?;
         let mut data = self
             .data
             .lock()
             .map_err(|_| PermissionStoreError::LockPoisoned)?;
+        self.reload_locked(&mut data)?;
         let mut candidate = data.clone();
         let requested = candidate.requested.entry(manifest.id.clone()).or_default();
         requested.extend(manifest.permissions.iter().cloned());
@@ -137,10 +171,12 @@ impl PermissionStore {
         if !valid_id(component_id) {
             return Err(PermissionStoreError::InvalidComponentId);
         }
+        let _file_lock = Self::acquire_file_lock(&self.path)?;
         let mut data = self
             .data
             .lock()
             .map_err(|_| PermissionStoreError::LockPoisoned)?;
+        self.reload_locked(&mut data)?;
         let was_requested = data
             .requested
             .get(component_id)
@@ -166,10 +202,12 @@ impl PermissionStore {
         if !valid_id(component_id) {
             return Err(PermissionStoreError::InvalidComponentId);
         }
+        let _file_lock = Self::acquire_file_lock(&self.path)?;
         let mut data = self
             .data
             .lock()
             .map_err(|_| PermissionStoreError::LockPoisoned)?;
+        self.reload_locked(&mut data)?;
         let mut candidate = data.clone();
         let removed = candidate
             .granted
@@ -217,10 +255,12 @@ impl PermissionStore {
         if !valid_id(component_id) {
             return Err(PermissionStoreError::InvalidComponentId);
         }
-        let data = self
+        let _file_lock = Self::acquire_file_lock(&self.path)?;
+        let mut data = self
             .data
             .lock()
             .map_err(|_| PermissionStoreError::LockPoisoned)?;
+        self.reload_locked(&mut data)?;
         let mut set = PermissionSet::default();
         if let Some(granted) = data.granted.get(component_id) {
             for permission in granted {
@@ -233,10 +273,12 @@ impl PermissionStore {
     pub fn pending_requests(
         &self,
     ) -> Result<BTreeMap<String, Vec<Permission>>, PermissionStoreError> {
-        let data = self
+        let _file_lock = Self::acquire_file_lock(&self.path)?;
+        let mut data = self
             .data
             .lock()
             .map_err(|_| PermissionStoreError::LockPoisoned)?;
+        self.reload_locked(&mut data)?;
         let mut pending = BTreeMap::new();
         for (component_id, requested) in &data.requested {
             let granted = data.granted.get(component_id);
