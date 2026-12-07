@@ -30,6 +30,10 @@ impl LocalOpenAiBackend {
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .timeout(timeout)
+            // Do not let environment proxies or HTTP redirects route a
+            // nominally local request to another host.
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|error| format!("could not build inference HTTP client: {error}"))?;
 
