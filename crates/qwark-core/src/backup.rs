@@ -162,8 +162,7 @@ impl BackupManager {
                 continue;
             }
             let id = entry.file_name().to_string_lossy().into_owned();
-            if let Ok(item) =
-                read_manifest(&entry.path()).and_then(|manifest| info(&id, &manifest))
+            if let Ok(item) = read_manifest(&entry.path()).and_then(|manifest| info(&id, &manifest))
             {
                 backups.push(item);
             }
