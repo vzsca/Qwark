@@ -86,14 +86,23 @@ export async function mount() {
   });
   await loadBackups();
 
-  $("two-factor-setup").addEventListener("click", async () => {
+  $("two-factor-setup").addEventListener("click", () => {
+    $("two-factor-setup-panel").hidden = false;
+    $("two-factor-setup-password").focus();
+  });
+
+  $("two-factor-generate").addEventListener("click", async () => {
     try {
-      const response = await api("/v1/auth/2fa/setup", {method:"POST"});
+      const password = $("two-factor-setup-password").value;
+      const response = await api("/v1/auth/2fa/setup", {
+        method:"POST", body:JSON.stringify({password})
+      });
       const setup = await response.json();
       $("two-factor-secret").textContent = setup.secret;
-      $("two-factor-setup-panel").hidden = false;
+      $("two-factor-reauth").hidden = true;
+      $("two-factor-secret-panel").hidden = false;
       $("two-factor-message").textContent = "Add the secret to your authenticator app, then confirm with its current code.";
-    } catch (error) { $("two-factor-message").textContent = error.message; }
+    } catch (error) { $("two-factor-message").textContent = "Could not start 2FA setup: " + error.message; }
   });
 
   $("two-factor-confirm").addEventListener("click", async () => {
