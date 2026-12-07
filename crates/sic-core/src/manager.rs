@@ -345,7 +345,7 @@ fn copy_package(
     Ok(())
 }
 
-fn copy_regular_file(source: &Path, destination: &Path) -> Result<(), ComponentManagerError> {
+fn copy_regular_file(source: &Path, destination: &Path, expected_len: u64) -> Result<(), ComponentManagerError> {
     let metadata = fs::symlink_metadata(source)?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(ComponentManagerError::UnsupportedEntry(source.to_path_buf()));
@@ -366,7 +366,11 @@ fn copy_regular_file(source: &Path, destination: &Path) -> Result<(), ComponentM
         destination_options.mode(0o600);
     }
     let mut output = destination_options.open(destination)?;
-    io::copy(&mut input, &mut output)?;
+    let copied = io::copy(&mut input.take(expected_len.saturating_add(1)), &mut output)?;
+    if copied != expected_len {
+        let _ = fs::remove_file(destination);
+        return Err(ComponentManagerError::PackageTooLarge);
+    }
     output.sync_all()?;
     Ok(())
 }
