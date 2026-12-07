@@ -87,7 +87,7 @@ mod tests {
                     used_bytes: 60,
                 }],
                 gpu: GpuResourceSnapshot {
-                    detected: false,
+                    detected: None,
                     telemetry_available: false,
                     note: "GPU telemetry unavailable in test provider.",
                 },
