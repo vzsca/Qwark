@@ -1122,11 +1122,17 @@ async fn ui_index() -> Html<&'static str> {
 }
 
 async fn ui_css() -> impl IntoResponse {
-    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], include_str!("../../../ui/app.css"))
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        include_str!("../../../ui/app.css"),
+    )
 }
 
 async fn ui_js() -> impl IntoResponse {
-    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../../../ui/app.js"))
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("../../../ui/app.js"),
+    )
 }
 
 async fn health() -> Json<serde_json::Value> {
