@@ -192,19 +192,6 @@ impl AuditLog {
         Ok(file)
     }
 
-    fn open_log_read(&self) -> Result<File, AuditError> {
-        let mut options = OpenOptions::new();
-        options.read(true);
-        configure_no_follow(&mut options);
-        let file = options.open(&self.path)?;
-        let metadata = validate_regular_file(&file)?;
-        if metadata.len() > MAX_LOG_BYTES {
-            return Err(AuditError::InvalidLog(
-                "log exceeds the 64 MiB limit".into(),
-            ));
-        }
-        Ok(file)
-    }
 
     pub fn append(&self, event: &AuditEvent) -> Result<(), AuditError> {
         event.validate()?;
