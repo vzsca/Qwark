@@ -329,6 +329,32 @@ mod tests {
     }
 
     #[test]
+    fn enforces_per_component_pending_request_limit() {
+        let (audit, path) = audit_log();
+        let queue = ApprovalQueue::new(audit);
+        for index in 0..MAX_PENDING_PER_COMPONENT {
+            queue.request(
+                "demo-tool",
+                Permission::Network,
+                &format!("Request {index}"),
+                serde_json::json!({"index": index}),
+                60_000,
+            ).unwrap();
+        }
+        assert!(matches!(
+            queue.request(
+                "demo-tool",
+                Permission::Network,
+                "One too many",
+                serde_json::Value::Null,
+                60_000,
+            ),
+            Err(ApprovalError::InvalidRequest(_))
+        ));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
     fn rejects_unbounded_expiry_and_empty_summaries() {
         let (audit, path) = audit_log();
         let queue = ApprovalQueue::new(audit);
