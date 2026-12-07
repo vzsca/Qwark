@@ -35,7 +35,14 @@ impl ResourceVector {
     }
 
     fn is_valid_request(self) -> bool {
-        self.cpu_millis > 0 && self.memory_bytes > 0 && self.pids > 0
+        self.cpu_millis > 0
+            && self.cpu_millis <= 1_000_000
+            && self.memory_bytes > 0
+            && self.memory_bytes <= (1_u64 << 50)
+            && self.storage_bytes <= (1_u64 << 60)
+            && self.pids > 0
+            && self.pids <= 1_000_000
+            && self.gpu_memory_bytes <= (1_u64 << 50)
     }
 
     fn saturating_sub(self, other: Self) -> Self {
