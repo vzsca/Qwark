@@ -10,6 +10,7 @@ use fs2::FileExt;
 use thiserror::Error;
 
 use crate::{
+    file_security::{configure_no_follow, validate_regular_file},
     manifest::{ComponentManifest, MAX_MANIFEST_BYTES, parse_manifest, valid_id},
     permission_store::{PermissionStore, PermissionStoreError},
 };
@@ -85,12 +86,11 @@ impl ComponentManager {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
+            options.mode(0o600);
         }
+        configure_no_follow(&mut options);
         let file = options.open(&lock_path)?;
-        let metadata = file.metadata()?;
+        let metadata = validate_regular_file(&file)?;
         if !metadata.is_file() {
             return Err(ComponentManagerError::Io(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -437,13 +437,13 @@ fn read_bounded_file(path: &Path, limit: u64) -> Result<String, ComponentManager
     }
     let mut options = fs::OpenOptions::new();
     options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
+    configure_no_follow(&mut options);
     let file = options.open(path)?;
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    let opened_metadata = validate_regular_file(&file)?;
+    if opened_metadata.len() > limit {
+        return Err(ComponentManagerError::ManifestTooLarge);
+    }
+    let mut bytes = Vec::with_capacity(opened_metadata.len() as usize);
     file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
         return Err(ComponentManagerError::ManifestTooLarge);
@@ -475,12 +475,12 @@ fn copy_regular_file(
     }
     let mut source_options = fs::OpenOptions::new();
     source_options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        source_options.custom_flags(libc::O_NOFOLLOW);
-    }
+    configure_no_follow(&mut source_options);
     let input = source_options.open(source)?;
+    let opened_metadata = validate_regular_file(&input)?;
+    if opened_metadata.len() != expected_len {
+        return Err(ComponentManagerError::PackageTooLarge);
+    }
     let mut destination_options = fs::OpenOptions::new();
     destination_options.write(true).create_new(true);
     #[cfg(unix)]
@@ -488,6 +488,7 @@ fn copy_regular_file(
         use std::os::unix::fs::OpenOptionsExt;
         destination_options.mode(0o600);
     }
+    configure_no_follow(&mut destination_options);
     let mut output = destination_options.open(destination)?;
     let copied = io::copy(&mut input.take(expected_len.saturating_add(1)), &mut output)?;
     if copied != expected_len {
