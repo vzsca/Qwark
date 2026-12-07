@@ -421,7 +421,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
                     app_storage,
                     app_paths,
                     operator_sessions,
-                )?,
+                )
+                .map_err(io::Error::other)?,
             )
             .await?;
         }
