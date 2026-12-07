@@ -5,6 +5,7 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::Arc,
 };
 
 use sic_core::{
@@ -218,6 +219,14 @@ async fn run() -> Result<(), Box<dyn Error>> {
             }
             tracing::info!(count = registry.len(), path = %components_directory.display(), "Component registry loaded");
 
+            let data_directory = components_directory
+                .parent()
+                .ok_or_else(|| io::Error::other("component directory has no parent"))?;
+            std::fs::create_dir_all(data_directory)?;
+            let permissions = Arc::new(PermissionStore::open(data_directory.join("permissions.json"))?);
+            permissions.reconcile_components(&registry.list())?;
+            tracing::info!("Persistent component permissions reconciled with the installed catalogue");
+
             let runtime_path = runtime_config_path()?;
             let runtime_config = RuntimeConfig::load(&runtime_path)?;
             tracing::info!(path = %runtime_path.display(), "Runtime configuration loaded");
@@ -228,10 +237,11 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
             axum::serve(
                 listener,
-                api::router_with_runtime_config_and_component_root(
+                api::router_with_runtime_config_and_component_root_and_permissions(
                     registry,
                     runtime_config,
                     components_directory,
+                    permissions,
                 ),
             )
             .await?;
