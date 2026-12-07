@@ -31,3 +31,14 @@ The server binds to `127.0.0.1:4317` only.
 - `GET /v1/components`: discovered and validated component manifests.
 
 This API is read-only. Authentication, mutation routes and remote binding must not be added until an explicit security design exists.
+
+
+## Permissions
+
+`PermissionSet` represents operator grants and starts empty. A component manifest only declares requested permissions; loading it does not grant anything. The core must obtain an explicit grant before allowing a protected operation.
+
+## Initial Docker adapter
+
+The first adapter uses the Docker CLI without invoking a shell. It supports engine health detection, container listing, and start/stop by validated hexadecimal container ID. Start and stop require an explicit `container_management` grant.
+
+Lifecycle methods are deliberately not exposed through HTTP yet. The local API remains read-only until authentication, request-origin protection, confirmation flows and audit logging are designed. The adapter is an initial integration, not a complete container sandbox: Docker daemon access is highly privileged, so a later hardening pass must define safe container creation defaults, resource limits, mounts, capabilities, network policy and image provenance.
