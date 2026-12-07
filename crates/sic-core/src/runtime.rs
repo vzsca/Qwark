@@ -896,7 +896,7 @@ impl PodmanRuntime {
             ));
         }
         let mut command = Command::new(&self.executable);
-        command_environment(&mut command);
+        command_environment(&mut command, &self.executable);
         let mut child = command
             .stdin(Stdio::null())
             .arg("info")
