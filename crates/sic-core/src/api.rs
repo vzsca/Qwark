@@ -275,11 +275,21 @@ pub fn router_with_storage(
         .map_err(|error| format!("could not initialize runtime audit log: {error}"))?;
     let approvals = Arc::new(ApprovalQueue::new(audit.clone()));
     let host = SystemHostResourceProvider.snapshot();
+    let available_memory = if host.memory_available_bytes > 0 {
+        host.memory_available_bytes.min(host.memory_total_bytes.max(1))
+    } else {
+        host.memory_total_bytes.max(1)
+    };
     let capacity = ResourceVector {
+        // Leave CPU and memory headroom for the OS, UI and always-on Core.
         cpu_millis: (host.cpu_logical_threads.max(1) as u64)
-            .saturating_mul(1_000)
+            .saturating_mul(750)
             .min(1_000_000),
-        memory_bytes: host.memory_total_bytes.clamp(1, 1_u64 << 50),
+        memory_bytes: available_memory
+            .saturating_mul(3)
+            .checked_div(4)
+            .unwrap_or(1)
+            .clamp(1, 1_u64 << 50),
         storage_bytes: host
             .disks
             .iter()
