@@ -35,7 +35,7 @@ use crate::{
     runtime::{ContainerRuntimeAdapter, DockerRuntime, RuntimeInfo},
     runtime_config::RuntimeConfig,
     runtime_manager::RuntimeManager,
-    storage::{AppPaths, AppStorage, Conversation, Message, ModelRecord},
+    storage::{AppPaths, AppStorage, Conversation, ModelRecord},
 };
 
 #[derive(Clone)]
