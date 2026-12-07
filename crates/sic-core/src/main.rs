@@ -87,8 +87,6 @@ fn component_root() -> Result<PathBuf, Box<dyn Error>> {
 }
 
 fn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
-    let manager = ComponentManager::new(component_root()?);
-
     match command {
         ComponentsCommand::Help => {
             println!(
@@ -100,6 +98,7 @@ fn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
             );
         }
         ComponentsCommand::List => {
+            let manager = ComponentManager::new(component_root()?);
             let components = manager.list()?;
             if components.is_empty() {
                 println!("No components installed.");
@@ -113,6 +112,7 @@ fn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
             }
         }
         ComponentsCommand::Install(source) => {
+            let manager = ComponentManager::new(component_root()?);
             let installed = manager.install(Path::new(&source))?;
             println!(
                 "Installed {} {} into {}",
@@ -125,10 +125,12 @@ fn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
             let root = component_root()?;
             let data_directory = root.parent().ok_or_else(|| io::Error::other("component directory has no parent"))?;
             let permissions = PermissionStore::open(data_directory.join("permissions.json"))?;
+            let manager = ComponentManager::new(root);
             manager.uninstall_with_permission_store(&id, &permissions)?;
             println!("Uninstalled {id} and revoked its stored permissions");
         }
         ComponentsCommand::Order => {
+            let manager = ComponentManager::new(component_root()?);
             for id in manager.installation_order()? {
                 println!("{id}");
             }
