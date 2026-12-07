@@ -166,9 +166,14 @@ impl ApprovalQueue {
 
     pub fn deny(&self, id: &str, actor: &str) -> Result<bool, ApprovalError> {
         if actor.trim().is_empty() || actor.len() > 128 {
-            return Err(ApprovalError::InvalidRequest("invalid approval actor".into()));
+            return Err(ApprovalError::InvalidRequest(
+                "invalid approval actor".into(),
+            ));
         }
-        let mut pending = self.pending.lock().map_err(|_| ApprovalError::LockPoisoned)?;
+        let mut pending = self
+            .pending
+            .lock()
+            .map_err(|_| ApprovalError::LockPoisoned)?;
         let Some(record) = pending.get(id) else {
             return Ok(false);
         };
@@ -190,7 +195,10 @@ impl ApprovalQueue {
 
     /// Consumes an approved action exactly once. Expired or pending requests return None.
     pub fn take_approved(&self, id: &str) -> Result<Option<ApprovedAction>, ApprovalError> {
-        let mut pending = self.pending.lock().map_err(|_| ApprovalError::LockPoisoned)?;
+        let mut pending = self
+            .pending
+            .lock()
+            .map_err(|_| ApprovalError::LockPoisoned)?;
         let Some(record) = pending.get(id) else {
             return Ok(None);
         };
