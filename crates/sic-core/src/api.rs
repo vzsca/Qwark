@@ -200,10 +200,7 @@ impl ApiState {
         let provider = Arc::clone(&self.host_resources);
         let cache = Arc::downgrade(&self.host_resource_cache);
         handle.spawn(async move {
-            loop {
-                let Some(cache) = cache.upgrade() else {
-                    break;
-                };
+            while let Some(cache) = cache.upgrade() {
                 let provider = Arc::clone(&provider);
                 match tokio::task::spawn_blocking(move || provider.snapshot()).await {
                     Ok(snapshot) => *cache.write().await = Some(snapshot),
@@ -666,7 +663,7 @@ mod tests {
     #[tokio::test]
     async fn host_resource_state_uses_the_injected_provider() {
         let state = ApiState::with_host_resources(Registry::default(), MockHostResourceProvider);
-        let snapshot = state.host_resources();
+        let snapshot = state.host_resources.snapshot();
         assert_eq!(snapshot.cpu_logical_threads, 8);
         assert_eq!(snapshot.memory_available_bytes, 10_000);
         assert_eq!(snapshot.disks[0].used_bytes, 60);
