@@ -35,6 +35,9 @@ pub struct ComponentManifest {
     pub runtime: RuntimeKind,
     #[serde(default)]
     pub permissions: Vec<Permission>,
+    /// Component IDs that must already be installed before this component.
+    #[serde(default)]
+    pub dependencies: Vec<String>,
 }
 
 impl ComponentManifest {
@@ -46,15 +49,7 @@ impl ComponentManifest {
             ));
         }
 
-        if self.id.is_empty()
-            || self.id.len() > 64
-            || !self.id.bytes().all(|byte| {
-                byte.is_ascii_lowercase()
-                    || byte.is_ascii_digit()
-                    || byte == b'-'
-            })
-            || !self.id.bytes().next().is_some_and(|byte| byte.is_ascii_lowercase())
-        {
+        if !valid_id(&self.id) {
             return Err("id must start with a lowercase letter and contain only lowercase letters, digits or hyphens (max 64 characters)".into());
         }
 
@@ -75,8 +70,32 @@ impl ComponentManifest {
             return Err("permissions must not contain duplicates".into());
         }
 
+        let mut dependencies = self.dependencies.clone();
+        for dependency in &dependencies {
+            if !valid_id(dependency) {
+                return Err(format!("invalid dependency component ID '{dependency}'"));
+            }
+            if dependency == &self.id {
+                return Err("a component cannot depend on itself".into());
+            }
+        }
+        dependencies.sort();
+        dependencies.dedup();
+        if dependencies.len() != self.dependencies.len() {
+            return Err("dependencies must not contain duplicates".into());
+        }
+
         Ok(())
     }
+}
+
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+        })
+        && id.bytes().next().is_some_and(|byte| byte.is_ascii_lowercase())
 }
 
 #[cfg(test)]
@@ -93,6 +112,7 @@ mod tests {
             kind: ComponentKind::Tool,
             runtime: RuntimeKind::Docker,
             permissions: vec![Permission::Network],
+            dependencies: vec![],
         }
     }
 
@@ -105,6 +125,13 @@ mod tests {
     fn rejects_invalid_component_id() {
         let mut manifest = sample();
         manifest.id = "../unsafe".into();
+        assert!(manifest.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_self_dependency() {
+        let mut manifest = sample();
+        manifest.dependencies.push(manifest.id.clone());
         assert!(manifest.validate().is_err());
     }
 }
