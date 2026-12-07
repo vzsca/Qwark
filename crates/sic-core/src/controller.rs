@@ -1,6 +1,5 @@
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
@@ -27,6 +26,8 @@ pub enum ControllerError {
     Runtime(#[from] RuntimeError),
     #[error("model manager error: {0}")]
     ModelManager(#[from] crate::model_manager::ModelManagerError),
+    #[error("model manager worker failed: {0}")]
+    ModelManagerTask(#[from] tokio::task::JoinError),
     #[error("resource manager error: {0}")]
     Resource(#[from] ResourceError),
     #[error("resource lease tracking lock is poisoned")]
@@ -374,14 +375,20 @@ impl RuntimeController {
         component_id: &str,
         profile: &crate::workload::WorkloadProfile,
         model_id: &str,
-        model_file: PathBuf,
+        model_manager: crate::model_manager::ModelManager,
     ) -> Result<ExecutionResult<String>, ControllerError> {
         let expected =
             json!({"operation":"create_inference_container","profile":profile,"model_id":model_id});
         let approved = self.consume(approval_id, component_id, &expected).await?;
         let permissions = self.current_grants_async(component_id).await?;
-        // The API resolves this path from Core-owned storage after approval;
-        // the runtime adapter revalidates its canonical location before mounting.
+        let model_id_owned = model_id.to_owned();
+        let model_file = tokio::task::spawn_blocking(move || {
+            model_manager.model_file_path(&model_id_owned)
+        })
+        .await??;
+        // Resolve the model path only after consuming the exact approval ticket.
+        // Filesystem work stays off Tokio workers; the runtime adapter revalidates
+        // the canonical location immediately before mounting.
         let lease = self.resources.reserve(ResourceRequest {
             component_id: component_id.to_owned(),
             resources: crate::resource_manager::ResourceVector {
@@ -1074,7 +1081,7 @@ mod tests {
                         ..profile.clone()
                     },
                     &model.id,
-                    model_manager.model_file_path(&model.id).unwrap(),
+                    model_manager.clone(),
                 )
                 .await,
             Err(ControllerError::ApprovalMismatch)
@@ -1101,7 +1108,7 @@ mod tests {
                     "controller-test",
                     &profile,
                     "different-model",
-                    model_manager.model_file_path(&model.id).unwrap(),
+                    model_manager.clone(),
                 )
                 .await,
             Err(ControllerError::ApprovalMismatch)
