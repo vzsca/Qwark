@@ -62,12 +62,14 @@ impl RuntimeManager {
                     health: RuntimeHealth::Degraded,
                     capabilities: adapter.capabilities(),
                     detail: Some(error.to_string()),
+                    diagnostic: Some("runtime_probe_failed".into()),
                 },
                 Err(_) => RuntimeInfo {
                     kind,
                     health: RuntimeHealth::Degraded,
                     capabilities: adapter.capabilities(),
                     detail: Some("runtime health probe exceeded 3 seconds".into()),
+                    diagnostic: Some("probe_timeout".into()),
                 },
             };
             results.push(info);
@@ -121,6 +123,7 @@ mod tests {
                 health: self.health.clone(),
                 capabilities: self.capabilities(),
                 detail: Some("mock runtime".into()),
+                diagnostic: None,
             })
         }
     }
