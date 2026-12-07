@@ -52,6 +52,7 @@ struct ApprovalRecord {
     expires_at: Instant,
 }
 
+#[allow(dead_code)]
 pub(crate) struct ApprovalQueue {
     pending: Mutex<BTreeMap<String, ApprovalRecord>>,
     audit: AuditLog,
@@ -242,6 +243,7 @@ impl ApprovalQueue {
         }))
     }
 
+    #[allow(dead_code)]
     pub(crate) fn list_pending(&self) -> Result<Vec<PendingApproval>, ApprovalError> {
         let mut pending = self
             .pending
