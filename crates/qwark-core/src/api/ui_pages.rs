@@ -1,3 +1,5 @@
+use super::ApiState;
+
 use axum::{
     Router,
     extract::Path,
@@ -6,8 +8,8 @@ use axum::{
     routing::get,
 };
 
-pub fn router() -> Router {
-    Router::new()
+pub fn router() -> Router<ApiState> {
+    Router::<ApiState>::new()
         .route("/dashboard", get(dashboard))
         .route("/signin", get(signin))
         .route("/settings", get(settings))
