@@ -55,7 +55,8 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
         }
         Some("models") => {
             let command = match args.get(1).map(String::as_str) {
-                None | Some("--help" | "-h" | "help") if args.len() <= 2 => ModelsCommand::Help,
+                None => ModelsCommand::Help,
+                Some("--help" | "-h" | "help") if args.len() == 2 => ModelsCommand::Help,
                 Some("list") if args.len() == 2 => ModelsCommand::List,
                 Some("remove") if args.len() == 3 => ModelsCommand::Remove(args[2].clone()),
                 Some("import") if args.len() == 4 => ModelsCommand::Import {
