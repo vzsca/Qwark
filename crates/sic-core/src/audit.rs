@@ -323,7 +323,7 @@ fn verify_contents(contents: &str) -> Result<(u64, String), AuditError> {
 fn hash_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut output = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
+    for &byte in Sha256::digest(bytes).iter() {
         output.push(HEX[(byte >> 4) as usize] as char);
         output.push(HEX[(byte & 0x0f) as usize] as char);
     }
