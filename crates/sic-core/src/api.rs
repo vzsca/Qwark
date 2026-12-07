@@ -499,7 +499,7 @@ async fn protect_local_api(
     let request_timeout = if path.contains("/messages") || path.ends_with("/start/execute") {
         Duration::from_secs(5 * 60 + 30)
     } else if path.ends_with("/execute") {
-        Duration::from_secs(40)
+        Duration::from_secs(75)
     } else {
         Duration::from_secs(10)
     };
