@@ -1,0 +1,352 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io,
+    path::{Path, PathBuf},
+};
+
+use thiserror::Error;
+
+use crate::manifest::{valid_id, ComponentManifest};
+
+const MAX_PACKAGE_FILES: usize = 2_048;
+const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
+
+#[derive(Debug, Error)]
+pub enum ComponentManagerError {
+    #[error("filesystem operation failed: {0}")]
+    Io(#[from] io::Error),
+    #[error("invalid component manifest: {0}")]
+    InvalidManifest(String),
+    #[error("component '{0}' is already installed")]
+    AlreadyInstalled(String),
+    #[error("dependency '{dependency}' required by '{component}' is not installed")]
+    MissingDependency { component: String, dependency: String },
+    #[error("dependency cycle detected: {0}")]
+    DependencyCycle(String),
+    #[error("component '{component}' is required by installed component '{dependent}'")]
+    InUse { component: String, dependent: String },
+    #[error("component package contains a symbolic link or unsupported file type: {0}")]
+    UnsupportedEntry(PathBuf),
+    #[error("component package exceeds the installation size or file-count limit")]
+    PackageTooLarge,
+    #[error("component package source and installation destination must be separate")]
+    InvalidSource,
+    #[error("component '{0}' is not installed")]
+    NotInstalled(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct InstalledComponent {
+    pub manifest: ComponentManifest,
+    pub directory: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub struct ComponentManager {
+    root: PathBuf,
+}
+
+impl ComponentManager {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Installs a local package directory. The package is copied to a staging
+    /// directory and atomically renamed only after validation and copy succeed.
+    /// No component code is executed and no permission is granted.
+    pub fn install(&self, source: &Path) -> Result<InstalledComponent, ComponentManagerError> {
+        let source = source.canonicalize()?;
+        if !source.is_dir() {
+            return Err(ComponentManagerError::InvalidSource);
+        }
+
+        fs::create_dir_all(&self.root)?;
+        let root = self.root.canonicalize()?;
+        if source.starts_with(&root) || root.starts_with(&source) {
+            return Err(ComponentManagerError::InvalidSource);
+        }
+
+        let manifest_path = source.join("component.yaml");
+        let manifest_text = fs::read_to_string(&manifest_path)?;
+        let manifest: ComponentManifest = serde_yaml::from_str(&manifest_text)
+            .map_err(|error| ComponentManagerError::InvalidManifest(error.to_string()))?;
+        manifest
+            .validate()
+            .map_err(ComponentManagerError::InvalidManifest)?;
+
+        let installed = self.list()?;
+        if installed.contains_key(&manifest.id) {
+            return Err(ComponentManagerError::AlreadyInstalled(manifest.id));
+        }
+
+        for dependency in &manifest.dependencies {
+            if !installed.contains_key(dependency) {
+                return Err(ComponentManagerError::MissingDependency {
+                    component: manifest.id.clone(),
+                    dependency: dependency.clone(),
+                });
+            }
+        }
+
+        let destination = root.join(&manifest.id);
+        let staging = root.join(format!(".{}.installing", manifest.id));
+        if destination.exists() || staging.exists() {
+            return Err(ComponentManagerError::AlreadyInstalled(manifest.id));
+        }
+
+        fs::create_dir(&staging)?;
+        let mut budget = CopyBudget::default();
+        if let Err(error) = copy_package(&source, &staging, &mut budget) {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(error);
+        }
+
+        if let Err(error) = fs::rename(&staging, &destination) {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(error.into());
+        }
+
+        Ok(InstalledComponent {
+            manifest,
+            directory: destination,
+        })
+    }
+
+    pub fn list(&self) -> Result<BTreeMap<String, InstalledComponent>, ComponentManagerError> {
+        let mut components = BTreeMap::new();
+        if !self.root.exists() {
+            return Ok(components);
+        }
+
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !valid_id(&name) {
+                continue;
+            }
+            let path = entry.path().join("component.yaml");
+            if !path.is_file() {
+                continue;
+            }
+            let contents = fs::read_to_string(&path)?;
+            let manifest: ComponentManifest = serde_yaml::from_str(&contents)
+                .map_err(|error| ComponentManagerError::InvalidManifest(error.to_string()))?;
+            manifest
+                .validate()
+                .map_err(ComponentManagerError::InvalidManifest)?;
+            if manifest.id != name {
+                continue;
+            }
+            components.insert(
+                name,
+                InstalledComponent {
+                    manifest,
+                    directory: entry.path(),
+                },
+            );
+        }
+        Ok(components)
+    }
+
+    /// Returns dependencies before dependents. It fails on missing dependencies
+    /// and cycles instead of returning a partially ordered result.
+    pub fn installation_order(&self) -> Result<Vec<String>, ComponentManagerError> {
+        let installed = self.list()?;
+        let mut visited = BTreeSet::new();
+        let mut visiting = BTreeSet::new();
+        let mut order = Vec::new();
+
+        fn visit(
+            id: &str,
+            installed: &BTreeMap<String, InstalledComponent>,
+            visited: &mut BTreeSet<String>,
+            visiting: &mut BTreeSet<String>,
+            order: &mut Vec<String>,
+        ) -> Result<(), ComponentManagerError> {
+            if visited.contains(id) {
+                return Ok(());
+            }
+            if !visiting.insert(id.to_owned()) {
+                return Err(ComponentManagerError::DependencyCycle(id.to_owned()));
+            }
+
+            let component = installed
+                .get(id)
+                .ok_or_else(|| ComponentManagerError::NotInstalled(id.to_owned()))?;
+
+            for dependency in &component.manifest.dependencies {
+                if !installed.contains_key(dependency) {
+                    return Err(ComponentManagerError::MissingDependency {
+                        component: id.to_owned(),
+                        dependency: dependency.clone(),
+                    });
+                }
+                visit(dependency, installed, visited, visiting, order)?;
+            }
+
+            visiting.remove(id);
+            visited.insert(id.to_owned());
+            order.push(id.to_owned());
+            Ok(())
+        }
+
+        for id in installed.keys() {
+            visit(id, &installed, &mut visited, &mut visiting, &mut order)?;
+        }
+        Ok(order)
+    }
+
+    pub fn uninstall(&self, id: &str) -> Result<(), ComponentManagerError> {
+        if !valid_id(id) {
+            return Err(ComponentManagerError::NotInstalled(id.to_owned()));
+        }
+        let installed = self.list()?;
+        if !installed.contains_key(id) {
+            return Err(ComponentManagerError::NotInstalled(id.to_owned()));
+        }
+
+        if let Some(dependent) = installed.values().find(|component| {
+            component.manifest.dependencies.iter().any(|dependency| dependency == id)
+        }) {
+            return Err(ComponentManagerError::InUse {
+                component: id.to_owned(),
+                dependent: dependent.manifest.id.clone(),
+            });
+        }
+
+        fs::remove_dir_all(self.root.join(id))?;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct CopyBudget {
+    files: usize,
+    bytes: u64,
+}
+
+fn copy_package(
+    source: &Path,
+    destination: &Path,
+    budget: &mut CopyBudget,
+) -> Result<(), ComponentManagerError> {
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let target = destination.join(entry.file_name());
+
+        if file_type.is_symlink() {
+            return Err(ComponentManagerError::UnsupportedEntry(entry.path()));
+        } else if file_type.is_dir() {
+            fs::create_dir(&target)?;
+            copy_package(&entry.path(), &target, budget)?;
+        } else if file_type.is_file() {
+            budget.files += 1;
+            budget.bytes = budget.bytes.saturating_add(entry.metadata()?.len());
+            if budget.files > MAX_PACKAGE_FILES || budget.bytes > MAX_PACKAGE_BYTES {
+                return Err(ComponentManagerError::PackageTooLarge);
+            }
+            fs::copy(entry.path(), target)?;
+        } else {
+            return Err(ComponentManagerError::UnsupportedEntry(entry.path()));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("sic-{label}-{}-{nonce}", std::process::id()))
+    }
+
+    fn write_package(root: &Path, id: &str, dependencies: &[&str]) -> PathBuf {
+        let package = root.join(format!("src-{id}"));
+        fs::create_dir_all(&package).unwrap();
+        let deps = if dependencies.is_empty() {
+            "[]".to_owned()
+        } else {
+            format!(
+                "[{}]",
+                dependencies
+                    .iter()
+                    .map(|dependency| format!("'{dependency}'"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        let manifest = format!(
+            "api_version: sic/v1\nid: {id}\nname: {id}\nversion: 0.1.0\ndescription: test\nkind: tool\nruntime: remote\npermissions: []\ndependencies: {deps}\n"
+        );
+        fs::write(package.join("component.yaml"), manifest).unwrap();
+        package
+    }
+
+    #[test]
+    fn installs_package_and_lists_it() {
+        let base = temp_dir("install");
+        let source = write_package(&base, "base-tool", &[]);
+        let manager = ComponentManager::new(base.join("installed"));
+        let installed = manager.install(&source).unwrap();
+        assert_eq!(installed.manifest.id, "base-tool");
+        assert!(manager.list().unwrap().contains_key("base-tool"));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn refuses_missing_dependencies() {
+        let base = temp_dir("missing");
+        let source = write_package(&base, "addon-tool", &["base-tool"]);
+        let manager = ComponentManager::new(base.join("installed"));
+        assert!(matches!(
+            manager.install(&source),
+            Err(ComponentManagerError::MissingDependency { .. })
+        ));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn orders_dependencies_before_dependents() {
+        let base = temp_dir("order");
+        let manager = ComponentManager::new(base.join("installed"));
+        let base_package = write_package(&base, "base-tool", &[]);
+        manager.install(&base_package).unwrap();
+        let addon_package = write_package(&base, "addon-tool", &["base-tool"]);
+        manager.install(&addon_package).unwrap();
+        assert_eq!(
+            manager.installation_order().unwrap(),
+            vec!["base-tool".to_owned(), "addon-tool".to_owned()]
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn prevents_uninstalling_a_required_dependency() {
+        let base = temp_dir("uninstall");
+        let manager = ComponentManager::new(base.join("installed"));
+        let base_package = write_package(&base, "base-tool", &[]);
+        manager.install(&base_package).unwrap();
+        let addon_package = write_package(&base, "addon-tool", &["base-tool"]);
+        manager.install(&addon_package).unwrap();
+        assert!(matches!(
+            manager.uninstall("base-tool"),
+            Err(ComponentManagerError::InUse { .. })
+        ));
+        fs::remove_dir_all(base).unwrap();
+    }
+}
