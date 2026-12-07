@@ -14,6 +14,7 @@ use crate::{
     runtime::{
         ContainerCreateSpec, ContainerRuntimeAdapter, ContainerSummary, DockerRuntime, RuntimeError,
     },
+    storage::{AppStorage, ManagedContainerRecord, StorageError},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -30,6 +31,8 @@ pub enum ControllerError {
     ModelManagerTask(tokio::task::JoinError),
     #[error("resource manager error: {0}")]
     Resource(#[from] ResourceError),
+    #[error("storage error: {0}")]
+    Storage(#[from] StorageError),
     #[error("resource lease tracking lock is poisoned")]
     ResourceLeaseLockPoisoned,
     #[error("inference endpoint tracking lock is poisoned")]
@@ -92,6 +95,7 @@ pub(crate) struct RuntimeController {
     approvals: Arc<ApprovalQueue>,
     audit: AuditLog,
     resources: Arc<ResourceManager>,
+    storage: Option<AppStorage>,
     container_leases: Mutex<BTreeMap<String, String>>,
     inference_endpoints: Mutex<BTreeMap<String, String>>,
     model_containers: Mutex<BTreeMap<String, String>>,
@@ -112,10 +116,61 @@ impl RuntimeController {
             approvals,
             audit,
             resources,
+            storage: None,
             container_leases: Mutex::new(BTreeMap::new()),
             inference_endpoints: Mutex::new(BTreeMap::new()),
             model_containers: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    pub(crate) fn with_storage(mut self, storage: AppStorage) -> Self {
+        self.storage = Some(storage);
+        self
+    }
+
+    /// Rebuild in-memory resource reservations and model ownership from the
+    /// durable registry, but only for containers still present in Docker.
+    /// Inference endpoints are intentionally not trusted across restarts; a
+    /// verified start operation must repopulate them before chat can use them.
+    pub(crate) async fn reconcile_managed_containers(&self) -> Result<(), ControllerError> {
+        let Some(storage) = &self.storage else {
+            return Ok(());
+        };
+        let records = storage.list_managed_containers()?;
+        let mut containers_by_component = BTreeMap::new();
+        for record in &records {
+            if !containers_by_component.contains_key(&record.component_id) {
+                let containers = self.runtime.list_containers(&record.component_id).await?;
+                let ids = containers.into_iter().map(|container| container.id).collect::<std::collections::BTreeSet<_>>();
+                containers_by_component.insert(record.component_id.clone(), ids);
+            }
+        }
+
+        for record in records {
+            let exists = containers_by_component
+                .get(&record.component_id)
+                .is_some_and(|ids| ids.contains(&record.container_id));
+            if !exists {
+                storage.delete_managed_container(&record.container_id)?;
+                continue;
+            }
+
+            let lease = self.resources.reserve(ResourceRequest {
+                component_id: record.component_id.clone(),
+                resources: record.resources,
+            })?;
+            self.container_leases
+                .lock()
+                .map_err(|_| ControllerError::ResourceLeaseLockPoisoned)?
+                .insert(record.container_id.clone(), lease.id);
+            if let Some(model_id) = record.model_id {
+                self.model_containers
+                    .lock()
+                    .map_err(|_| ControllerError::InferenceEndpointLockPoisoned)?
+                    .insert(model_id, record.container_id);
+            }
+        }
+        Ok(())
     }
 
     pub(crate) async fn list_containers(
@@ -346,12 +401,18 @@ impl RuntimeController {
                         });
                     }
                 }
+                let persistence_warning = self.persist_managed_container(
+                    &container_id,
+                    component_id,
+                    None,
+                    spec.resources,
+                );
                 let audit_warning = self
                     .audit_execution_result(&approved, "create_container", "success")
                     .await;
                 Ok(ExecutionResult {
                     value: container_id,
-                    audit_warning,
+                    audit_warning: audit_warning.or(persistence_warning),
                 })
             }
             Err(error) => {
@@ -463,12 +524,24 @@ impl RuntimeController {
                             .to_owned(),
                     ),
                 };
+                let persistence_warning = self.persist_managed_container(
+                    &container_id,
+                    component_id,
+                    Some(model_id),
+                    crate::resource_manager::ResourceVector {
+                        cpu_millis: u64::from(profile.cpu_millis),
+                        memory_bytes: profile.memory_bytes,
+                        storage_bytes: 0,
+                        pids: u64::from(profile.pids_limit),
+                        gpu_memory_bytes: 0,
+                    },
+                );
                 let audit_warning = self
                     .audit_execution_result(&approved, "create_inference_container", "success")
                     .await;
                 Ok(ExecutionResult {
                     value: container_id,
-                    audit_warning: audit_warning.or(mapping_warning),
+                    audit_warning: audit_warning.or(mapping_warning).or(persistence_warning),
                 })
             }
             Err(error) => {
@@ -624,6 +697,13 @@ impl RuntimeController {
                             warning = Some("container was removed but resource lease tracking is unavailable because its lock is poisoned".into());
                         }
                     }
+                    if let Some(storage) = &self.storage
+                        && let Err(error) = storage.delete_managed_container(container_id)
+                    {
+                        warning = Some(format!(
+                            "container was removed but its durable registry entry could not be deleted: {error}"
+                        ));
+                    }
                 }
                 let audit_warning = self
                     .audit_execution_result(&approved, operation.as_str(), "success")
@@ -691,6 +771,28 @@ impl RuntimeController {
             Some(container_id) => self.inference_endpoint(&container_id),
             None => Ok(None),
         }
+    }
+
+    fn persist_managed_container(
+        &self,
+        container_id: &str,
+        component_id: &str,
+        model_id: Option<&str>,
+        resources: crate::resource_manager::ResourceVector,
+    ) -> Option<String> {
+        let storage = self.storage.as_ref()?;
+        let record = ManagedContainerRecord {
+            container_id: container_id.to_owned(),
+            component_id: component_id.to_owned(),
+            model_id: model_id.map(str::to_owned),
+            resources,
+            created_at: String::new(),
+        };
+        storage.upsert_managed_container(&record).err().map(|error| {
+            format!(
+                "container was created but its ownership and resource reservation could not be persisted: {error}"
+            )
+        })
     }
 
     fn has_container_lease(&self, container_id: &str) -> Result<bool, ControllerError> {
