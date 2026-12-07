@@ -20,7 +20,10 @@ use axum::{
     },
     routing::{get, post},
 };
-use tokio::{io::AsyncWriteExt, sync::{RwLock, Semaphore, watch}};
+use tokio::{
+    io::AsyncWriteExt,
+    sync::{RwLock, Semaphore, watch},
+};
 use uuid::Uuid;
 
 const MAX_MODEL_UPLOAD_BYTES: usize = 64 * 1024 * 1024 * 1024;
@@ -425,7 +428,10 @@ fn router_with_state(state: ApiState) -> Router {
         )
         .route("/v1/components", get(list_components))
         .route("/v1/models", get(list_models))
-        .route("/v1/models/import", post(import_model).layer(DefaultBodyLimit::max(MAX_MODEL_UPLOAD_BYTES)))
+        .route(
+            "/v1/models/import",
+            post(import_model).layer(DefaultBodyLimit::max(MAX_MODEL_UPLOAD_BYTES)),
+        )
         .route("/v1/models/{model_id}/container", get(model_container))
         .route("/v1/host/resources", get(host_resources))
         .route("/v1/runtimes", get(runtime_status))
@@ -1165,25 +1171,58 @@ async fn import_model(
         let mut uploaded_name: Option<String> = None;
         let mut output: Option<tokio::fs::File> = None;
         let mut total_bytes = 0_u64;
-        while let Some(field) = multipart.next_field().await.map_err(|_| StatusCode::BAD_REQUEST)? {
+        while let Some(field) = multipart
+            .next_field()
+            .await
+            .map_err(|_| StatusCode::BAD_REQUEST)?
+        {
             let field_name = field.name().map(str::to_owned);
             match field_name.as_deref() {
-                Some("name") => display_name = Some(field.text().await.map_err(|_| StatusCode::BAD_REQUEST)?),
-                Some("license") => license = Some(field.text().await.map_err(|_| StatusCode::BAD_REQUEST)?),
+                Some("name") => {
+                    display_name = Some(field.text().await.map_err(|_| StatusCode::BAD_REQUEST)?)
+                }
+                Some("license") => {
+                    license = Some(field.text().await.map_err(|_| StatusCode::BAD_REQUEST)?)
+                }
                 Some("file") => {
-                    if output.is_some() { return Err(StatusCode::BAD_REQUEST); }
-                    let file_name = field.file_name().map(str::to_owned).ok_or(StatusCode::BAD_REQUEST)?;
-                    if !std::path::Path::new(&file_name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gguf")) {
+                    if output.is_some() {
+                        return Err(StatusCode::BAD_REQUEST);
+                    }
+                    let file_name = field
+                        .file_name()
+                        .map(str::to_owned)
+                        .ok_or(StatusCode::BAD_REQUEST)?;
+                    if !std::path::Path::new(&file_name)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
+                    {
                         return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
                     }
-                    let mut file = tokio::fs::OpenOptions::new().write(true).create_new(true).open(&temp_path).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                    let mut options = tokio::fs::OpenOptions::new();
+                    options.write(true).create_new(true);
+                    #[cfg(unix)]
+                    options.mode(0o600);
+                    let mut file = options
+                        .open(&temp_path)
+                        .await
+                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
                     let mut field = field;
-                    while let Some(chunk) = field.chunk().await.map_err(|_| StatusCode::BAD_REQUEST)? {
-                        total_bytes = total_bytes.checked_add(chunk.len() as u64).ok_or(StatusCode::PAYLOAD_TOO_LARGE)?;
-                        if total_bytes > MAX_MODEL_UPLOAD_BYTES as u64 { return Err(StatusCode::PAYLOAD_TOO_LARGE); }
-                        file.write_all(&chunk).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                    while let Some(chunk) =
+                        field.chunk().await.map_err(|_| StatusCode::BAD_REQUEST)?
+                    {
+                        total_bytes = total_bytes
+                            .checked_add(chunk.len() as u64)
+                            .ok_or(StatusCode::PAYLOAD_TOO_LARGE)?;
+                        if total_bytes > MAX_MODEL_UPLOAD_BYTES as u64 {
+                            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+                        }
+                        file.write_all(&chunk)
+                            .await
+                            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
                     }
-                    file.sync_all().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                    file.sync_all()
+                        .await
+                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
                     output = Some(file);
                     uploaded_name = Some(file_name);
                 }
@@ -1193,11 +1232,22 @@ async fn import_model(
         let file = output.ok_or(StatusCode::BAD_REQUEST)?;
         drop(file);
         let file_name = uploaded_name.ok_or(StatusCode::BAD_REQUEST)?;
-        let name = display_name.filter(|v| !v.trim().is_empty()).or_else(|| std::path::Path::new(&file_name).file_stem().and_then(|v| v.to_str()).map(str::to_owned)).ok_or(StatusCode::BAD_REQUEST)?;
+        let name = display_name
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| {
+                std::path::Path::new(&file_name)
+                    .file_stem()
+                    .and_then(|v| v.to_str())
+                    .map(str::to_owned)
+            })
+            .ok_or(StatusCode::BAD_REQUEST)?;
         let import_path = temp_path.clone();
-        let imported = tokio::task::spawn_blocking(move || model_manager.import_gguf(&import_path, &name, license.as_deref()))
-            .await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        let imported = tokio::task::spawn_blocking(move || {
+            model_manager.import_gguf(&import_path, &name, license.as_deref())
+        })
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
         Ok((StatusCode::CREATED, Json(imported)))
     }.await;
     let _ = tokio::fs::remove_file(&temp_path).await;
@@ -1209,7 +1259,10 @@ async fn model_container(
     Path(model_id): Path<String>,
 ) -> Result<Json<Option<String>>, StatusCode> {
     let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    controller.inference_container_for_model(&model_id).map(Json).map_err(|error| controller_status(&error))
+    controller
+        .inference_container_for_model(&model_id)
+        .map(Json)
+        .map_err(|error| controller_status(&error))
 }
 
 async fn list_models(State(state): State<ApiState>) -> Result<Json<Vec<ModelRecord>>, StatusCode> {
