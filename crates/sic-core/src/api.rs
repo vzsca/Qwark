@@ -342,7 +342,7 @@ mod tests {
 
     #[tokio::test]
     async fn registry_monitor_refreshes_components_after_installation() {
-        use crate::manifest::{ComponentKind, MANIFEST_API_VERSION};
+        use crate::manifest::{ComponentKind, MANIFEST_API_VERSION, Permission};
         use crate::runtime::RuntimeKind;
         use std::{fs, time::Duration};
 
@@ -351,8 +351,11 @@ mod tests {
             std::process::id(),
             uuid::Uuid::new_v4()
         ));
-        let package = root.join("sample-skill");
+        let components_root = root.join("components");
+        let state_root = root.join("state");
+        let package = components_root.join("sample-skill");
         fs::create_dir_all(&package).unwrap();
+        fs::create_dir_all(&state_root).unwrap();
         let manifest = ComponentManifest {
             api_version: MANIFEST_API_VERSION.into(),
             id: "sample-skill".into(),
@@ -361,7 +364,7 @@ mod tests {
             description: String::new(),
             kind: ComponentKind::Skill,
             runtime: RuntimeKind::Remote,
-            permissions: Vec::new(),
+            permissions: vec![Permission::Network],
             dependencies: Vec::new(),
         };
         fs::write(
@@ -370,14 +373,22 @@ mod tests {
         )
         .unwrap();
 
-        let state = ApiState::with_runtime_config_and_component_root(
+        let permissions = Arc::new(
+            PermissionStore::open(state_root.join("permissions.json")).unwrap(),
+        );
+        let state = ApiState::with_runtime_config_and_component_root_and_permissions(
             Registry::default(),
             RuntimeConfig::default(),
-            root.clone(),
+            components_root,
+            Arc::clone(&permissions),
         );
         state.start_registry_monitor();
         for _ in 0..30 {
-            if !state.components().await.is_empty() {
+            if permissions
+                .pending_requests()
+                .unwrap()
+                .contains_key("sample-skill")
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -385,6 +396,32 @@ mod tests {
 
         assert_eq!(state.components().await.len(), 1);
         assert_eq!(state.components().await[0].id, "sample-skill");
+        permissions
+            .approve("sample-skill", Permission::Network)
+            .unwrap();
+        assert!(
+            permissions
+                .permission_set_for("sample-skill")
+                .unwrap()
+                .allows(&Permission::Network)
+        );
+
+        fs::remove_dir_all(package).unwrap();
+        for _ in 0..30 {
+            if state.components().await.is_empty()
+                && permissions.pending_requests().unwrap().is_empty()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(state.components().await.is_empty());
+        assert!(
+            !permissions
+                .permission_set_for("sample-skill")
+                .unwrap()
+                .allows(&Permission::Network)
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
