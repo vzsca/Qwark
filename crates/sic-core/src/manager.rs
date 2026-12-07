@@ -350,7 +350,7 @@ fn read_bounded_file(path: &Path, limit: u64) -> Result<String, ComponentManager
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW);
     }
-    let mut file = options.open(path)?;
+    let file = options.open(path)?;
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit { return Err(ComponentManagerError::ManifestTooLarge); }
@@ -379,7 +379,7 @@ fn copy_regular_file(source: &Path, destination: &Path, expected_len: u64) -> Re
         use std::os::unix::fs::OpenOptionsExt;
         source_options.custom_flags(libc::O_NOFOLLOW);
     }
-    let mut input = source_options.open(source)?;
+    let input = source_options.open(source)?;
     let mut destination_options = fs::OpenOptions::new();
     destination_options.write(true).create_new(true);
     #[cfg(unix)]
