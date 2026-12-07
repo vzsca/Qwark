@@ -277,8 +277,7 @@ mod tests {
             body.len()
         );
         let endpoint = serve_one_response(response).await;
-        let backend = LocalOpenAiBackend::with_timeout(&endpoint, Duration::from_secs(2))
-            .unwrap();
+        let backend = LocalOpenAiBackend::with_timeout(&endpoint, Duration::from_secs(2)).unwrap();
         let model = ModelRecord {
             id: "test-model".into(),
             name: "Test model".into(),
