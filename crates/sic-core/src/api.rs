@@ -15,26 +15,37 @@ use crate::{
     host_monitor::{HostResourceProvider, HostResourceSnapshot, SystemHostResourceProvider},
     manifest::ComponentManifest,
     registry::Registry,
+    runtime::{DockerRuntime, RuntimeAdapter, RuntimeHealth, RuntimeInfo},
 };
 
 #[derive(Clone)]
 pub struct ApiState {
     registry: Arc<Registry>,
     host_resources: Arc<dyn HostResourceProvider>,
+    runtime: Arc<dyn RuntimeAdapter>,
 }
 
 impl ApiState {
     pub fn new(registry: Registry) -> Self {
-        Self::with_host_resources(registry, SystemHostResourceProvider)
+        Self::with_providers(registry, SystemHostResourceProvider, DockerRuntime::default())
     }
 
     pub fn with_host_resources(
         registry: Registry,
         host_resources: impl HostResourceProvider + 'static,
     ) -> Self {
+        Self::with_providers(registry, host_resources, DockerRuntime::default())
+    }
+
+    fn with_providers(
+        registry: Registry,
+        host_resources: impl HostResourceProvider + 'static,
+        runtime: impl RuntimeAdapter + 'static,
+    ) -> Self {
         Self {
             registry: Arc::new(registry),
             host_resources: Arc::new(host_resources),
+            runtime: Arc::new(runtime),
         }
     }
 
@@ -44,6 +55,17 @@ impl ApiState {
 
     fn host_resources(&self) -> HostResourceSnapshot {
         self.host_resources.snapshot()
+    }
+
+    async fn runtimes(&self) -> Vec<RuntimeInfo> {
+        match self.runtime.health().await {
+            Ok(info) => vec![info],
+            Err(error) => vec![RuntimeInfo {
+                kind: self.runtime.kind(),
+                health: RuntimeHealth::Degraded,
+                detail: Some(error.to_string()),
+            }],
+        }
     }
 }
 
@@ -55,6 +77,7 @@ pub fn router(registry: Registry) -> Router {
         .route("/health", get(health))
         .route("/v1/components", get(list_components))
         .route("/v1/host/resources", get(host_resources))
+        .route("/v1/runtimes", get(runtime_status))
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn(protect_local_api))
         .with_state(state)
@@ -115,6 +138,10 @@ async fn host_resources(State(state): State<ApiState>) -> Json<HostResourceSnaps
     Json(state.host_resources())
 }
 
+async fn runtime_status(State(state): State<ApiState>) -> Json<Vec<RuntimeInfo>> {
+    Json(state.runtimes().await)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +185,18 @@ mod tests {
     async fn component_state_returns_an_empty_list_by_default() {
         let state = ApiState::new(Registry::default());
         assert!(state.components().is_empty());
+    }
+
+    #[tokio::test]
+    async fn runtime_status_reports_the_configured_docker_adapter() {
+        let state = ApiState::new(Registry::default());
+        let runtimes = state.runtimes().await;
+        assert_eq!(runtimes.len(), 1);
+        assert_eq!(runtimes[0].kind, crate::runtime::RuntimeKind::Docker);
+        assert!(matches!(
+            runtimes[0].health,
+            RuntimeHealth::Available | RuntimeHealth::Unavailable
+        ));
     }
 
     #[tokio::test]
