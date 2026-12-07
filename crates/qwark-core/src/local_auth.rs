@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     num::NonZeroU32,
     path::Path,
     sync::{Arc, Mutex},
@@ -57,7 +57,7 @@ pub struct AuthIdentity {
 #[derive(Clone)]
 pub struct LocalAuth {
     connection: Arc<Mutex<Connection>>,
-    failures: Arc<Mutex<HashMap<String, VecDeque<Instant>>>>,
+    failures: Arc<Mutex<VecDeque<Instant>>>,
 }
 
 impl LocalAuth {
@@ -85,7 +85,7 @@ impl LocalAuth {
         )?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
-            failures: Arc::new(Mutex::new(HashMap::new())),
+            failures: Arc::new(Mutex::new(VecDeque::new())),
         })
     }
 
@@ -144,21 +144,26 @@ impl LocalAuth {
             self.record_failure(&username)?;
             return Err(AuthError::InvalidCredentials);
         }
-        if let Ok(mut failures) = self.failures.lock() { failures.remove(&username); }
+        if let Ok(mut failures) = self.failures.lock() { failures.clear(); }
         self.create_session(account.0, account.1)
     }
 
-    fn check_rate_limit(&self, username: &str) -> Result<(), AuthError> {
-        let mut failures = self.failures.lock().map_err(|_| AuthError::Unavailable)?;
-        let attempts = failures.entry(username.to_owned()).or_default();
-        while attempts.front().is_some_and(|time| time.elapsed() >= LOGIN_WINDOW) { attempts.pop_front(); }
-        if attempts.len() >= MAX_LOGIN_FAILURES { return Err(AuthError::RateLimited); }
+    fn check_rate_limit(&self, _username: &str) -> Result<(), AuthError> {
+        let mut attempts = self.failures.lock().map_err(|_| AuthError::Unavailable)?;
+        while attempts.front().is_some_and(|time| time.elapsed() >= LOGIN_WINDOW) {
+            attempts.pop_front();
+        }
+        if attempts.len() >= MAX_LOGIN_FAILURES {
+            return Err(AuthError::RateLimited);
+        }
         Ok(())
     }
 
-    fn record_failure(&self, username: &str) -> Result<(), AuthError> {
-        let mut failures = self.failures.lock().map_err(|_| AuthError::Unavailable)?;
-        failures.entry(username.to_owned()).or_default().push_back(Instant::now());
+    fn record_failure(&self, _username: &str) -> Result<(), AuthError> {
+        self.failures
+            .lock()
+            .map_err(|_| AuthError::Unavailable)?
+            .push_back(Instant::now());
         Ok(())
     }
 
