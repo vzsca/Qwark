@@ -1,4 +1,4 @@
-use std::{net::IpAddr, process::Stdio, time::Duration};
+use std::{net::IpAddr, path::Path, process::Stdio, time::Duration};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -225,7 +225,7 @@ pub(crate) trait ContainerRuntimeAdapter: RuntimeAdapter {
 /// Preserve only the user's Docker configuration location and the
 /// platform variables needed to launch the CLI. DOCKER_HOST and
 /// DOCKER_CONTEXT are deliberately not inherited.
-fn command_environment(command: &mut Command) {
+fn command_environment(command: &mut Command, executable: &str) {
     command.env_clear();
     for key in [
         "HOME",
@@ -254,6 +254,38 @@ fn command_environment(command: &mut Command) {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }
+    }
+
+    // Do not inherit an arbitrary PATH, but retain standard helper locations
+    // and the selected runtime's own directory.
+    let mut search_paths = Vec::new();
+    if let Some(parent) = Path::new(executable).parent() {
+        search_paths.push(parent.to_path_buf());
+    }
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SYSTEMROOT") {
+        search_paths.push(std::path::PathBuf::from(root).join("System32"));
+    }
+    #[cfg(target_os = "macos")]
+    search_paths.extend([
+        std::path::PathBuf::from("/opt/homebrew/bin"),
+        std::path::PathBuf::from("/usr/local/bin"),
+        std::path::PathBuf::from("/usr/bin"),
+        std::path::PathBuf::from("/bin"),
+        std::path::PathBuf::from("/usr/sbin"),
+        std::path::PathBuf::from("/sbin"),
+    ]);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    search_paths.extend([
+        std::path::PathBuf::from("/usr/local/sbin"),
+        std::path::PathBuf::from("/usr/local/bin"),
+        std::path::PathBuf::from("/usr/sbin"),
+        std::path::PathBuf::from("/usr/bin"),
+        std::path::PathBuf::from("/sbin"),
+        std::path::PathBuf::from("/bin"),
+    ]);
+    if let Ok(path) = std::env::join_paths(search_paths) {
+        command.env("PATH", path);
     }
 }
 
@@ -383,7 +415,7 @@ impl DockerRuntime {
             ));
         }
         let mut command = Command::new(&self.executable);
-        command_environment(&mut command);
+        command_environment(&mut command, &self.executable);
         command.stdin(Stdio::null());
         if let Some(endpoint) = endpoint {
             command.arg(format!("--host={endpoint}"));
