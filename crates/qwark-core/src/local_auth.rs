@@ -525,8 +525,8 @@ fn decrypt_totp_secret(
     let nonce_bytes: [u8; 12] = ciphertext[..12].try_into().map_err(|_| AuthError::Crypto)?;
     let nonce = aead::Nonce::assume_unique_for_key(nonce_bytes);
     let key_material = hash_password(password, salt);
-    let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, &key_material)
-        .map_err(|_| AuthError::Crypto)?;
+    let unbound =
+        aead::UnboundKey::new(&aead::AES_256_GCM, &key_material).map_err(|_| AuthError::Crypto)?;
     let key = aead::LessSafeKey::new(unbound);
     let mut plaintext = ciphertext[12..].to_vec();
     let opened = key
