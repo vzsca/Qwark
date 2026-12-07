@@ -1,7 +1,7 @@
 use serde_json::Value;
 use thiserror::Error;
 
-const NETWORK_PREFIX: &str = "sic-inf-";
+const NETWORK_PREFIX: &str = "qwark-inf-";
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum InferenceNetworkError {
@@ -53,10 +53,10 @@ pub fn create_network_args(
         "--driver=bridge".into(),
         "--internal".into(),
         "--opt=com.docker.network.bridge.gateway_mode_ipv4=isolated".into(),
-        "--label=sic.managed=true".into(),
-        format!("--label=sic.component={component_id}"),
-        format!("--label=sic.approval={approval_id}"),
-        "--label=sic.workload=inference".into(),
+        "--label=qwark.managed=true".into(),
+        format!("--label=qwark.component={component_id}"),
+        format!("--label=qwark.approval={approval_id}"),
+        "--label=qwark.workload=inference".into(),
         name,
     ])
 }
@@ -92,10 +92,10 @@ pub fn validate_network_inspect_json(
             .and_then(|options| options.get("com.docker.network.bridge.gateway_mode_ipv4"))
             .and_then(Value::as_str)
             == Some("isolated")
-        && label_matches("sic.managed", "true")
-        && label_matches("sic.component", component_id)
-        && label_matches("sic.approval", approval_id)
-        && label_matches("sic.workload", "inference");
+        && label_matches("qwark.managed", "true")
+        && label_matches("qwark.component", component_id)
+        && label_matches("qwark.approval", approval_id)
+        && label_matches("qwark.workload", "inference");
     if valid {
         Ok(())
     } else {
@@ -151,10 +151,10 @@ mod tests {
                 "com.docker.network.bridge.gateway_mode_ipv4": "isolated"
             },
             "Labels": {
-                "sic.managed": "true",
-                "sic.component": COMPONENT,
-                "sic.approval": APPROVAL,
-                "sic.workload": "inference"
+                "qwark.managed": "true",
+                "qwark.component": COMPONENT,
+                "qwark.approval": APPROVAL,
+                "qwark.workload": "inference"
             }
         }])
         .to_string()
@@ -164,7 +164,7 @@ mod tests {
     fn creates_unique_approval_scoped_network_names() {
         assert_eq!(
             network_name(APPROVAL).unwrap(),
-            "sic-inf-ap-0123456789abcdef0123456789abcdef"
+            "qwark-inf-ap-0123456789abcdef0123456789abcdef"
         );
         assert!(network_name("ap-invalid").is_err());
     }
