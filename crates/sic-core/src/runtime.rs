@@ -723,7 +723,7 @@ impl DockerRuntime {
             "--label=sic.managed=true".into(),
             format!("--label=sic.component={component_id}"),
             format!("--label=sic.approval={approval_id}"),
-            format!("--label=sic.workload=inference"),
+            "--label=sic.workload=inference".into(),
             format!("--label=sic.source={}", model_mount.source_id),
             "--network=none".into(),
             "--read-only".into(),
