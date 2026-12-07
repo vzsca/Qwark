@@ -6,6 +6,24 @@ use semver::Version;
 pub const MANIFEST_API_VERSION: &str = "sic/v1";
 pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
+/// Reserved Core-owned component used for approved local inference workloads.
+/// User-installed packages cannot replace this identity.
+pub const INFERENCE_COMPONENT_ID: &str = "sic-core-inference";
+
+pub fn inference_component_manifest() -> ComponentManifest {
+    ComponentManifest {
+        api_version: MANIFEST_API_VERSION.into(),
+        id: INFERENCE_COMPONENT_ID.into(),
+        name: "SIC Core Inference".into(),
+        version: "0.1.0".into(),
+        description: "Core-managed local model inference runtime.".into(),
+        kind: ComponentKind::Model,
+        runtime: RuntimeKind::Docker,
+        permissions: vec![Permission::ContainerManagement],
+        dependencies: Vec::new(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ComponentKind {
