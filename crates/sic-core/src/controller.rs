@@ -74,6 +74,7 @@ pub(crate) struct ExecutionResult<T> {
     pub audit_warning: Option<String>,
 }
 
+#[allow(dead_code)]
 pub(crate) struct RuntimeController {
     runtime: Arc<dyn ContainerRuntimeAdapter>,
     permissions: Arc<PermissionStore>,
@@ -83,6 +84,7 @@ pub(crate) struct RuntimeController {
     container_leases: Mutex<BTreeMap<String, String>>,
 }
 
+#[allow(dead_code)]
 impl RuntimeController {
     pub(crate) fn new(
         runtime: Arc<dyn ContainerRuntimeAdapter>,
