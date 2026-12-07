@@ -1646,7 +1646,10 @@ mod tests {
             .unwrap();
         assert!(mount.contains("target=/model.gguf,readonly"));
         assert!(mount.contains(canonical.to_str().unwrap()));
-        assert!(args.iter().any(|argument| argument == "--env=SIC_MODEL_PATH=/model.gguf"));
+        assert!(
+            args.iter()
+                .any(|argument| argument == "--env=SIC_MODEL_PATH=/model.gguf")
+        );
         assert_eq!(args.last().unwrap(), &inference_profile().image);
         assert!(
             args.iter()
