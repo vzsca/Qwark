@@ -6,11 +6,13 @@ use std::{
 };
 
 use async_trait::async_trait;
+use tokio::sync::mpsc;
+use futures_util::StreamExt;
 use reqwest::{Client, Url};
 use serde_json::{Value, json};
 
 use crate::{
-    chat::InferenceBackend,
+    chat::{ChatStreamEvent, InferenceBackend},
     storage::{Message, ModelRecord},
 };
 
@@ -91,7 +93,12 @@ impl ManagedLocalOpenAiBackend {
 
 #[async_trait]
 impl InferenceBackend for ManagedLocalOpenAiBackend {
-    async fn generate(&self, model: &ModelRecord, context: &[Message]) -> Result<String, String> {
+    async fn generate(
+        &self,
+        model: &ModelRecord,
+        context: &[Message],
+        events: Option<mpsc::Sender<ChatStreamEvent>>,
+    ) -> Result<String, String> {
         let endpoint = self
             .controller
             .inference_endpoint_for_model(&model.id)
@@ -120,7 +127,7 @@ impl InferenceBackend for ManagedLocalOpenAiBackend {
                 backend
             }
         };
-        backend.generate(model, context).await
+        backend.generate(model, context, events).await
     }
 }
 
@@ -173,7 +180,7 @@ impl InferenceBackend for LocalOpenAiBackend {
             .json(&json!({
                 "model": model.id,
                 "messages": messages,
-                "stream": false
+                "stream": true
             }))
             .send()
             .await
@@ -191,31 +198,91 @@ impl InferenceBackend for LocalOpenAiBackend {
             return Err("local inference response exceeded the 1 MiB limit".into());
         }
 
-        let mut body = Vec::new();
-        let mut response = response;
-        while let Some(chunk) = response
-            .chunk()
+        let mut response_stream = response.bytes_stream();
+        let mut pending = Vec::new();
+        let mut received_bytes = 0usize;
+        let mut generated = String::new();
+        let mut finished = false;
+
+        while let Some(chunk) = response_stream
+            .next()
             .await
-            .map_err(|error| format!("could not read inference response: {error}"))?
         {
-            if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
-                return Err("local inference response exceeded the 1 MiB limit".into());
+            let chunk = chunk
+                .map_err(|error| format!("could not read inference stream: {error}"))?;
+            received_bytes = received_bytes.saturating_add(chunk.len());
+            if received_bytes > MAX_RESPONSE_BYTES {
+                return Err("local inference stream exceeded the 1 MiB limit".into());
             }
-            body.extend_from_slice(&chunk);
+            pending.extend_from_slice(&chunk);
+
+            while let Some(line_end) = pending.iter().position(|byte| *byte == b'\\n') {
+                let mut line: Vec<u8> = pending.drain(..=line_end).collect();
+                if line.last() == Some(&b'\\n') {
+                    line.pop();
+                }
+                if line.last() == Some(&b'\\r') {
+                    line.pop();
+                }
+                let Some(data) = line.strip_prefix(b"data:") else {
+                    continue;
+                };
+                let data = data.strip_ascii_whitespace();
+                if data == b"[DONE]" {
+                    finished = true;
+                    break;
+                }
+                if data.is_empty() {
+                    continue;
+                }
+                let payload: Value = serde_json::from_slice(data)
+                    .map_err(|error| format!("local inference stream returned invalid JSON: {error}"))?;
+                if let Some(error) = payload.get("error") {
+                    return Err(format!("local inference server reported an error: {error}"));
+                }
+                let Some(token) = payload
+                    .pointer("/choices/0/delta/content")
+                    .and_then(Value::as_str)
+                else {
+                    continue;
+                };
+                if token.is_empty() {
+                    continue;
+                }
+                if generated.len().saturating_add(token.len()) > MAX_RESPONSE_BYTES {
+                    return Err("generated assistant response exceeded the 1 MiB limit".into());
+                }
+                generated.push_str(token);
+                if let Some(events) = &events {
+                    events
+                        .send(ChatStreamEvent::Token {
+                            content: token.to_owned(),
+                        })
+                        .await
+                        .map_err(|_| "chat stream consumer disconnected".to_owned())?;
+                }
+            }
+
+            if finished {
+                break;
+            }
+            if pending.len() > MAX_RESPONSE_BYTES {
+                return Err("local inference stream contained an oversized event".into());
+            }
         }
 
-        let payload: Value = serde_json::from_slice(&body)
-            .map_err(|error| format!("local inference server returned invalid JSON: {error}"))?;
-        let content = payload
-            .pointer("/choices/0/message/content")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "local inference response has no assistant message".to_owned())?;
+        // Some compatible servers omit the final newline after [DONE].
+        if !finished && pending.starts_with(b"data:") {
+            let data = pending[5..].strip_ascii_whitespace();
+            if data == b"[DONE]" {
+                finished = true;
+            }
+        }
 
-        if content.trim().is_empty() {
+        if generated.trim().is_empty() {
             return Err("local inference server returned an empty assistant message".into());
         }
-
-        Ok(content.to_owned())
+        Ok(generated)
     }
 }
 
@@ -323,7 +390,7 @@ mod tests {
             created_at: String::new(),
         }];
 
-        let response = backend.generate(&model, &context).await.unwrap();
+        let response = backend.generate(&model, &context, None).await.unwrap();
         assert_eq!(response, "Hello from the local model");
     }
 
