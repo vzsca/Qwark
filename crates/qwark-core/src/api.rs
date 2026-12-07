@@ -707,15 +707,12 @@ async fn execute_inference_create(
     let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let model_manager = state.model_manager.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let model_manager = (*model_manager).clone();
-    let result = controller
-        .execute_inference_create(
-            &approval_id,
-            INFERENCE_COMPONENT_ID,
-            &request.profile,
-            &request.model_id,
-            model_manager,
-        )
-        .await
+    let task = tokio::spawn(async move {
+        controller.execute_inference_create(
+            &approval_id, INFERENCE_COMPONENT_ID, &request.profile, &request.model_id, model_manager,
+        ).await
+    });
+    let result = task.await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .map_err(|error| controller_status(&error))?;
     Ok(Json(serde_json::json!({
         "container_id": result.value,
@@ -740,9 +737,11 @@ async fn execute_inference_start(
     Json(request): Json<InferenceStartRequest>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let result = controller
-        .execute_start(&request.approval_id, INFERENCE_COMPONENT_ID, &container_id)
-        .await
+    let approval_id = request.approval_id;
+    let task = tokio::spawn(async move {
+        controller.execute_start(&approval_id, INFERENCE_COMPONENT_ID, &container_id).await
+    });
+    let result = task.await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .map_err(|error| controller_status(&error))?;
     Ok(Json(serde_json::json!({
         "started": true,
@@ -778,9 +777,11 @@ async fn execute_inference_stop(
     Json(request): Json<InferenceStartRequest>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let result = controller
-        .execute_stop(&request.approval_id, INFERENCE_COMPONENT_ID, &container_id)
-        .await
+    let approval_id = request.approval_id;
+    let task = tokio::spawn(async move {
+        controller.execute_stop(&approval_id, INFERENCE_COMPONENT_ID, &container_id).await
+    });
+    let result = task.await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .map_err(|error| controller_status(&error))?;
     Ok(Json(serde_json::json!({
         "stopped": true,
@@ -805,9 +806,11 @@ async fn execute_inference_remove(
     Json(request): Json<InferenceStartRequest>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let result = controller
-        .execute_remove(&request.approval_id, INFERENCE_COMPONENT_ID, &container_id)
-        .await
+    let approval_id = request.approval_id;
+    let task = tokio::spawn(async move {
+        controller.execute_remove(&approval_id, INFERENCE_COMPONENT_ID, &container_id).await
+    });
+    let result = task.await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .map_err(|error| controller_status(&error))?;
     Ok(Json(serde_json::json!({
         "removed": true,
