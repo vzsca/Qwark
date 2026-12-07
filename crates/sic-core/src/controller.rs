@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
+    path::PathBuf,
 };
 
 use serde_json::{Value, json};
@@ -373,15 +374,14 @@ impl RuntimeController {
         component_id: &str,
         profile: &crate::workload::WorkloadProfile,
         model_id: &str,
-        model_manager: &crate::model_manager::ModelManager,
+        model_file: PathBuf,
     ) -> Result<ExecutionResult<String>, ControllerError> {
         let expected =
             json!({"operation":"create_inference_container","profile":profile,"model_id":model_id});
         let approved = self.consume(approval_id, component_id, &expected).await?;
         let permissions = self.current_grants_async(component_id).await?;
-        // Resolve the host path from Core-owned storage at execution time;
-        // never accept a host path from the approval payload or component.
-        let model_file = model_manager.model_file_path(model_id)?;
+        // The API resolves this path from Core-owned storage after approval;
+        // the runtime adapter revalidates its canonical location before mounting.
         let lease = self.resources.reserve(ResourceRequest {
             component_id: component_id.to_owned(),
             resources: crate::resource_manager::ResourceVector {
@@ -1076,7 +1076,7 @@ mod tests {
                         ..profile.clone()
                     },
                     &model.id,
-                    &model_manager,
+                    model_manager.model_file_path(&model.id).unwrap(),
                 )
                 .await,
             Err(ControllerError::ApprovalMismatch)
@@ -1126,7 +1126,7 @@ mod tests {
                 "controller-test",
                 &profile,
                 &model.id,
-                &model_manager,
+                model_manager.model_file_path(&model.id).unwrap(),
             )
             .await
             .unwrap()
