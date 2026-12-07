@@ -402,10 +402,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
             let runtime_config = RuntimeConfig::load(&runtime_path)?;
             tracing::info!(path = %runtime_path.display(), "Runtime configuration loaded");
 
-            let (operator_sessions, pairing_code) =
-                qwark_core::operator_session::OperatorSessions::new();
-            println!("Local operator pairing code (one-time; keep it private): {pairing_code}");
-            let operator_sessions = Arc::new(operator_sessions);
+            let local_auth = Arc::new(qwark_core::local_auth::LocalAuth::open(&app_paths.database)?);
+            tracing::info!("Local account authentication initialized; first-run setup is available in the browser");
 
             let port = env::var("QWARK_API_PORT")
                 .ok()
@@ -432,7 +430,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
                     permissions,
                     app_storage,
                     app_paths,
-                    operator_sessions,
+                    local_auth,
                 )
                 .map_err(io::Error::other)?,
             )
