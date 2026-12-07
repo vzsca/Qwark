@@ -1,4 +1,4 @@
-use std::{env, error::Error, io, net::SocketAddr, path::Path};
+use std::{env, error::Error, io, net::SocketAddr, path::{Path, PathBuf}};
 
 use sic_core::{api, manager::ComponentManager, permission_store::PermissionStore, registry::Registry};
 
@@ -22,12 +22,15 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
         None => Ok(CliCommand::Serve),
         Some("--help" | "-h" | "help") => Ok(CliCommand::Help),
         Some("--version" | "-V" | "version") if args.len() == 1 => Ok(CliCommand::Version),
+        Some("--version" | "-V" | "version") => Err("version does not accept additional arguments".into()),
         Some("components") => {
             let command = match args.get(1).map(String::as_str) {
                 None => ComponentsCommand::Help,
                 Some("--help" | "-h" | "help") if args.len() == 2 => ComponentsCommand::Help,
                 Some("list") if args.len() == 2 => ComponentsCommand::List,
+                Some("install") if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") => ComponentsCommand::Help,
                 Some("install") if args.len() == 3 => ComponentsCommand::Install(args[2].clone()),
+                Some("uninstall") if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") => ComponentsCommand::Help,
                 Some("uninstall") if args.len() == 3 => {
                     ComponentsCommand::Uninstall(args[2].clone())
                 }
@@ -226,6 +229,15 @@ mod tests {
             Ok(CliCommand::Components(ComponentsCommand::Help))
         ));
         assert!(parse_args(&args(&["components", "--help", "extra"])).is_err());
+        assert!(matches!(
+            parse_args(&args(&["components", "install", "--help"])),
+            Ok(CliCommand::Components(ComponentsCommand::Help))
+        ));
+        assert!(matches!(
+            parse_args(&args(&["components", "uninstall", "-h"])),
+            Ok(CliCommand::Components(ComponentsCommand::Help))
+        ));
+        assert!(parse_args(&args(&["--version", "extra"])).is_err());
         assert!(matches!(
             parse_args(&args(&["--version"])),
             Ok(CliCommand::Version)
