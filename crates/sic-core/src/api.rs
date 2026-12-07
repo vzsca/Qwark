@@ -416,7 +416,9 @@ fn router_with_state(state: ApiState) -> Router {
         )
         .route(
             "/v1/conversations/{conversation_id}",
-            get(get_conversation).delete(delete_conversation),
+            get(get_conversation)
+                .put(rename_conversation)
+                .delete(delete_conversation),
         )
         .route(
             "/v1/conversations/{conversation_id}/messages",
@@ -793,6 +795,26 @@ async fn get_conversation(
             "messages": messages
         }))),
         None => Err(StatusCode::NOT_FOUND),
+    }
+}
+
+async fn rename_conversation(
+    State(state): State<ApiState>,
+    Path(conversation_id): Path<String>,
+    Json(request): Json<ConversationCreateRequest>,
+) -> StatusCode {
+    let Some(chat) = state.chat else {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    };
+    match tokio::task::spawn_blocking(move || {
+        chat.rename_conversation(&conversation_id, &request.title)
+    })
+    .await
+    {
+        Ok(Ok(true)) => StatusCode::NO_CONTENT,
+        Ok(Ok(false)) => StatusCode::NOT_FOUND,
+        Ok(Err(_)) => StatusCode::BAD_REQUEST,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
