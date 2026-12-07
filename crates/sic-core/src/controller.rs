@@ -1,6 +1,5 @@
 use std::{
     collections::BTreeMap,
-    path::Path,
     sync::{Arc, Mutex},
 };
 
@@ -25,6 +24,8 @@ pub enum ControllerError {
     Approval(#[from] ApprovalError),
     #[error("runtime error: {0}")]
     Runtime(#[from] RuntimeError),
+    #[error("model manager error: {0}")]
+    ModelManager(#[from] crate::model_manager::ModelManagerError),
     #[error("resource manager error: {0}")]
     Resource(#[from] ResourceError),
     #[error("resource lease tracking lock is poisoned")]
@@ -355,11 +356,14 @@ impl RuntimeController {
         approval_id: &str,
         component_id: &str,
         profile: &crate::workload::WorkloadProfile,
-        model_directory: &Path,
+        model_manager: &crate::model_manager::ModelManager,
     ) -> Result<ExecutionResult<String>, ControllerError> {
         let expected = json!({"operation":"create_inference_container","profile":profile});
         let approved = self.consume(approval_id, component_id, &expected).await?;
         let permissions = self.current_grants_async(component_id).await?;
+        // Resolve the host path from Core-owned storage at execution time;
+        // never accept a host path from the approval payload or component.
+        let model_directory = model_manager.model_mount_path()?;
         let lease = self.resources.reserve(ResourceRequest {
             component_id: component_id.to_owned(),
             resources: crate::resource_manager::ResourceVector {
@@ -388,7 +392,7 @@ impl RuntimeController {
             .runtime
             .create_inference_container(
                 profile,
-                model_directory,
+                &model_directory,
                 &permissions,
                 component_id,
                 &approved.approval.id,
@@ -777,7 +781,7 @@ mod tests {
         async fn create_inference_container(
             &self,
             _profile: &crate::workload::WorkloadProfile,
-            _model_directory: &Path,
+            _model_directory: &std::path::Path,
             permissions: &crate::permission::PermissionSet,
             _component_id: &str,
             _approval_id: &str,
@@ -956,17 +960,20 @@ mod tests {
                         cpu_millis: 1_000,
                         ..profile.clone()
                     },
-                    Path::new("/untrusted-test-path"),
+                    &model_manager,
                 )
                 .await,
             Err(ControllerError::ApprovalMismatch)
         ));
         assert!(controller.approve(&request.id, "local_operator").unwrap());
 
-        let model_directory = path("managed-models");
-        fs::create_dir_all(&model_directory).unwrap();
+        let model_root = path("managed-models-root");
+        let model_paths = crate::storage::AppPaths::under(model_root.join("app")).unwrap();
+        let model_storage = crate::storage::AppStorage::open(&model_paths).unwrap();
+        let model_manager =
+            crate::model_manager::ModelManager::new(model_paths, model_storage.clone());
         let container_id = controller
-            .execute_inference_create(&request.id, "controller-test", &profile, &model_directory)
+            .execute_inference_create(&request.id, "controller-test", &profile, &model_manager)
             .await
             .unwrap()
             .value;
@@ -989,7 +996,9 @@ mod tests {
             .unwrap();
         assert_eq!(controller.resources.snapshot().unwrap().active_leases, 0);
 
-        let _ = fs::remove_dir_all(model_directory);
+        drop(model_manager);
+        drop(model_storage);
+        let _ = fs::remove_dir_all(model_root);
         let _ = fs::remove_file(permission_path);
         let _ = fs::remove_file(audit_path);
     }
