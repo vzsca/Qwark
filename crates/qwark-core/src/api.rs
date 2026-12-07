@@ -999,7 +999,7 @@ async fn cancel_chat_request(
 async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "status": "ok",
-        "service": "software-ia-container",
+        "service": "qwark",
         "api_version": "v1"
     }))
 }
