@@ -58,6 +58,13 @@ The Docker adapter reports Docker Engine availability and server version. The Po
 
 Podman support is deliberately limited to discovery. It does not create, start, stop, list or remove containers and advertises no workload capabilities. Each adapter declares the controls it currently enforces: container lifecycle, resource limits, isolated networking and a read-only root filesystem. Docker advertises the controls enforced by its current container profile. A workload can express minimum RuntimeRequirements; the manager selects the first registered adapter that is healthy and satisfies every requirement. Registration order is the deterministic tie-breaker (Docker before Podman by default). If no adapter qualifies, selection returns no runtime and never silently weakens requirements. Selection is a compatibility decision only: runtime health and capabilities do not grant permissions or bypass approvals.
 
+
+## Runtime configuration
+
+At startup, the CLI loads `./sic-runtime.json`, or the absolute path specified by `SIC_RUNTIME_CONFIG`. A missing file selects the built-in platform-specific executable candidates. The strict JSON schema accepts only optional `docker_executable` and `podman_executable` absolute paths. Unknown fields, symlinks, non-regular files and files larger than 16 KiB are rejected. On Unix, the configuration is opened with `O_NOFOLLOW` to avoid following a symlink during the read. The file is read once at startup; changes require a core restart.
+
+Explicit paths are operator configuration, not runtime auto-discovery. SIC does not consult the inherited `PATH`, and the configuration does not enable any new runtime capabilities. An executable override that cannot be launched is reported as an unavailable runtime by `GET /v1/runtimes`.
+
 ## Initial Docker adapter
 
 The adapter uses the Docker CLI without invoking a shell. A runtime-neutral `ContainerRuntimeAdapter` contract defines listing, creation, start, stop and removal operations; Docker is the first implementation. It supports Docker Engine health detection, listing containers, creating containers with a fixed restrictive profile, and starting, stopping or removing containers by validated hexadecimal ID. Container creation and lifecycle operations require an explicit `container_management` grant. Removal is non-forced and does not request volume deletion.
