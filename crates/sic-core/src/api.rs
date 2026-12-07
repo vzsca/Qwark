@@ -72,6 +72,7 @@ impl ApiState {
     }
 
     async fn runtimes(&self) -> Vec<RuntimeInfo> {
+        self.runtime.start_monitor();
         self.runtime.snapshot().await
     }
 }
