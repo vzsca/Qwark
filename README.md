@@ -200,13 +200,13 @@ The repository contains an initial technical foundation. Technologies and integr
 | Component registry and manifest | Initial `sic/v1` schema, local discovery and declared dependencies |
 | Component manager | Controlled local installation, listing, dependency ordering and protected uninstall |
 | Runtime abstraction | Docker and Podman discovery, persisted executable configuration, 15-second background health monitoring, transition logs and deterministic healthy-runtime selection; Docker lifecycle only |
-| Docker orchestration | Initial CLI adapter; hardening and integration tests remain |
+| Docker orchestration | Internal Docker lifecycle adapter and approval controller; not exposed through the CLI or HTTP API |
 | Podman adapter | Read-only health discovery implemented; container lifecycle and controller integration are not implemented |
 | Native / VM adapters | To be evaluated and implemented incrementally |
 | Model adapters | To be designed |
 | Tool and skill execution | To be specified |
 | Permissions and isolation | Transactional, cross-process-locked grants; startup and live-catalogue reconciliation; stale component and undeclared grants are revoked; bounded random-ID approval queue; hash-chained audit records; internal-only runtime controller; no UI/API/AI-dispatch integration |
-| Resource management | Host CPU topology, memory and disk telemetry; thread-safe reservations integrated with container create/remove; Docker applies CPU, RAM and PID limits; no GPU telemetry, persistent leases or storage quota |
+| Resource management | Host CPU topology, memory and disk telemetry; internal controller reserves resources around Docker create/remove; Docker applies CPU, RAM and PID limits; no GPU telemetry, persistent leases, startup reconciliation or storage quota |
 | Tests, documentation and examples | Initial unit tests, CI, architecture documentation and a skill example |
 
 ## Building and running
