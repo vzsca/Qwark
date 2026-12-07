@@ -269,7 +269,7 @@ cargo run --locked -p sic-core -- --version
 - `POST /v1/inference/containers/{container_id}/start/requests` and `/start/execute`: request approval and start an inference container.
 - `POST /v1/inference/containers/{container_id}/stop/requests` and `/stop/execute`: request approval and stop an inference container.
 - `POST /v1/inference/containers/{container_id}/remove/requests` and `/remove/execute`: request approval and remove an inference container.
-- `GET /v1/conversations`, `POST /v1/conversations`, `GET /v1/conversations/{id}` and `DELETE /v1/conversations/{id}`: persistent conversation management.
+- `GET /v1/conversations`, `POST /v1/conversations`, `GET /v1/conversations/{id}`, `PUT /v1/conversations/{id}` and `DELETE /v1/conversations/{id}`: persistent conversation management.
 - `POST /v1/conversations/{id}/messages`: send a message and receive Server-Sent Events (`token`, `done` or `error`).
 
 The API rejects non-loopback Host and Origin values, caps request bodies at 16 KiB, limits concurrency and applies a 10-second timeout to ordinary handlers. Chat and inference start have a bounded 5-minute-30-second timeout; other Docker execution routes have a 75-second timeout. `GET /health` is unauthenticated for local supervision. `POST /v1/session` exchanges a one-time pairing code printed by the foreground Core for a 12-hour in-memory bearer session and CSRF token. All other routes require the bearer token; non-safe methods also require `X-SIC-CSRF`. `DELETE /v1/session` revokes the current session. Pairing is loopback-only and rate-limited. See [Local operator sessions](docs/architecture/operator-sessions.md). This is not remote authentication and does not make LAN, reverse-proxy or tunnel exposure safe.
