@@ -36,14 +36,15 @@ Compare the displayed hash with the matching line in `SHA256SUMS.txt`, extract t
 
 ## Start the local workspace
 
-Run `qwark` from the extracted directory. The Core listens on `http://127.0.0.1:4317` by default and prints a one-time operator pairing code in its terminal.
+Run `qwark` from the extracted directory. The Core listens on `http://127.0.0.1:4317` by default. It does not print an authentication secret in the terminal.
 
-1. Keep the terminal open while using Qwark.
+1. Keep the Core process running while using Qwark.
 2. Open [http://127.0.0.1:4317](http://127.0.0.1:4317) in your browser.
-3. Enter the one-time pairing code shown in the terminal.
-4. Use the workspace to inspect the available local features.
+3. On first launch, create the local owner account with a username, display name and password (minimum 12 characters).
+4. On later launches, sign in with the same username and password.
+5. Use the workspace to inspect the available local features.
 
-Operator credentials stay in page memory only. Reloading the page or opening a new tab requires pairing again; the one-time pairing code itself cannot be reused.
+The account is local to this installation; no email or cloud identity is involved. Sessions are stored in SQLite, expire after 30 days and survive a Core restart. The browser session cookie is HttpOnly and SameSite=Strict. Use the in-app sign-out control to revoke the current session.
 
 The API is bound to loopback. Do not expose it through a LAN address, reverse proxy, public tunnel or port-forward.
 
@@ -66,7 +67,7 @@ This preview does not claim to provide:
 
 - document ingestion, RAG or semantic memory;
 - a plugin marketplace or a complete plugin manager;
-- persistent multi-user accounts;
+- multi-user accounts, account recovery and account administration;
 - a maintained, preconfigured inference image;
 - recovery/reconciliation of inference containers after an unexpected Core restart;
 - production-grade backup, migration or upgrade tooling.
@@ -75,4 +76,4 @@ Check the release notes and the repository's public-beta readiness document befo
 
 ## Report a problem
 
-Use the repository's Bug report issue template. Include the Qwark version, operating system, steps to reproduce and relevant sanitized logs. Never include pairing codes, session tokens, model files, private prompts or other secrets.
+Use the repository's Bug report issue template. Include the Qwark version, operating system, steps to reproduce and relevant sanitized logs. Never include passwords, session cookies, CSRF tokens, model files, private prompts or other secrets.
