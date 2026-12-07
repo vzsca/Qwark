@@ -617,6 +617,111 @@ impl RuntimeAdapter for DockerRuntime {
     }
 }
 
+
+/// Read-only Podman probe. Lifecycle operations are intentionally not exposed
+/// until Podman receives the same ownership, approval and resource controls
+/// as the Docker adapter.
+#[derive(Debug, Clone)]
+pub struct PodmanRuntime {
+    executable: String,
+}
+
+impl Default for PodmanRuntime {
+    fn default() -> Self {
+        #[cfg(windows)]
+        let candidates = [
+            r"C:\Program Files\RedHat\Podman\podman.exe",
+            r"C:\Program Files\Podman\podman.exe",
+        ];
+        #[cfg(target_os = "macos")]
+        let candidates = ["/opt/homebrew/bin/podman", "/usr/local/bin/podman"];
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let candidates = ["/usr/bin/podman", "/usr/local/bin/podman"];
+        let executable = candidates
+            .iter()
+            .find(|path| std::path::Path::new(path).is_file())
+            .copied()
+            .unwrap_or(candidates[0]);
+        Self::new(executable)
+    }
+}
+
+impl PodmanRuntime {
+    pub fn new(executable: impl Into<String>) -> Self {
+        Self { executable: executable.into() }
+    }
+
+    async fn probe(&self) -> Result<String, RuntimeError> {
+        if !std::path::Path::new(&self.executable).is_absolute() {
+            return Err(RuntimeError::Operation(
+                "Podman executable must be configured with an absolute path".into(),
+            ));
+        }
+        let mut child = Command::new(&self.executable)
+            .env_clear()
+            .stdin(Stdio::null())
+            .arg("info")
+            .arg("--format")
+            .arg("json")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|error| RuntimeError::Operation(format!("unable to launch Podman CLI: {error}")))?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            RuntimeError::Operation("Podman stdout pipe was not available".into())
+        })?;
+        let stderr = child.stderr.take().ok_or_else(|| {
+            RuntimeError::Operation("Podman stderr pipe was not available".into())
+        })?;
+        let (stdout, stderr, status) = timeout(COMMAND_TIMEOUT, async {
+            let stdout = read_bounded(stdout);
+            let stderr = read_bounded(stderr);
+            let status = async {
+                child.wait().await.map_err(|error| {
+                    RuntimeError::Operation(format!("unable to wait for Podman CLI: {error}"))
+                })
+            };
+            tokio::try_join!(stdout, stderr, status)
+        })
+        .await
+        .map_err(|_| RuntimeError::Timeout)??;
+        if !status.success() {
+            return Err(RuntimeError::Operation(format!(
+                "Podman info failed ({status}): {}",
+                String::from_utf8_lossy(&stderr).trim()
+            )));
+        }
+        let info: serde_json::Value = serde_json::from_slice(&stdout).map_err(|error| {
+            RuntimeError::Operation(format!("Podman returned invalid info JSON: {error}"))
+        })?;
+        Ok(info.pointer("/version/Version")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown")
+            .to_owned())
+    }
+}
+
+#[async_trait]
+impl RuntimeAdapter for PodmanRuntime {
+    fn kind(&self) -> RuntimeKind { RuntimeKind::Podman }
+
+    async fn health(&self) -> Result<RuntimeInfo, RuntimeError> {
+        match self.probe().await {
+            Ok(version) => Ok(RuntimeInfo {
+                kind: RuntimeKind::Podman,
+                health: RuntimeHealth::Available,
+                detail: Some(format!("Podman Engine {version}")),
+            }),
+            Err(error) => Ok(RuntimeInfo {
+                kind: RuntimeKind::Podman,
+                health: RuntimeHealth::Unavailable,
+                detail: Some(error.to_string()),
+            }),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
