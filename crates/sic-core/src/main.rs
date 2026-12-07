@@ -128,6 +128,11 @@ Usage:
   sic-core --help                  Show this help
   sic-core --version               Show the version
 
+Model commands:
+  models list
+  models import <file.gguf> <display-name> [--license <license>]
+  models remove <model-id>
+
 Component commands:
   components list
   components install <package-directory>
@@ -417,6 +422,27 @@ mod tests {
             parse_args(&args(&["components", "order"])),
             Ok(CliCommand::Components(ComponentsCommand::Order))
         ));
+    }
+
+    #[test]
+    fn parses_model_commands() {
+        assert!(matches!(
+            parse_args(&args(&["models", "list"])),
+            Ok(CliCommand::Models(ModelsCommand::List))
+        ));
+        assert!(matches!(
+            parse_args(&args(&["models", "import", "model.gguf", "My model"])),
+            Ok(CliCommand::Models(ModelsCommand::Import { license: None, .. }))
+        ));
+        assert!(matches!(
+            parse_args(&args(&["models", "import", "model.gguf", "My model", "--license", "MIT"])),
+            Ok(CliCommand::Models(ModelsCommand::Import { license: Some(_), .. }))
+        ));
+        assert!(matches!(
+            parse_args(&args(&["models", "remove", "model-id"])),
+            Ok(CliCommand::Models(ModelsCommand::Remove(_)))
+        ));
+        assert!(parse_args(&args(&["models", "import", "model.gguf"])).is_err());
     }
 
     #[test]
