@@ -1147,6 +1147,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn created_container_is_persisted_and_removed_from_registry() {
+        let (controller, _runtime, _permissions, _permission_path, _audit_path) = setup();
+        let paths = crate::storage::AppPaths::under(path("container-persistence").with_extension("data"))
+            .unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let controller = controller.with_storage(storage.clone());
+
+        let request = controller
+            .request_create("controller-test", &spec(), 60_000)
+            .unwrap();
+        assert!(approve_for_test(&controller, &request.id));
+        let created = controller
+            .execute_create(&request.id, "controller-test", &spec())
+            .await
+            .unwrap();
+        let container_id = created.value;
+        let records = storage.list_managed_containers().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].container_id, container_id);
+        assert_eq!(records[0].component_id, "controller-test");
+        assert_eq!(records[0].resources, spec().resources);
+
+        let remove = controller
+            .request_remove("controller-test", &container_id, 60_000)
+            .unwrap();
+        assert!(approve_for_test(&controller, &remove.id));
+        controller
+            .execute_remove(&remove.id, "controller-test", &container_id)
+            .await
+            .unwrap();
+        assert!(storage.list_managed_containers().unwrap().is_empty());
+
+        drop(storage);
+        std::fs::remove_dir_all(paths.root).unwrap();
+    }
+
+    #[tokio::test]
     async fn startup_reconciliation_restores_leases_and_discards_missing_containers() {
         let (controller, runtime, _permissions, _permission_path, _audit_path) = setup();
         let container_id = "a".repeat(64);
