@@ -1270,9 +1270,9 @@ mod tests {
                     .header(header::HOST, "127.0.0.1:4317")
                     .header(
                         header::AUTHORIZATION,
-                        format!("Bearer {}", credentials.token),
+                        format!("Bearer {token}"),
                     )
-                    .header("x-sic-csrf", &credentials.csrf_token)
+                    .header("x-sic-csrf", &csrf_token)
                     .body(Body::empty())
                     .unwrap(),
             )
