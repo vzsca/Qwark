@@ -1,9 +1,17 @@
+use std::time::Duration;
+
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::process::Command;
+use tokio::{process::Command, time::timeout};
 
 use crate::{manifest::Permission, permission::PermissionSet};
+
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_COMMAND_OUTPUT: usize = 64 * 1024;
+const MAX_COMMAND_ARGUMENTS: usize = 64;
+const MAX_ARGUMENT_LENGTH: usize = 4096;
+const MAX_TOTAL_ARGUMENT_LENGTH: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
@@ -38,6 +46,17 @@ pub struct ContainerSummary {
     pub status: String,
 }
 
+/// A deliberately small container request. Host mounts, published ports,
+/// privileged mode, capabilities and network selection are not configurable.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContainerCreateSpec {
+    pub name: String,
+    /// Must include an immutable sha256 digest, not a mutable tag.
+    pub image: String,
+    #[serde(default)]
+    pub command: Vec<String>,
+}
+
 #[derive(Debug, Error)]
 pub enum RuntimeError {
     #[error("runtime is not implemented: {0:?}")]
@@ -46,6 +65,12 @@ pub enum RuntimeError {
     PermissionDenied(String),
     #[error("invalid container identifier")]
     InvalidContainerId,
+    #[error("invalid container specification: {0}")]
+    InvalidContainerSpec(String),
+    #[error("runtime command timed out")]
+    Timeout,
+    #[error("runtime command output exceeded the configured limit")]
+    OutputTooLarge,
     #[error("runtime operation failed: {0}")]
     Operation(String),
 }
@@ -56,8 +81,9 @@ pub trait RuntimeAdapter: Send + Sync {
     async fn health(&self) -> Result<RuntimeInfo, RuntimeError>;
 }
 
-/// Docker CLI adapter. It never invokes a shell and accepts only container IDs
-/// (not arbitrary Docker arguments) for lifecycle operations.
+/// Docker CLI adapter. It never invokes a shell and accepts only validated
+/// container IDs for lifecycle operations. New containers receive a fixed,
+/// restrictive security profile; callers cannot override it.
 #[derive(Debug, Clone)]
 pub struct DockerRuntime {
     executable: String,
@@ -76,15 +102,25 @@ impl DockerRuntime {
         }
     }
 
-    async fn run(&self, args: &[&str]) -> Result<String, RuntimeError> {
-        let output = Command::new(&self.executable)
-            .args(args)
-            .kill_on_drop(true)
-            .output()
-            .await
-            .map_err(|error| {
-                RuntimeError::Operation(format!("unable to launch Docker CLI: {error}"))
-            })?;
+    async fn run(&self, args: &[String]) -> Result<String, RuntimeError> {
+        let output = timeout(
+            COMMAND_TIMEOUT,
+            Command::new(&self.executable)
+                .args(args)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| RuntimeError::Timeout)?
+        .map_err(|error| {
+            RuntimeError::Operation(format!("unable to launch Docker CLI: {error}"))
+        })?;
+
+        if output.stdout.len() > MAX_COMMAND_OUTPUT
+            || output.stderr.len() > MAX_COMMAND_OUTPUT
+        {
+            return Err(RuntimeError::OutputTooLarge);
+        }
 
         if !output.status.success() {
             return Err(RuntimeError::Operation(format!(
@@ -102,11 +138,11 @@ impl DockerRuntime {
     pub async fn list_containers(&self) -> Result<Vec<ContainerSummary>, RuntimeError> {
         let output = self
             .run(&[
-                "ps",
-                "-a",
-                "--no-trunc",
-                "--format",
-                "{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Status}}",
+                "ps".into(),
+                "-a".into(),
+                "--no-trunc".into(),
+                "--format".into(),
+                "{{.ID}}\\t{{.Names}}\\t{{.State}}\\t{{.Status}}".into(),
             ])
             .await?;
 
@@ -114,7 +150,7 @@ impl DockerRuntime {
             .lines()
             .filter(|line| !line.trim().is_empty())
             .map(|line| {
-                let fields: Vec<&str> = line.splitn(4, '\t').collect();
+                let fields: Vec<&str> = line.splitn(4, '\\t').collect();
                 if fields.len() != 4 {
                     return Err(RuntimeError::Operation(
                         "unexpected Docker container listing format".into(),
@@ -130,6 +166,105 @@ impl DockerRuntime {
             .collect()
     }
 
+    /// Create a container with fixed resource and isolation settings.
+    /// The image must already exist locally and be referenced by digest.
+    pub async fn create_container(
+        &self,
+        spec: &ContainerCreateSpec,
+        permissions: &PermissionSet,
+    ) -> Result<String, RuntimeError> {
+        Self::require_container_permission(permissions)?;
+        let args = Self::build_create_args(spec)?;
+        let output = self.run(&args).await?;
+        let id = output.trim();
+        Self::validate_container_id(id)?;
+        Ok(id.to_owned())
+    }
+
+    fn build_create_args(spec: &ContainerCreateSpec) -> Result<Vec<String>, RuntimeError> {
+        Self::validate_container_name(&spec.name)?;
+        Self::validate_image_digest(&spec.image)?;
+        Self::validate_command(&spec.command)?;
+
+        let mut args = vec![
+            "create".into(),
+            "--pull=never".into(),
+            format!("--name={}", spec.name),
+            "--network=none".into(),
+            "--read-only".into(),
+            "--cap-drop=ALL".into(),
+            "--security-opt=no-new-privileges:true".into(),
+            "--pids-limit=128".into(),
+            "--memory=512m".into(),
+            "--memory-swap=512m".into(),
+            "--cpus=1.0".into(),
+            "--ulimit=nofile=1024:1024".into(),
+            "--user=65532:65532".into(),
+            "--init".into(),
+            "--restart=no".into(),
+            "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m".into(),
+            spec.image.clone(),
+        ];
+        args.extend(spec.command.iter().cloned());
+        Ok(args)
+    }
+
+    fn validate_container_name(name: &str) -> Result<(), RuntimeError> {
+        let valid = !name.is_empty()
+            && name.len() <= 63
+            && name.as_bytes()[0].is_ascii_alphanumeric()
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte));
+        if valid {
+            Ok(())
+        } else {
+            Err(RuntimeError::InvalidContainerSpec(
+                "container name must be 1-63 characters and use only letters, digits, '.', '_' or '-'".into(),
+            ))
+        }
+    }
+
+    fn validate_image_digest(image: &str) -> Result<(), RuntimeError> {
+        let Some((repository, digest)) = image.rsplit_once("@sha256:") else {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "image must be pinned with an @sha256 digest".into(),
+            ));
+        };
+        let valid_repository = !repository.is_empty()
+            && repository.len() <= 255
+            && repository.bytes().all(|byte| {
+                byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || b"._/-:".contains(&byte)
+            });
+        let valid_digest =
+            digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit());
+        if valid_repository && valid_digest {
+            Ok(())
+        } else {
+            Err(RuntimeError::InvalidContainerSpec(
+                "image reference must contain a valid repository and 64-character sha256 digest"
+                    .into(),
+            ))
+        }
+    }
+
+    fn validate_command(command: &[String]) -> Result<(), RuntimeError> {
+        let total_length: usize = command.iter().map(String::len).sum();
+        if command.len() > MAX_COMMAND_ARGUMENTS
+            || total_length > MAX_TOTAL_ARGUMENT_LENGTH
+            || command
+                .iter()
+                .any(|argument| argument.len() > MAX_ARGUMENT_LENGTH || argument.contains('\\0'))
+        {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "command exceeds the argument count, length or character limits".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn start_container(
         &self,
         id: &str,
@@ -137,7 +272,7 @@ impl DockerRuntime {
     ) -> Result<(), RuntimeError> {
         Self::require_container_permission(permissions)?;
         Self::validate_container_id(id)?;
-        self.run(&["start", id]).await?;
+        self.run(&["start".into(), id.into()]).await?;
         Ok(())
     }
 
@@ -148,7 +283,8 @@ impl DockerRuntime {
     ) -> Result<(), RuntimeError> {
         Self::require_container_permission(permissions)?;
         Self::validate_container_id(id)?;
-        self.run(&["stop", "--time", "10", id]).await?;
+        self.run(&["stop".into(), "--time".into(), "10".into(), id.into()])
+            .await?;
         Ok(())
     }
 
@@ -178,7 +314,7 @@ impl RuntimeAdapter for DockerRuntime {
     }
 
     async fn health(&self) -> Result<RuntimeInfo, RuntimeError> {
-        match self.run(&["info", "--format", "{{.ServerVersion}}"]).await {
+        match self.run(&["info".into(), "--format".into(), "{{.ServerVersion}}".into()]).await {
             Ok(version) => Ok(RuntimeInfo {
                 kind: RuntimeKind::Docker,
                 health: RuntimeHealth::Available,
@@ -197,6 +333,14 @@ impl RuntimeAdapter for DockerRuntime {
 mod tests {
     use super::*;
 
+    fn spec() -> ContainerCreateSpec {
+        ContainerCreateSpec {
+            name: "sic-demo".into(),
+            image: format!("example/image@sha256:{}", "a".repeat(64)),
+            command: vec!["/app/start".into(), "--safe-mode".into()],
+        }
+    }
+
     #[test]
     fn rejects_non_hex_container_ids() {
         assert!(DockerRuntime::validate_container_id("not-a-container").is_err());
@@ -214,5 +358,46 @@ mod tests {
         let mut permissions = PermissionSet::default();
         permissions.grant(Permission::ContainerManagement);
         assert!(DockerRuntime::require_container_permission(&permissions).is_ok());
+    }
+
+    #[test]
+    fn container_creation_uses_restrictive_defaults() {
+        let args = DockerRuntime::build_create_args(&spec()).unwrap();
+        for required in [
+            "--pull=never",
+            "--network=none",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges:true",
+            "--pids-limit=128",
+            "--memory=512m",
+            "--memory-swap=512m",
+            "--cpus=1.0",
+            "--user=65532:65532",
+        ] {
+            assert!(args.iter().any(|argument| argument == required));
+        }
+        assert!(!args.iter().any(|argument| argument.starts_with("--privileged")));
+        assert!(!args.iter().any(|argument| argument.starts_with("--volume")));
+        assert!(!args.iter().any(|argument| argument.starts_with("--publish")));
+    }
+
+    #[test]
+    fn rejects_mutable_or_malformed_image_references() {
+        let mut value = spec();
+        value.image = "example/image:latest".into();
+        assert!(DockerRuntime::build_create_args(&value).is_err());
+        value.image = format!("example/image@sha256:{}", "z".repeat(64));
+        assert!(DockerRuntime::build_create_args(&value).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_names_and_oversized_commands() {
+        let mut value = spec();
+        value.name = "../host".into();
+        assert!(DockerRuntime::build_create_args(&value).is_err());
+        value = spec();
+        value.command = vec!["x".repeat(MAX_ARGUMENT_LENGTH + 1)];
+        assert!(DockerRuntime::build_create_args(&value).is_err());
     }
 }
