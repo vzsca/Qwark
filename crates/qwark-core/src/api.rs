@@ -1356,8 +1356,19 @@ const UI_ASSETS: &[(&str, &str, &str)] = &[
 /// Paths that serve the workspace shell or its static files. They carry no user
 /// data, so they are reachable before sign-in; everything under `/v1` is not.
 fn is_ui_path(path: &str) -> bool {
-    matches!(path, "/" | "/signin" | "/dashboard" | "/models" | "/status" | "/health" | "/skills-tools" | "/settings" | "/library" | "/skills" | "/tools")
-        || path.starts_with("/chat/")
+    matches!(
+        path,
+        "/" | "/signin"
+            | "/dashboard"
+            | "/models"
+            | "/status"
+            | "/health"
+            | "/skills-tools"
+            | "/settings"
+            | "/library"
+            | "/skills"
+            | "/tools"
+    ) || path.starts_with("/chat/")
         || path.starts_with("/assets/")
         || path.starts_with("/pages-assets/")
 }
