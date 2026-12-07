@@ -739,6 +739,12 @@ struct RecoveryCodesResponse {
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+struct TwoFactorSetupRequest {
+    password: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TwoFactorCodeRequest {
     code: String,
 }
@@ -760,11 +766,14 @@ async fn auth_two_factor_status(State(state): State<ApiState>) -> Response {
     }
 }
 
-async fn auth_two_factor_setup(State(state): State<ApiState>) -> Response {
+async fn auth_two_factor_setup(
+    State(state): State<ApiState>,
+    Json(request): Json<TwoFactorSetupRequest>,
+) -> Response {
     let Some(auth) = state.local_auth else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    match auth.begin_two_factor_setup() {
+    match auth.begin_two_factor_setup(&request.password) {
         Ok((secret, provisioning_uri)) => Json(TwoFactorSetupResponse {
             secret,
             provisioning_uri,
