@@ -33,12 +33,9 @@ pub(crate) async fn wait_until_ready(endpoint: &str, timeout: Duration) -> Resul
     let deadline = tokio::time::Instant::now() + timeout;
     let mut last_status = None;
     loop {
-        let response = tokio::time::timeout_at(
-            deadline,
-            client.get(health_url.clone()).send(),
-        )
-        .await
-        .map_err(|_| readiness_timeout_error(last_status))?;
+        let response = tokio::time::timeout_at(deadline, client.get(health_url.clone()).send())
+            .await
+            .map_err(|_| readiness_timeout_error(last_status))?;
 
         match response {
             Ok(response) if response.status().is_success() => return Ok(()),
@@ -46,14 +43,10 @@ pub(crate) async fn wait_until_ready(endpoint: &str, timeout: Duration) -> Resul
             Err(_) => {}
         }
 
-        tokio::time::timeout_at(
-            deadline,
-            tokio::time::sleep(Duration::from_millis(250)),
-        )
-        .await
-        .map_err(|_| readiness_timeout_error(last_status))?;
+        tokio::time::timeout_at(deadline, tokio::time::sleep(Duration::from_millis(250)))
+            .await
+            .map_err(|_| readiness_timeout_error(last_status))?;
     }
-
 }
 
 fn readiness_timeout_error(last_status: Option<reqwest::StatusCode>) -> String {
@@ -236,9 +229,11 @@ mod tests {
 
     #[tokio::test]
     async fn readiness_probe_rejects_zero_timeout() {
-        assert!(wait_until_ready("http://127.0.0.1:8080", Duration::ZERO)
-            .await
-            .unwrap_err()
-            .contains("greater than zero"));
+        assert!(
+            wait_until_ready("http://127.0.0.1:8080", Duration::ZERO)
+                .await
+                .unwrap_err()
+                .contains("greater than zero")
+        );
     }
 }
