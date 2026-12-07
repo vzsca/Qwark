@@ -204,6 +204,39 @@ impl ModelManager {
         Ok(models)
     }
 
+    /// Resolve one catalogue model to its canonical Core-owned GGUF file.
+    /// This is the preferred source for a model-specific, read-only inference
+    /// mount; callers never supply a filesystem path.
+    pub fn model_file_path(&self, id: &str) -> Result<PathBuf, ModelManagerError> {
+        let model = self
+            .storage
+            .list_models()?
+            .into_iter()
+            .find(|model| model.id == id)
+            .ok_or_else(|| ModelManagerError::NotFound(id.to_owned()))?;
+
+        if model.format != "gguf" || model.relative_path != format!("{id}.gguf") {
+            return Err(ModelManagerError::InvalidInput(
+                "catalogue path is not a managed GGUF filename",
+            ));
+        }
+
+        let root = self.model_mount_path()?;
+        let path = root.join(&model.relative_path);
+        let mut options = OpenOptions::new();
+        options.read(true);
+        configure_no_follow(&mut options);
+        let file = options.open(&path)?;
+        validate_regular_file(&file)?;
+        let canonical = fs::canonicalize(&path)?;
+        if canonical.parent() != Some(root.as_path()) {
+            return Err(ModelManagerError::InvalidInput(
+                "model file escaped the managed directory",
+            ));
+        }
+        Ok(canonical)
+    }
+
     pub fn list(&self) -> Result<Vec<ModelRecord>, ModelManagerError> {
         Ok(self.storage.list_models()?)
     }
@@ -286,6 +319,59 @@ mod tests {
         manager.remove(&imported.id).unwrap();
         assert!(manager.list().unwrap().is_empty());
         assert!(!paths.models.join(&imported.relative_path).exists());
+
+        drop(manager);
+        drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn resolves_a_catalogued_model_to_its_managed_file() {
+        let root = temp_root();
+        fs::create_dir_all(&root).unwrap();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let manager = ModelManager::new(paths.clone(), storage.clone());
+        let source = root.join("tiny.gguf");
+        let mut fixture = Vec::from(&b"GGUF"[..]);
+        fixture.extend_from_slice(&3_u32.to_le_bytes());
+        fixture.extend_from_slice(&[0_u8; 16]);
+        fixture.extend_from_slice(b"fixture");
+        fs::write(&source, fixture).unwrap();
+
+        let imported = manager.import_gguf(&source, "Tiny model", None).unwrap();
+        let resolved = manager.model_file_path(&imported.id).unwrap();
+        assert_eq!(resolved, fs::canonicalize(paths.models.join(format!("{}.gguf", imported.id))).unwrap());
+        assert!(resolved.is_file());
+        assert!(manager.model_file_path("missing-model").is_err());
+
+        drop(manager);
+        drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_a_replaced_model_file_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_root();
+        fs::create_dir_all(&root).unwrap();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let manager = ModelManager::new(paths.clone(), storage.clone());
+        let source = root.join("tiny.gguf");
+        let mut fixture = Vec::from(&b"GGUF"[..]);
+        fixture.extend_from_slice(&3_u32.to_le_bytes());
+        fixture.extend_from_slice(&[0_u8; 16]);
+        fixture.extend_from_slice(b"fixture");
+        fs::write(&source, fixture).unwrap();
+        let imported = manager.import_gguf(&source, "Tiny model", None).unwrap();
+
+        let managed = paths.models.join(format!("{}.gguf", imported.id));
+        fs::remove_file(&managed).unwrap();
+        symlink(&source, &managed).unwrap();
+        assert!(manager.model_file_path(&imported.id).is_err());
 
         drop(manager);
         drop(storage);
