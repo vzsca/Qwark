@@ -1,8 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use crate::runtime::{
-    DockerRuntime, PodmanRuntime, RuntimeAdapter, RuntimeHealth, RuntimeInfo,
-};
+use crate::runtime::{DockerRuntime, PodmanRuntime, RuntimeAdapter, RuntimeHealth, RuntimeInfo};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -53,8 +51,8 @@ impl Default for RuntimeManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use async_trait::async_trait;
     use crate::runtime::{RuntimeError, RuntimeKind};
+    use async_trait::async_trait;
 
     struct MockRuntime {
         kind: RuntimeKind,

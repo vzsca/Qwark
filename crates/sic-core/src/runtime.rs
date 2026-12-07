@@ -617,7 +617,6 @@ impl RuntimeAdapter for DockerRuntime {
     }
 }
 
-
 /// Read-only Podman probe. Lifecycle operations are intentionally not exposed
 /// until Podman receives the same ownership, approval and resource controls
 /// as the Docker adapter.
@@ -648,7 +647,9 @@ impl Default for PodmanRuntime {
 
 impl PodmanRuntime {
     pub fn new(executable: impl Into<String>) -> Self {
-        Self { executable: executable.into() }
+        Self {
+            executable: executable.into(),
+        }
     }
 
     async fn probe(&self) -> Result<String, RuntimeError> {
@@ -667,7 +668,9 @@ impl PodmanRuntime {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|error| RuntimeError::Operation(format!("unable to launch Podman CLI: {error}")))?;
+            .map_err(|error| {
+                RuntimeError::Operation(format!("unable to launch Podman CLI: {error}"))
+            })?;
         let stdout = child.stdout.take().ok_or_else(|| {
             RuntimeError::Operation("Podman stdout pipe was not available".into())
         })?;
@@ -695,7 +698,8 @@ impl PodmanRuntime {
         let info: serde_json::Value = serde_json::from_slice(&stdout).map_err(|error| {
             RuntimeError::Operation(format!("Podman returned invalid info JSON: {error}"))
         })?;
-        Ok(info.pointer("/version/Version")
+        Ok(info
+            .pointer("/version/Version")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("unknown")
             .to_owned())
@@ -704,7 +708,9 @@ impl PodmanRuntime {
 
 #[async_trait]
 impl RuntimeAdapter for PodmanRuntime {
-    fn kind(&self) -> RuntimeKind { RuntimeKind::Podman }
+    fn kind(&self) -> RuntimeKind {
+        RuntimeKind::Podman
+    }
 
     async fn health(&self) -> Result<RuntimeInfo, RuntimeError> {
         match self.probe().await {
