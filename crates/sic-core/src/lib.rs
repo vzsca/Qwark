@@ -7,6 +7,7 @@ mod file_security;
 pub mod host_monitor;
 pub mod inference_http;
 pub mod inference_transport;
+pub mod inference_network;
 pub mod manager;
 pub mod manifest;
 pub mod model_manager;
