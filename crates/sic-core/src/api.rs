@@ -13,15 +13,16 @@ use axum::{
     extract::{DefaultBodyLimit, Path, State},
     http::{Request, StatusCode, header},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Response, sse::{Event, KeepAlive, Sse}},
     routing::{get, post},
 };
 use tokio::sync::{RwLock, Semaphore};
+use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 
 use crate::{
     approval::ApprovalQueue,
     audit::AuditLog,
-    chat::{ChatError, ChatService},
+    chat::{ChatError, ChatService, ChatStreamEvent},
     controller::{ControllerError, RuntimeController},
     host_monitor::{HostResourceProvider, HostResourceSnapshot, SystemHostResourceProvider},
     manifest::{INFERENCE_COMPONENT_ID, Permission},
@@ -727,22 +728,41 @@ async fn send_message(
     State(state): State<ApiState>,
     Path(conversation_id): Path<String>,
     Json(request): Json<SendMessageRequest>,
-) -> Result<Json<Message>, StatusCode> {
+) -> Result<impl IntoResponse, StatusCode> {
     if request.content.trim().is_empty() || request.content.len() > 12 * 1024 {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
     let chat = state.chat.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let message = chat
-        .send_message(&conversation_id, &request.model_id, &request.content)
-        .await
-        .map_err(|error| match error {
-            ChatError::ConversationNotFound(_) | ChatError::ModelNotFound(_) => {
-                StatusCode::NOT_FOUND
-            }
-            ChatError::Backend(_) => StatusCode::SERVICE_UNAVAILABLE,
-            ChatError::Storage(_) | ChatError::Worker(_) => StatusCode::INTERNAL_SERVER_ERROR,
-        })?;
-    Ok(Json(message))
+    let (events_tx, events_rx) = tokio::sync::mpsc::channel(32);
+    tokio::spawn(async move {
+        if let Err(error) = chat
+            .send_message_with_events(
+                &conversation_id,
+                &request.model_id,
+                &request.content,
+                Some(events_tx.clone()),
+            )
+            .await
+        {
+            let message = match error {
+                ChatError::ConversationNotFound(_) => "Conversation not found",
+                ChatError::ModelNotFound(_) => "Model not found",
+                ChatError::Backend(_) => "Local inference failed",
+                ChatError::Storage(_) | ChatError::Worker(_) => "Chat storage failed",
+            };
+            let _ = events_tx
+                .send(ChatStreamEvent::Error {
+                    message: message.into(),
+                })
+                .await;
+        }
+    });
+
+    let stream = ReceiverStream::new(events_rx).map(|event| {
+        let payload = serde_json::to_string(&event).unwrap_or_else(|_| "{}".into());
+        Ok::<_, std::convert::Infallible>(Event::default().data(payload))
+    });
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
 async fn health() -> Json<serde_json::Value> {
