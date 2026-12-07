@@ -630,6 +630,120 @@ impl DockerRuntime {
         Ok(args)
     }
 
+    /// Translate a validated inference profile into a restrictive Docker
+    /// create command. The source path must have been resolved by Core from
+    /// the profile's logical ModelArtifacts ID; it is never accepted from UI
+    /// or model-generated input.
+    ///
+    /// The workload remains on network=none until the Core-owned private
+    /// application network has a managed create/inspect/recovery lifecycle.
+    /// Memory workloads are intentionally rejected until encrypted-vault
+    /// storage and key brokering are implemented.
+    pub(crate) fn build_inference_workload_args(
+        profile: &crate::workload::WorkloadProfile,
+        model_directory: &Path,
+        component_id: &str,
+        approval_id: &str,
+    ) -> Result<Vec<String>, RuntimeError> {
+        profile.validate().map_err(|error| {
+            RuntimeError::InvalidContainerSpec(format!("invalid workload profile: {error}"))
+        })?;
+        if profile.kind != crate::workload::WorkloadKind::Inference {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "only inference workloads can be created by this adapter path".into(),
+            ));
+        }
+        if !crate::manifest::valid_id(component_id) || !valid_approval_id(approval_id) {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "invalid component or approval identifier".into(),
+            ));
+        }
+        Self::validate_image_digest(&profile.image)?;
+
+        let model_mount = profile
+            .mounts
+            .iter()
+            .find(|mount| mount.source == crate::workload::DataSource::ModelArtifacts)
+            .ok_or_else(|| {
+                RuntimeError::InvalidContainerSpec("model artifact mount is missing".into())
+            })?;
+        if model_mount.access != crate::workload::MountAccess::ReadOnly
+            || model_mount.container_target != "/models"
+        {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "inference model mount must be read-only at /models".into(),
+            ));
+        }
+
+        let metadata = std::fs::symlink_metadata(model_directory).map_err(|error| {
+            RuntimeError::InvalidContainerSpec(format!(
+                "unable to inspect Core-resolved model directory: {error}"
+            ))
+        })?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "model mount source must be a real directory, not a symlink".into(),
+            ));
+        }
+        let canonical = std::fs::canonicalize(model_directory).map_err(|error| {
+            RuntimeError::InvalidContainerSpec(format!(
+                "unable to canonicalize model mount source: {error}"
+            ))
+        })?;
+        if canonical != model_directory {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "model mount source must already be canonical".into(),
+            ));
+        }
+        let source = canonical.to_str().ok_or_else(|| {
+            RuntimeError::InvalidContainerSpec(
+                "model mount source contains non-UTF-8 path data".into(),
+            )
+        })?;
+        if source.contains(',') || source.contains('\n') || source.contains('\r') {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "model mount source contains characters unsupported by Docker mount syntax"
+                    .into(),
+            ));
+        }
+
+        let cpu_limit = format!("{:.3}", profile.cpu_millis as f64 / 1_000.0);
+        let mut args = vec![
+            "create".into(),
+            "--pull=never".into(),
+            "--name=sic-inference".into(),
+            "--label=sic.managed=true".into(),
+            format!("--label=sic.component={component_id}"),
+            format!("--label=sic.approval={approval_id}"),
+            format!("--label=sic.workload=inference"),
+            format!("--label=sic.source={}", model_mount.source_id),
+            "--network=none".into(),
+            "--read-only".into(),
+            "--cap-drop=ALL".into(),
+            "--security-opt=no-new-privileges:true".into(),
+            format!("--pids-limit={}", profile.pids_limit),
+            format!("--memory={}", profile.memory_bytes),
+            format!("--memory-swap={}", profile.memory_bytes),
+            format!("--cpus={cpu_limit}"),
+            "--ulimit=nofile=1024:1024".into(),
+            "--user=65532:65532".into(),
+            "--init".into(),
+            "--restart=no".into(),
+            "--log-driver=json-file".into(),
+            "--log-opt=max-size=10m".into(),
+            "--log-opt=max-file=3".into(),
+            "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m".into(),
+            format!(
+                "--mount=type=bind,source={source},target=/models,readonly"
+            ),
+            "--".into(),
+            profile.image.clone(),
+        ];
+        // This profile deliberately has no caller-controlled command field.
+        // The image's pinned entrypoint is the only executable contract.
+        Ok(std::mem::take(&mut args))
+    }
+
     fn validate_container_name(name: &str) -> Result<(), RuntimeError> {
         let valid = !name.is_empty()
             && name.len() <= 63
