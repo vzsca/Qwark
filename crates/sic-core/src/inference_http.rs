@@ -26,6 +26,9 @@ impl LocalOpenAiBackend {
     }
 
     pub fn with_timeout(endpoint: &str, timeout: Duration) -> Result<Self, String> {
+        if timeout.is_zero() {
+            return Err("inference timeout must be greater than zero".into());
+        }
         let endpoint = validate_loopback_endpoint(endpoint)?;
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(5))
@@ -130,12 +133,13 @@ fn validate_loopback_endpoint(endpoint: &str) -> Result<Url, String> {
         );
     }
 
-    let host = url
-        .host_str()
-        .ok_or_else(|| "inference endpoint is missing a host".to_owned())?;
-    let ip = host
-        .parse::<IpAddr>()
-        .map_err(|_| "inference endpoint host must be a literal loopback IP address".to_owned())?;
+    let ip = match url.host() {
+        Some(reqwest::UrlHost::Ipv4(address)) => IpAddr::V4(address),
+        Some(reqwest::UrlHost::Ipv6(address)) => IpAddr::V6(address),
+        Some(reqwest::UrlHost::Domain(_)) | None => {
+            return Err("inference endpoint host must be a literal loopback IP address".into());
+        }
+    };
 
     if !ip.is_loopback() {
         return Err("inference endpoint must use a loopback IP address".into());
