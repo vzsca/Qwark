@@ -25,7 +25,9 @@ pub enum BackupError {
     Json(#[from] serde_json::Error),
     #[error("invalid backup: {0}")]
     Invalid(&'static str),
-    #[error("restore failed and rollback could not fully recover the previous data; recovery files remain at {0}")]
+    #[error(
+        "restore failed and rollback could not fully recover the previous data; recovery files remain at {0}"
+    )]
     RollbackFailed(String),
 }
 
@@ -70,12 +72,16 @@ impl BackupManager {
         fs::create_dir_all(&root)?;
         restrict_directory_permissions(&root)?;
         if fs::symlink_metadata(&root)?.file_type().is_symlink() {
-            return Err(BackupError::Invalid("backup directory must not be a symlink"));
+            return Err(BackupError::Invalid(
+                "backup directory must not be a symlink",
+            ));
         }
 
         let database_metadata = fs::symlink_metadata(&self.paths.database)?;
         if database_metadata.file_type().is_symlink() || !database_metadata.is_file() {
-            return Err(BackupError::Invalid("application database must be a regular file"));
+            return Err(BackupError::Invalid(
+                "application database must be a regular file",
+            ));
         }
 
         let id = format!("backup-{}-{}", now_unix(), Uuid::new_v4().simple());
@@ -90,7 +96,10 @@ impl BackupManager {
                 OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )?;
             connection.busy_timeout(std::time::Duration::from_secs(10))?;
-            connection.execute("VACUUM INTO ?1", params![database.to_string_lossy().as_ref()])?;
+            connection.execute(
+                "VACUUM INTO ?1",
+                params![database.to_string_lossy().as_ref()],
+            )?;
             restrict_file_permissions(&database)?;
 
             for name in ["models", "logs"] {
@@ -141,7 +150,9 @@ impl BackupManager {
             return Ok(Vec::new());
         }
         if fs::symlink_metadata(&root)?.file_type().is_symlink() {
-            return Err(BackupError::Invalid("backup directory must not be a symlink"));
+            return Err(BackupError::Invalid(
+                "backup directory must not be a symlink",
+            ));
         }
         let mut backups = Vec::new();
         for entry in fs::read_dir(root)? {
@@ -172,7 +183,9 @@ impl BackupManager {
             let directory = directory.join(name);
             let metadata = fs::symlink_metadata(&directory)?;
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                return Err(BackupError::Invalid("backup model and log directories must be present"));
+                    return Err(BackupError::Invalid(
+                    "backup model and log directories must be present",
+                ));
             }
         }
 
@@ -180,10 +193,14 @@ impl BackupManager {
         for item in &manifest.files {
             let relative = Path::new(&item.path);
             if relative.as_os_str().is_empty()
-                || relative.components().any(|part| !matches!(part, Component::Normal(_)))
+                || relative
+                    .components()
+                    .any(|part| !matches!(part, Component::Normal(_)))
                 || !seen.insert(item.path.clone())
             {
-                return Err(BackupError::Invalid("backup contains an unsafe or duplicate path"));
+                return Err(BackupError::Invalid(
+                    "backup contains an unsafe or duplicate path",
+                ));
             }
             let file_path = directory.join(relative);
             let metadata = fs::symlink_metadata(&file_path)?;
@@ -206,7 +223,9 @@ impl BackupManager {
         let mut expected_files = manifest.files.clone();
         expected_files.sort_by(|left, right| left.path.cmp(&right.path));
         if actual_files != expected_files {
-            return Err(BackupError::Invalid("backup file set does not match its manifest"));
+            return Err(BackupError::Invalid(
+                "backup file set does not match its manifest",
+            ));
         }
 
         let database = Connection::open_with_flags(
@@ -216,7 +235,9 @@ impl BackupManager {
         let integrity: String =
             database.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
         if integrity != "ok" {
-            return Err(BackupError::Invalid("backup database integrity check failed"));
+            return Err(BackupError::Invalid(
+                "backup database integrity check failed",
+            ));
         }
         info(id, &manifest)
     }
@@ -225,7 +246,10 @@ impl BackupManager {
         let source = self.backup_path(id)?;
         self.verify(id)?;
         let stage = self.paths.root.join(format!(".restore-{}", Uuid::new_v4()));
-        let rollback = self.paths.root.join(format!(".rollback-{}", Uuid::new_v4()));
+        let rollback = self
+            .paths
+            .root
+            .join(format!(".rollback-{}", Uuid::new_v4()));
         fs::create_dir(&stage)?;
         fs::create_dir(&rollback)?;
         let names = ["state.sqlite3", "models", "logs"];
@@ -250,7 +274,9 @@ impl BackupManager {
                 let current = self.paths.root.join(name);
                 if let Ok(metadata) = fs::symlink_metadata(&current) {
                     if metadata.file_type().is_symlink() {
-                        return Err(BackupError::Invalid("refusing to replace a symlink in the application data directory"));
+                        return Err(BackupError::Invalid(
+                            "refusing to replace a symlink in the application data directory",
+                        ));
                     }
                     fs::rename(&current, rollback.join(name))?;
                     moved_old.push(name);
@@ -299,7 +325,9 @@ impl BackupManager {
     fn backup_path(&self, id: &str) -> Result<PathBuf, BackupError> {
         if id.len() > 96
             || !id.starts_with("backup-")
-            || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            || !id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         {
             return Err(BackupError::Invalid("invalid backup identifier"));
         }
@@ -319,7 +347,8 @@ impl BackupManager {
 fn read_manifest(directory: &Path) -> Result<BackupManifest, BackupError> {
     let path = directory.join("manifest.json");
     let metadata = fs::symlink_metadata(&path)?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > 4 * 1024 * 1024 {
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > 4 * 1024 * 1024
+    {
         return Err(BackupError::Invalid("invalid backup manifest file"));
     }
     Ok(serde_json::from_slice(&fs::read(path)?)?)
@@ -327,7 +356,9 @@ fn read_manifest(directory: &Path) -> Result<BackupManifest, BackupError> {
 
 fn info(id: &str, manifest: &BackupManifest) -> Result<BackupInfo, BackupError> {
     let size_bytes = manifest.files.iter().try_fold(0_u64, |total, file| {
-        total.checked_add(file.size_bytes).ok_or(BackupError::Invalid("backup size overflow"))
+        total
+            .checked_add(file.size_bytes)
+            .ok_or(BackupError::Invalid("backup size overflow"))
     })?;
     Ok(BackupInfo {
         id: id.to_owned(),
@@ -340,7 +371,9 @@ fn info(id: &str, manifest: &BackupManifest) -> Result<BackupInfo, BackupError> 
 fn copy_tree(source: &Path, destination: &Path) -> Result<(), BackupError> {
     let metadata = fs::symlink_metadata(source)?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err(BackupError::Invalid("backup source must be a real directory"));
+        return Err(BackupError::Invalid(
+            "backup source must be a real directory",
+        ));
     }
     fs::create_dir_all(destination)?;
     restrict_directory_permissions(destination)?;
@@ -349,20 +382,28 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), BackupError> {
         let kind = entry.file_type()?;
         let target = destination.join(entry.file_name());
         if kind.is_symlink() {
-            return Err(BackupError::Invalid("symbolic links are not allowed in backups"));
+            return Err(BackupError::Invalid(
+                "symbolic links are not allowed in backups",
+            ));
         } else if kind.is_dir() {
             copy_tree(&entry.path(), &target)?;
         } else if kind.is_file() {
             fs::copy(entry.path(), &target)?;
             restrict_file_permissions(&target)?;
         } else {
-            return Err(BackupError::Invalid("special files are not allowed in backups"));
+            return Err(BackupError::Invalid(
+                "special files are not allowed in backups",
+            ));
         }
     }
     Ok(())
 }
 
-fn collect_files(root: &Path, current: &Path, output: &mut Vec<BackupFile>) -> Result<(), BackupError> {
+fn collect_files(
+    root: &Path,
+    current: &Path,
+    output: &mut Vec<BackupFile>,
+) -> Result<(), BackupError> {
     for entry in fs::read_dir(current)? {
         let entry = entry?;
         let kind = entry.file_type()?;
@@ -373,7 +414,9 @@ fn collect_files(root: &Path, current: &Path, output: &mut Vec<BackupFile>) -> R
             collect_files(root, &entry.path(), output)?;
         } else if kind.is_file() {
             let path = entry.path();
-            let relative = path.strip_prefix(root).map_err(|_| BackupError::Invalid("backup path escaped root"))?;
+            let relative = path
+                .strip_prefix(root)
+                .map_err(|_| BackupError::Invalid("backup path escaped root"))?;
             output.push(BackupFile {
                 path: relative.to_string_lossy().replace('\\', "/"),
                 size_bytes: entry.metadata()?.len(),
@@ -392,14 +435,23 @@ fn sha256_file(path: &Path) -> Result<String, BackupError> {
     let mut buffer = [0_u8; 64 * 1024];
     loop {
         let read = file.read(&mut buffer)?;
-        if read == 0 { break; }
+        if read == 0 {
+            break;
+        }
         hasher.update(&buffer[..read]);
     }
-    Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 fn now_unix() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 #[cfg(unix)]
@@ -408,7 +460,9 @@ fn restrict_directory_permissions(path: &Path) -> std::io::Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))
 }
 #[cfg(not(unix))]
-fn restrict_directory_permissions(_path: &Path) -> std::io::Result<()> { Ok(()) }
+fn restrict_directory_permissions(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
 
 #[cfg(unix)]
 fn restrict_file_permissions(path: &Path) -> std::io::Result<()> {
@@ -416,7 +470,9 @@ fn restrict_file_permissions(path: &Path) -> std::io::Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))
 }
 #[cfg(not(unix))]
-fn restrict_file_permissions(_path: &Path) -> std::io::Result<()> { Ok(()) }
+fn restrict_file_permissions(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests {
@@ -437,7 +493,10 @@ mod tests {
 
         fs::write(paths.models.join("sample.gguf"), b"changed").unwrap();
         manager.restore(&backup.id).unwrap();
-        assert_eq!(fs::read(paths.models.join("sample.gguf")).unwrap(), b"model-data");
+        assert_eq!(
+            fs::read(paths.models.join("sample.gguf")).unwrap(),
+            b"model-data"
+        );
 
         fs::remove_dir_all(root).unwrap();
     }
@@ -450,7 +509,15 @@ mod tests {
         fs::write(paths.logs.join("audit.jsonl"), b"event").unwrap();
         let manager = BackupManager::new(paths.clone());
         let backup = manager.create().unwrap();
-        fs::write(paths.root.join("backups").join(&backup.id).join("logs/audit.jsonl"), b"tampered").unwrap();
+        fs::write(
+            paths
+                .root
+                .join("backups")
+                .join(&backup.id)
+                .join("logs/audit.jsonl"),
+            b"tampered",
+        )
+        .unwrap();
         assert!(manager.verify(&backup.id).is_err());
         drop(storage);
         fs::remove_dir_all(root).unwrap();
