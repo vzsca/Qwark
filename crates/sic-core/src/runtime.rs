@@ -133,8 +133,7 @@ pub(crate) fn runtime_diagnostic(error: &RuntimeError) -> &'static str {
                 || message.contains("system cannot find the file")
             {
                 "executable_not_found"
-            } else if message.contains("permission denied")
-                || message.contains("access is denied")
+            } else if message.contains("permission denied") || message.contains("access is denied")
             {
                 "executable_permission_denied"
             } else if message.contains("cannot connect")
@@ -834,10 +833,7 @@ mod tests {
 
     #[test]
     fn classifies_common_runtime_probe_failures() {
-        assert_eq!(
-            runtime_diagnostic(&RuntimeError::Timeout),
-            "probe_timeout"
-        );
+        assert_eq!(runtime_diagnostic(&RuntimeError::Timeout), "probe_timeout");
         assert_eq!(
             runtime_diagnostic(&RuntimeError::Operation(
                 "unable to launch Docker CLI: No such file or directory".into()
