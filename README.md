@@ -207,6 +207,7 @@ The repository contains an initial technical foundation. Technologies and integr
 | Tool and skill execution | To be specified |
 | Permissions and isolation | Transactional, cross-process-locked grants; startup and live-catalogue reconciliation; stale component and undeclared grants are revoked; bounded random-ID approval queue; hash-chained audit records; internal-only runtime controller; no UI/API/AI-dispatch integration |
 | Resource management | Host CPU topology, memory and disk telemetry; internal controller reserves resources around Docker create/remove; Docker applies CPU, RAM and PID limits; no GPU telemetry, persistent leases, startup reconciliation or storage quota |
+| Inference performance | Planned backlog: prompt/RAG deduplication and token budgeting, TTFT/throughput baselines, bounded asynchronous scheduling, VRAM-aware concurrency and dynamic batching; not implemented |
 | Tests, documentation and examples | Initial unit tests, CI, architecture documentation and a skill example |
 
 ## Building and running
@@ -305,6 +306,7 @@ The first product milestone is a usable local AI application built around separa
 7. Add document workspaces and RAG after the core chat workflow is reliable.
 8. Add additional local and remote inference providers.
 9. Resume tool/skill execution and hybrid runtime orchestration (Docker, Podman, native processes and VMs) incrementally.
+10. Profile inference performance, then implement context deduplication/token budgeting and VRAM-aware asynchronous scheduling; evaluate semantic compression and dynamic batching only against measured quality, TTFT and throughput.
 
 Existing Docker/Podman foundations remain in the Core, but expanding container orchestration is not the next milestone.
 
