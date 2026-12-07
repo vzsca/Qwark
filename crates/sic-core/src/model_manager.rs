@@ -301,7 +301,8 @@ mod tests {
 
         let resolved = manager.model_mount_path().unwrap();
         assert_eq!(resolved, fs::canonicalize(&paths.models).unwrap());
-        assert_eq!(resolved.parent(), Some(fs::canonicalize(&paths.root).unwrap().as_path()));
+        let root_path = fs::canonicalize(&paths.root).unwrap();
+        assert_eq!(resolved.parent(), Some(root_path.as_path()));
 
         drop(manager);
         drop(storage);
