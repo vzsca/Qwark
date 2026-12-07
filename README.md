@@ -195,7 +195,7 @@ The repository contains an initial technical foundation. Technologies and integr
 | Vision and overall architecture | Under design |
 | Rust core and local API | Loopback API and read-only registry |
 | Permission policy | Explicit grants are separate from manifest requests |
-| Docker adapter | Engine health check, container listing, restrictive creation and permission-gated start/stop/removal |
+| Docker adapter | Absolute executable path, clean environment, forced local default context, restrictive creation, owner labels and ownership checks on every lifecycle mutation |
 | User interface | Not started |
 | Component registry and manifest | Initial `sic/v1` schema, local discovery and declared dependencies |
 | Component manager | Controlled local installation, listing, dependency ordering and protected uninstall |
@@ -204,7 +204,7 @@ The repository contains an initial technical foundation. Technologies and integr
 | Podman / native / VM adapters | To be evaluated and implemented incrementally |
 | Model adapters | To be designed |
 | Tool and skill execution | To be specified |
-| Permissions and isolation | Persistent permission store, expiring approval queue, append-only audit log and permission/approval-gated runtime controller; no UI/API/AI-dispatch integration |
+| Permissions and isolation | Transactional, cross-process-locked grants; uninstall cleanup; bounded random-ID approval queue; hash-chained audit records; internal-only runtime controller; no UI/API/AI-dispatch integration |
 | Resource management | Host CPU topology, memory and disk telemetry; thread-safe reservations integrated with container create/remove; Docker applies CPU, RAM and PID limits; no GPU telemetry, persistent leases or storage quota |
 | Tests, documentation and examples | Initial unit tests, CI, architecture documentation and a skill example |
 
@@ -224,13 +224,13 @@ Start the local API:
 cargo run -p sic-core
 ```
 
-The API binds to `http://127.0.0.1:4317`. Components are discovered from immediate subdirectories of `./components`, each containing a `component.yaml` or `component.yml` file.
+The API binds to `http://127.0.0.1:4317`. Components are discovered from immediate subdirectories of the executable-relative `components` directory, or from the absolute path configured by `SIC_COMPONENTS_DIR`; each contains `component.yaml` or `component.yml`.
 
 The `examples/hello-skill` directory demonstrates the manifest format but is not installed or loaded automatically.
 
 ### Component CLI
 
-The component manager installs a local package directory containing `component.yaml`. It validates the manifest and declared dependencies, copies the package to a staging directory and renames it into place. It does not execute package code, download packages, pull container images or grant permissions.
+The component manager installs a local package directory containing `component.yaml` or `component.yml`. It validates the manifest and declared dependencies, copies regular files to a staging directory using no-follow opens and owner-only file permissions, revalidates the staged manifest, then renames it into place. Invalid installed manifests are skipped by listing so one corrupt package does not block unrelated management; a corrupt package can still be removed. CLI uninstall removes all stored permission requests and grants before deleting the package. It does not execute package code, download packages, pull container images or grant permissions.
 
 Initial package limits are 2,048 files, 8,192 directory entries, 256 MiB total size, a 1 MiB manifest and 32 directory levels. Symbolic links and unsupported filesystem entries are rejected.
 
@@ -255,15 +255,15 @@ cargo run -p sic-core -- --version
 ### Initial API endpoints
 
 - `GET /health`: service health.
-- `GET /v1/components`: discovered and validated component manifests.\n- `GET /v1/host/resources`: read-only host CPU topology, memory and disk snapshot.
+- `GET /v1/components`: discovered and validated component manifests.\n- `GET /v1/host/resources`: read-only host CPU topology, memory and disk snapshot.\n\nThe read-only API rejects non-loopback Host and Origin values, caps request bodies at 16 KiB, limits concurrency and applies a 10-second handler timeout. It remains unauthenticated because it exposes only read-only local data; do not add mutation routes without local authentication and CSRF/request-origin controls.
 
 Docker lifecycle methods are not exposed through the HTTP API. The adapter can check Docker Engine availability, list containers, create containers with a fixed restrictive profile, and start, stop or remove a container by ID. A runtime-neutral `ContainerRuntimeAdapter` contract keeps the lifecycle API independent of Docker. Creation and lifecycle operations require an explicitly granted `container_management` permission. A manifest request never grants a permission automatically. The persistent permission store records component-scoped requests, approvals and revocations, but is not yet connected to the CLI, HTTP API or runtime dispatcher.
 
-The core provides an append-only JSONL audit log, an in-memory approval queue and a `RuntimeController` that connects them to the persistent permission store and container runtime adapter. Runtime mutations require an existing `container_management` grant and a separate explicit approval. Tickets expire within 15 minutes, are bound to the exact operation payload, and can be consumed once. Grants are reloaded immediately before dispatch, so revoking a permission after approval still blocks execution. Runtime dispatch start and completion are audited. Pending approvals are lost when the process exits.
+The core provides a JSONL audit log with monotonically increasing sequence numbers and SHA-256 hash chaining, a bounded in-memory approval queue and an internal `RuntimeController`. Runtime mutations require an existing `container_management` grant and a separate explicit approval. Approval summaries show the validated image, name, command and resource limits; tickets expire within 15 minutes, use random identifiers, are bound to the exact operation payload, and can be consumed once. The queue is capped globally and per component. Grants are reloaded under a cross-process file lock immediately before dispatch, so revocation after approval blocks execution. Pending approvals are lost when the process exits. Audit files remain capped at 64 MiB and require explicit archival; legacy records written before hash chaining form an unverified prefix.
 
-The controller is currently an internal library boundary only: it is not wired to startup, the CLI, HTTP API or AI/tool dispatcher. Actor identities are caller-supplied and are not authenticated. The audit log is not tamper-proof or protected by cross-process locking. Do not expose this controller to untrusted callers until API authentication and request-origin protections are implemented.
+The controller, approval queue and raw runtime lifecycle methods are restricted to the crate's trusted in-process boundary; permission mutation is not available to external component code. The controller is not wired to startup, the CLI, HTTP API or AI/tool dispatcher. Actor identities remain caller-supplied inside that trusted boundary and are not an authentication mechanism. The audit chain detects modification/reordering within its chained portion, but is not externally anchored and cannot detect deletion of the entire tail.
 
-Container creation currently requires a locally available image pinned by SHA-256 digest. It disables networking, uses a read-only root filesystem, drops all Linux capabilities, enables `no-new-privileges`, runs as a non-root numeric user, and applies fixed CPU, memory, PID and file-descriptor limits. Only a restricted temporary filesystem is writable. Host mounts, published ports and privileged mode are not exposed by this initial API. Docker CLI calls have a 30-second timeout and bounded output. Container JSON logs are rotated at 10 MiB per file with at most three files. This is a hardened starting profile, not a complete sandbox; daemon access and the host kernel remain trusted parts of the security boundary.
+Container creation currently requires a locally available image pinned by SHA-256 digest. Docker receives a `--` option terminator before the image. Every container receives `sic.managed`, `sic.component` and unique `sic.approval` labels; list operations filter by owner and every start/stop/remove operation verifies the component label with `docker inspect`. Timed-out create calls attempt bounded recovery using the unique approval label. Docker is invoked only through an absolute executable path, with inherited environment and stdin cleared and the `default` context forced. It disables networking, uses a read-only root filesystem, drops all Linux capabilities, enables `no-new-privileges`, runs as a non-root numeric user, and applies fixed CPU, memory, PID and file-descriptor limits. Only a restricted temporary filesystem is writable. Host mounts, published ports and privileged mode are not exposed by this initial API. Docker CLI calls have a 30-second timeout and bounded output. Container JSON logs are rotated at 10 MiB per file with at most three files. This is a hardened starting profile, not a complete sandbox; daemon access and the host kernel remain trusted parts of the security boundary.
 
 The core includes a configurable `ResourceManager` for atomic resource reservations. The `RuntimeController` reserves requested resources before container creation, releases them if creation fails, retains the lease for the container's lifetime, and releases it after successful removal. Docker applies per-container CPU, memory and PID limits. Storage is accounted for but no Docker storage quota is configured; GPU-memory limits are rejected by this adapter. Capacity is caller-supplied, leases are in-memory and are not reconciled after a core restart. A separate `HostResourceProvider` reports system CPU topology, memory totals/usage/availability and mounted disk capacity through `GET /v1/host/resources`. The current system collector does not report CPU utilization, GPU presence or VRAM; these fields are deliberately not inferred. The endpoint returns a fresh snapshot when requested and is not a real-time streaming feed.
 
