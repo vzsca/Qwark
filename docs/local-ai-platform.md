@@ -111,6 +111,21 @@ These routes are a design contract, not implemented endpoints. Exact request/res
 - Make downloads bounded, cancellable and integrity-checked when a trusted digest is available. Display source and license information; do not imply that a model license is automatically permissive.
 - Keep inference and model downloads off the UI request thread. Bound concurrent downloads and generations.
 
+## Inference performance backlog (planned)
+
+These optimizations are intentionally deferred until the basic container-backed chat and document RAG workflows are functional and measurable. They are roadmap items, not implemented capabilities.
+
+- [ ] **Establish performance baselines:** measure time-to-first-token (TTFT), prompt-processing time, generation throughput (tokens/s), queue wait time, peak VRAM and per-request memory use across representative models and context lengths.
+- [ ] **Reduce redundant context:** deduplicate retrieved RAG chunks, remove repeated metadata and trim irrelevant overlap before building the final prompt. Preserve source text and citations; make transformations observable and testable.
+- [ ] **Add token-budget-aware context selection:** prioritize relevant conversation and retrieval content under the model's actual context limit. Avoid lossy semantic rewriting by default.
+- [ ] **Evaluate optional semantic prompt compression:** benchmark quality and latency against the uncompressed prompt; keep it configurable and bypass it when its own processing cost exceeds the benefit.
+- [ ] **Build an asynchronous inference scheduler:** bounded request queues, cancellation, backpressure and per-model concurrency limits.
+- [ ] **Add VRAM-aware admission control:** account for model residency, context/KV-cache estimates and concurrent generations; reject or queue work before memory pressure destabilizes the engine.
+- [ ] **Evaluate dynamic batching:** improve aggregate throughput while measuring its impact on individual-request TTFT and latency.
+- [ ] **Expose performance telemetry:** report TTFT, tokens/s, queue time, context size and GPU/VRAM usage when the selected backend supports reliable measurements.
+
+The Core remains responsible for global resource policy and workload limits. The Inference service owns prompt preparation and request scheduling; the Memory service owns document retrieval. RAG deduplication and token-budgeting happen after retrieval and before inference. GPU scheduling must be backend-capability-aware rather than assuming every engine exposes the same controls.
+
 ## Explicitly out of scope for Phase 1
 
 - AI tool calling and execution;
