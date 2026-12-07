@@ -37,6 +37,8 @@ pub struct RuntimeInfo {
     pub health: RuntimeHealth,
     pub capabilities: RuntimeCapabilities,
     pub detail: Option<String>,
+    /// Stable machine-readable diagnosis for unavailable or degraded runtimes.
+    pub diagnostic: Option<String>,
 }
 
 /// Features that an adapter can actually enforce, not merely advertise as goals.
@@ -115,6 +117,43 @@ pub enum RuntimeError {
     OutputTooLarge,
     #[error("runtime operation failed: {0}")]
     Operation(String),
+}
+
+fn runtime_diagnostic(error: &RuntimeError) -> &'static str {
+    match error {
+        RuntimeError::Timeout => "probe_timeout",
+        RuntimeError::OutputTooLarge => "output_limit_exceeded",
+        RuntimeError::PermissionDenied(_) => "executable_permission_denied",
+        RuntimeError::Operation(message) => {
+            let message = message.to_ascii_lowercase();
+            if message.contains("no such file")
+                || message.contains("cannot find the file")
+                || message.contains("program not found")
+            {
+                "executable_not_found"
+            } else if message.contains("permission denied")
+                || message.contains("access is denied")
+            {
+                "executable_permission_denied"
+            } else if message.contains("cannot connect")
+                || message.contains("connection refused")
+                || message.contains("daemon")
+                || message.contains("machine is not running")
+            {
+                "daemon_unavailable"
+            } else if message.contains("invalid")
+                || message.contains("non-utf-8")
+                || message.contains("json")
+            {
+                "invalid_runtime_response"
+            } else if message.contains("absolute path") {
+                "invalid_executable_configuration"
+            } else {
+                "runtime_probe_failed"
+            }
+        }
+        _ => "runtime_probe_failed",
+    }
 }
 
 fn valid_approval_id(id: &str) -> bool {
@@ -646,12 +685,15 @@ impl RuntimeAdapter for DockerRuntime {
                 health: RuntimeHealth::Available,
                 capabilities: self.capabilities(),
                 detail: Some(format!("Docker Engine {}", version.trim())),
+                diagnostic: None,
             }),
             Err(error) => Ok(RuntimeInfo {
                 kind: RuntimeKind::Docker,
                 health: RuntimeHealth::Unavailable,
                 capabilities: self.capabilities(),
                 detail: Some(error.to_string()),
+                diagnostic: Some(runtime_diagnostic(&error).into()),
+                diagnostic: Some(runtime_diagnostic(&error).into()),
             }),
         }
     }
@@ -763,6 +805,7 @@ impl RuntimeAdapter for PodmanRuntime {
                 health: RuntimeHealth::Available,
                 capabilities: self.capabilities(),
                 detail: Some(format!("Podman Engine {version}")),
+                diagnostic: None,
             }),
             Err(error) => Ok(RuntimeInfo {
                 kind: RuntimeKind::Podman,
