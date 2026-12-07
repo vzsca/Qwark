@@ -65,18 +65,27 @@ async fn protect_local_api(request: Request<Body>, next: Next) -> Response {
         .headers()
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|host| matches!(
-            host.to_ascii_lowercase().as_str(),
-            "localhost" | "localhost:4317" | "127.0.0.1" | "127.0.0.1:4317" | "[::1]" | "[::1]:4317"
-        ));
+        .is_some_and(|host| {
+            matches!(
+                host.to_ascii_lowercase().as_str(),
+                "localhost"
+                    | "localhost:4317"
+                    | "127.0.0.1"
+                    | "127.0.0.1:4317"
+                    | "[::1]"
+                    | "[::1]:4317"
+            )
+        });
     let origin_is_local = request
         .headers()
         .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok())
-        .is_none_or(|origin| matches!(
-            origin.to_ascii_lowercase().as_str(),
-            "http://localhost:4317" | "http://127.0.0.1:4317" | "http://[::1]:4317"
-        ));
+        .is_none_or(|origin| {
+            matches!(
+                origin.to_ascii_lowercase().as_str(),
+                "http://localhost:4317" | "http://127.0.0.1:4317" | "http://[::1]:4317"
+            )
+        });
 
     if !host_is_local || !origin_is_local {
         return StatusCode::FORBIDDEN.into_response();

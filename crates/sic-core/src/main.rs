@@ -1,6 +1,15 @@
-use std::{env, error::Error, io, net::SocketAddr, path::{Path, PathBuf}, process::ExitCode};
+use std::{
+    env,
+    error::Error,
+    io,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
-use sic_core::{api, manager::ComponentManager, permission_store::PermissionStore, registry::Registry};
+use sic_core::{
+    api, manager::ComponentManager, permission_store::PermissionStore, registry::Registry,
+};
 
 enum CliCommand {
     Serve,
@@ -22,20 +31,34 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
         None => Ok(CliCommand::Serve),
         Some("--help" | "-h" | "help") => Ok(CliCommand::Help),
         Some("--version" | "-V" | "version") if args.len() == 1 => Ok(CliCommand::Version),
-        Some("--version" | "-V" | "version") => Err("version does not accept additional arguments".into()),
+        Some("--version" | "-V" | "version") => {
+            Err("version does not accept additional arguments".into())
+        }
         Some("components") => {
             let command = match args.get(1).map(String::as_str) {
                 None => ComponentsCommand::Help,
                 Some("--help" | "-h" | "help") if args.len() == 2 => ComponentsCommand::Help,
-                Some("list") if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") => ComponentsCommand::Help,
+                Some("list") if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") => {
+                    ComponentsCommand::Help
+                }
                 Some("list") if args.len() == 2 => ComponentsCommand::List,
-                Some("install") if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") => ComponentsCommand::Help,
+                Some("install")
+                    if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") =>
+                {
+                    ComponentsCommand::Help
+                }
                 Some("install") if args.len() == 3 => ComponentsCommand::Install(args[2].clone()),
-                Some("uninstall") if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") => ComponentsCommand::Help,
+                Some("uninstall")
+                    if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") =>
+                {
+                    ComponentsCommand::Help
+                }
                 Some("uninstall") if args.len() == 3 => {
                     ComponentsCommand::Uninstall(args[2].clone())
                 }
-                Some("order") if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") => ComponentsCommand::Help,
+                Some("order") if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") => {
+                    ComponentsCommand::Help
+                }
                 Some("order") if args.len() == 2 => ComponentsCommand::Order,
                 Some("list" | "install" | "uninstall" | "order") => {
                     return Err("invalid number of arguments for components command".into());
@@ -79,14 +102,24 @@ fn component_root() -> Result<PathBuf, Box<dyn Error>> {
     if let Some(path) = env::var_os("SIC_COMPONENTS_DIR") {
         let path = PathBuf::from(path);
         if !path.is_absolute() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "SIC_COMPONENTS_DIR must be an absolute path").into());
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "SIC_COMPONENTS_DIR must be an absolute path",
+            )
+            .into());
         }
         return Ok(path);
     }
     let executable = env::current_exe()?;
-    let directory = executable.parent().ok_or_else(|| io::Error::other("executable directory is unavailable"))?;
+    let directory = executable
+        .parent()
+        .ok_or_else(|| io::Error::other("executable directory is unavailable"))?;
     let path = directory.join("components");
-    if !path.is_absolute() { return Err(io::Error::other("component directory must resolve to an absolute path").into()); }
+    if !path.is_absolute() {
+        return Err(
+            io::Error::other("component directory must resolve to an absolute path").into(),
+        );
+    }
     Ok(path)
 }
 
@@ -127,7 +160,9 @@ fn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
         }
         ComponentsCommand::Uninstall(id) => {
             let root = component_root()?;
-            let data_directory = root.parent().ok_or_else(|| io::Error::other("component directory has no parent"))?;
+            let data_directory = root
+                .parent()
+                .ok_or_else(|| io::Error::other("component directory has no parent"))?;
             let permissions = PermissionStore::open(data_directory.join("permissions.json"))?;
             let manager = ComponentManager::new(root);
             manager.uninstall_with_permission_store(&id, &permissions)?;

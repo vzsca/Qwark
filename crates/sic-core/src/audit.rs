@@ -98,9 +98,15 @@ impl AuditEvent {
             || self.actor.is_empty()
             || self.actor.len() > 128
             || self.summary.len() > 2_000
-            || self.correlation_id.as_ref().is_some_and(|value| value.len() > 128)
+            || self
+                .correlation_id
+                .as_ref()
+                .is_some_and(|value| value.len() > 128)
             || self.component_id.as_ref().is_some_and(|id| !valid_id(id))
-            || self.payload_sha256.as_ref().is_some_and(|hash| !is_hash(hash))
+            || self
+                .payload_sha256
+                .as_ref()
+                .is_some_and(|hash| !is_hash(hash))
             || (!self.previous_hash.is_empty() && !is_hash(&self.previous_hash))
             || (!self.hash.is_empty() && !is_hash(&self.hash))
         {
@@ -147,16 +153,22 @@ impl AuditLog {
 
     fn validate_metadata(metadata: &fs::Metadata) -> Result<(), AuditError> {
         if !metadata.is_file() {
-            return Err(AuditError::InvalidLog("log path must be a regular file, not a symlink".into()));
+            return Err(AuditError::InvalidLog(
+                "log path must be a regular file, not a symlink".into(),
+            ));
         }
         if metadata.len() > MAX_LOG_BYTES {
-            return Err(AuditError::InvalidLog("log exceeds the 64 MiB limit".into()));
+            return Err(AuditError::InvalidLog(
+                "log exceeds the 64 MiB limit".into(),
+            ));
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             if metadata.permissions().mode() & 0o077 != 0 {
-                return Err(AuditError::InvalidLog("log permissions are too broad; expected owner-only access".into()));
+                return Err(AuditError::InvalidLog(
+                    "log permissions are too broad; expected owner-only access".into(),
+                ));
             }
         }
         Ok(())
@@ -175,7 +187,11 @@ impl AuditLog {
         let metadata = file.metadata()?;
         Self::validate_metadata(&metadata).or_else(|error| {
             // A newly created lock file is expected to be empty and regular.
-            if metadata.is_file() && metadata.len() == 0 { Ok(()) } else { Err(error) }
+            if metadata.is_file() && metadata.len() == 0 {
+                Ok(())
+            } else {
+                Err(error)
+            }
         })?;
         FileExt::lock_exclusive(&file)?;
         Ok(file)
@@ -207,18 +223,24 @@ impl AuditLog {
             let mut tail = String::with_capacity((metadata.len() - tail_start) as usize);
             reader.read_to_string(&mut tail)?;
             if !tail.ends_with('\n') {
-                return Err(AuditError::InvalidLog("audit log ends with an incomplete JSONL record".into()));
+                return Err(AuditError::InvalidLog(
+                    "audit log ends with an incomplete JSONL record".into(),
+                ));
             }
-            let last_line = tail.lines().last().ok_or_else(|| AuditError::InvalidLog("log contains no complete JSONL record".into()))?;
-            let previous: AuditEvent = serde_json::from_str(last_line)
-                .map_err(|error| AuditError::InvalidLog(format!("last audit record is invalid: {error}")))?;
+            let last_line = tail.lines().last().ok_or_else(|| {
+                AuditError::InvalidLog("log contains no complete JSONL record".into())
+            })?;
+            let previous: AuditEvent = serde_json::from_str(last_line).map_err(|error| {
+                AuditError::InvalidLog(format!("last audit record is invalid: {error}"))
+            })?;
             previous.validate()?;
             previous_sequence = previous.sequence;
             previous_hash = previous.hash;
         }
 
         let mut chained = event.clone();
-        chained.sequence = previous_sequence.checked_add(1)
+        chained.sequence = previous_sequence
+            .checked_add(1)
             .ok_or_else(|| AuditError::InvalidLog("audit sequence overflow".into()))?;
         chained.previous_hash = previous_hash;
         chained.hash.clear();
@@ -226,11 +248,15 @@ impl AuditLog {
         chained.hash = hash_hex(&canonical);
         let mut bytes = serde_json::to_vec(&chained)?;
         if bytes.len() + 1 > MAX_EVENT_BYTES {
-            return Err(AuditError::InvalidEvent("serialized event exceeds 16 KiB".into()));
+            return Err(AuditError::InvalidEvent(
+                "serialized event exceeds 16 KiB".into(),
+            ));
         }
         bytes.push(b'\n');
         if metadata.len().saturating_add(bytes.len() as u64) > MAX_LOG_BYTES {
-            return Err(AuditError::InvalidLog("log reached its 64 MiB limit; archive it explicitly before continuing".into()));
+            return Err(AuditError::InvalidLog(
+                "log reached its 64 MiB limit; archive it explicitly before continuing".into(),
+            ));
         }
 
         let mut options = OpenOptions::new();
@@ -270,16 +296,21 @@ impl AuditLog {
 }
 
 fn resolve_file_path(path: PathBuf) -> Result<PathBuf, AuditError> {
-    let file_name = path.file_name().ok_or_else(|| {
-        AuditError::InvalidLog("audit path must name a file".into())
-    })?;
-    let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| AuditError::InvalidLog("audit path must name a file".into()))?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     Ok(parent.canonicalize()?.join(file_name))
 }
 
 fn verify_contents(contents: &str) -> Result<(u64, String), AuditError> {
     if !contents.is_empty() && !contents.ends_with('\n') {
-        return Err(AuditError::InvalidLog("audit log ends with an incomplete JSONL record".into()));
+        return Err(AuditError::InvalidLog(
+            "audit log ends with an incomplete JSONL record".into(),
+        ));
     }
     let mut expected_sequence = 1_u64;
     let mut expected_previous = String::new();
@@ -287,29 +318,43 @@ fn verify_contents(contents: &str) -> Result<(u64, String), AuditError> {
     let mut last_sequence = 0_u64;
     let mut last_hash = String::new();
     for (index, line) in contents.lines().enumerate() {
-        let mut record: AuditEvent = serde_json::from_str(line)
-            .map_err(|error| AuditError::InvalidLog(format!("invalid record at line {}: {error}", index + 1)))?;
+        let mut record: AuditEvent = serde_json::from_str(line).map_err(|error| {
+            AuditError::InvalidLog(format!("invalid record at line {}: {error}", index + 1))
+        })?;
         record.validate()?;
         if record.sequence == 0 && record.hash.is_empty() {
             if chain_started {
-                return Err(AuditError::InvalidLog(format!("unchained record after hash chain start at line {}", index + 1)));
+                return Err(AuditError::InvalidLog(format!(
+                    "unchained record after hash chain start at line {}",
+                    index + 1
+                )));
             }
             continue;
         }
         chain_started = true;
-        if record.sequence != expected_sequence || record.previous_hash != expected_previous || !is_hash(&record.hash) {
-            return Err(AuditError::InvalidLog(format!("hash-chain sequence mismatch at line {}", index + 1)));
+        if record.sequence != expected_sequence
+            || record.previous_hash != expected_previous
+            || !is_hash(&record.hash)
+        {
+            return Err(AuditError::InvalidLog(format!(
+                "hash-chain sequence mismatch at line {}",
+                index + 1
+            )));
         }
         let claimed_hash = record.hash.clone();
         record.hash.clear();
         let canonical = serde_json::to_vec(&record)?;
         if hash_hex(&canonical) != claimed_hash {
-            return Err(AuditError::InvalidLog(format!("hash-chain integrity failure at line {}", index + 1)));
+            return Err(AuditError::InvalidLog(format!(
+                "hash-chain integrity failure at line {}",
+                index + 1
+            )));
         }
         last_sequence = record.sequence;
         last_hash = claimed_hash.clone();
         expected_previous = claimed_hash;
-        expected_sequence = expected_sequence.checked_add(1)
+        expected_sequence = expected_sequence
+            .checked_add(1)
             .ok_or_else(|| AuditError::InvalidLog("audit sequence overflow".into()))?;
     }
     Ok((last_sequence, last_hash))
@@ -395,7 +440,10 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&target, &path).unwrap();
-            assert!(matches!(AuditLog::open(&path), Err(AuditError::InvalidLog(_))));
+            assert!(matches!(
+                AuditLog::open(&path),
+                Err(AuditError::InvalidLog(_))
+            ));
             let _ = fs::remove_file(path);
             let _ = fs::remove_file(target);
         }
@@ -407,8 +455,17 @@ mod tests {
 
     #[test]
     fn rejects_invalid_component_ids() {
-        assert!(AuditEvent::new(
-            "permission", Some("../bad".into()), "network", "denied", "local_user", None, "Rejected"
-        ).is_err());
+        assert!(
+            AuditEvent::new(
+                "permission",
+                Some("../bad".into()),
+                "network",
+                "denied",
+                "local_user",
+                None,
+                "Rejected"
+            )
+            .is_err()
+        );
     }
 }

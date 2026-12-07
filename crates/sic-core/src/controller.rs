@@ -11,7 +11,9 @@ use crate::{
     manifest::Permission,
     permission_store::{PermissionStore, PermissionStoreError},
     resource_manager::{ResourceError, ResourceManager, ResourceRequest},
-    runtime::{ContainerCreateSpec, ContainerRuntimeAdapter, ContainerSummary, DockerRuntime, RuntimeError},
+    runtime::{
+        ContainerCreateSpec, ContainerRuntimeAdapter, ContainerSummary, DockerRuntime, RuntimeError,
+    },
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -105,7 +107,10 @@ impl RuntimeController {
         }
     }
 
-    pub(crate) async fn list_containers(&self, component_id: &str) -> Result<Vec<ContainerSummary>, ControllerError> {
+    pub(crate) async fn list_containers(
+        &self,
+        component_id: &str,
+    ) -> Result<Vec<ContainerSummary>, ControllerError> {
         self.ensure_grant_async(component_id).await?;
         Ok(self.runtime.list_containers(component_id).await?)
     }
@@ -118,10 +123,20 @@ impl RuntimeController {
     ) -> Result<PendingApproval, ControllerError> {
         self.ensure_grant(component_id)?;
         DockerRuntime::validate_create_spec(spec, component_id)?;
-        let command = spec.command.iter().map(|argument| format!("{argument:?}")).collect::<Vec<_>>().join(" ");
+        let command = spec
+            .command
+            .iter()
+            .map(|argument| format!("{argument:?}"))
+            .collect::<Vec<_>>()
+            .join(" ");
         let summary = format!(
             "Create container '{}' from image '{}' with CPU={}m, memory={} bytes, PIDs={}, command=[{}]",
-            spec.name, spec.image, spec.resources.cpu_millis, spec.resources.memory_bytes, spec.resources.pids, command
+            spec.name,
+            spec.image,
+            spec.resources.cpu_millis,
+            spec.resources.memory_bytes,
+            spec.resources.pids,
+            command
         );
         self.approvals
             .request(
@@ -180,7 +195,9 @@ impl RuntimeController {
     ) -> Result<PendingApproval, ControllerError> {
         self.ensure_grant(component_id)?;
         DockerRuntime::validate_container_id(container_id)?;
-        if matches!(operation, LifecycleOperation::Start) && !self.has_container_lease(container_id)? {
+        if matches!(operation, LifecycleOperation::Start)
+            && !self.has_container_lease(container_id)?
+        {
             return Err(ControllerError::ResourceLeaseMissing);
         }
         self.approvals
@@ -215,12 +232,19 @@ impl RuntimeController {
             component_id: component_id.to_owned(),
             resources: spec.resources,
         })?;
-        if let Err(error) = self.audit_execution_start(&approved, "create_container").await {
+        if let Err(error) = self
+            .audit_execution_start(&approved, "create_container")
+            .await
+        {
             let _ = self.resources.release(&lease.id);
             return Err(error);
         }
 
-        match self.runtime.create_container(spec, &permissions, component_id, &approved.approval.id).await {
+        match self
+            .runtime
+            .create_container(spec, &permissions, component_id, &approved.approval.id)
+            .await
+        {
             Ok(container_id) => {
                 let tracking = self
                     .container_leases
@@ -234,16 +258,28 @@ impl RuntimeController {
                         // The container exists, so retain its reservation rather
                         // than releasing capacity that may already be in use.
                         let warning = Some("container was created but its resource lease could not be indexed because the tracking lock is poisoned".to_owned());
-                        let audit_warning = self.audit_execution_result(&approved, "create_container", "success").await;
-                        return Ok(ExecutionResult { value: container_id, audit_warning: audit_warning.or(warning) });
+                        let audit_warning = self
+                            .audit_execution_result(&approved, "create_container", "success")
+                            .await;
+                        return Ok(ExecutionResult {
+                            value: container_id,
+                            audit_warning: audit_warning.or(warning),
+                        });
                     }
                 }
-                let audit_warning = self.audit_execution_result(&approved, "create_container", "success").await;
-                Ok(ExecutionResult { value: container_id, audit_warning })
+                let audit_warning = self
+                    .audit_execution_result(&approved, "create_container", "success")
+                    .await;
+                Ok(ExecutionResult {
+                    value: container_id,
+                    audit_warning,
+                })
             }
             Err(error) => {
                 self.resources.release(&lease.id)?;
-                let _audit_warning = self.audit_execution_result(&approved, "create_container", "failure").await;
+                let _audit_warning = self
+                    .audit_execution_result(&approved, "create_container", "failure")
+                    .await;
                 Err(error.into())
             }
         }
@@ -303,11 +339,14 @@ impl RuntimeController {
     ) -> Result<ExecutionResult<()>, ControllerError> {
         let expected = operation.payload(container_id);
         let approved = self.consume(approval_id, component_id, &expected).await?;
-        if matches!(operation, LifecycleOperation::Start) && !self.has_container_lease(container_id)? {
+        if matches!(operation, LifecycleOperation::Start)
+            && !self.has_container_lease(container_id)?
+        {
             return Err(ControllerError::ResourceLeaseMissing);
         }
         let permissions = self.current_grants_async(component_id).await?;
-        self.audit_execution_start(&approved, operation.as_str()).await?;
+        self.audit_execution_start(&approved, operation.as_str())
+            .await?;
 
         let result = match operation {
             LifecycleOperation::Start => {
@@ -335,7 +374,9 @@ impl RuntimeController {
                         Ok(mut leases) => {
                             if let Some(lease_id) = leases.remove(container_id) {
                                 if let Err(error) = self.resources.release(&lease_id) {
-                                    warning = Some(format!("container was removed but its resource lease could not be released: {error}"));
+                                    warning = Some(format!(
+                                        "container was removed but its resource lease could not be released: {error}"
+                                    ));
                                 }
                             }
                         }
@@ -344,26 +385,39 @@ impl RuntimeController {
                         }
                     }
                 }
-                let audit_warning = self.audit_execution_result(&approved, operation.as_str(), "success").await;
-                Ok(ExecutionResult { value: (), audit_warning: audit_warning.or(warning) })
+                let audit_warning = self
+                    .audit_execution_result(&approved, operation.as_str(), "success")
+                    .await;
+                Ok(ExecutionResult {
+                    value: (),
+                    audit_warning: audit_warning.or(warning),
+                })
             }
             Err(error) => {
-                let _audit_warning = self.audit_execution_result(&approved, operation.as_str(), "failure").await;
+                let _audit_warning = self
+                    .audit_execution_result(&approved, operation.as_str(), "failure")
+                    .await;
                 Err(error.into())
             }
         }
     }
 
     fn has_container_lease(&self, container_id: &str) -> Result<bool, ControllerError> {
-        Ok(self.container_leases.lock()
+        Ok(self
+            .container_leases
+            .lock()
             .map_err(|_| ControllerError::ResourceLeaseLockPoisoned)?
             .contains_key(container_id))
     }
 
-    async fn current_grants_async(&self, component_id: &str) -> Result<crate::permission::PermissionSet, ControllerError> {
+    async fn current_grants_async(
+        &self,
+        component_id: &str,
+    ) -> Result<crate::permission::PermissionSet, ControllerError> {
         let store = self.permissions.clone();
         let component_id = component_id.to_owned();
-        let permissions = tokio::task::spawn_blocking(move || store.permission_set_for(&component_id)).await??;
+        let permissions =
+            tokio::task::spawn_blocking(move || store.permission_set_for(&component_id)).await??;
         if !permissions.allows(&Permission::ContainerManagement) {
             return Err(ControllerError::PermissionNotGranted);
         }
@@ -425,7 +479,8 @@ impl RuntimeController {
             approved.approved_by.clone(),
             Some(approved.approval.id.clone()),
             "Approved runtime action dispatched with its captured payload",
-        )?.with_payload(&approved.payload)?;
+        )?
+        .with_payload(&approved.payload)?;
         let audit = self.audit.clone();
         tokio::task::spawn_blocking(move || audit.append(&event)).await??;
         Ok(())
@@ -445,8 +500,12 @@ impl RuntimeController {
             approved.approved_by.clone(),
             Some(approved.approval.id.clone()),
             "Runtime adapter returned from the approved action",
-        ).and_then(|event| event.with_payload(&approved.payload));
-        let event = match event { Ok(event) => event, Err(error) => return Some(error.to_string()) };
+        )
+        .and_then(|event| event.with_payload(&approved.payload));
+        let event = match event {
+            Ok(event) => event,
+            Err(error) => return Some(error.to_string()),
+        };
         let audit = self.audit.clone();
         match tokio::task::spawn_blocking(move || audit.append(&event)).await {
             Ok(Ok(())) => None,
@@ -519,7 +578,10 @@ mod tests {
 
     #[async_trait]
     impl ContainerRuntimeAdapter for FakeRuntime {
-        async fn list_containers(&self, _component_id: &str) -> Result<Vec<ContainerSummary>, RuntimeError> {
+        async fn list_containers(
+            &self,
+            _component_id: &str,
+        ) -> Result<Vec<ContainerSummary>, RuntimeError> {
             Ok(Vec::new())
         }
 
@@ -676,7 +738,8 @@ mod tests {
         let container_id = controller
             .execute_create(&create.id, "controller-test", &spec())
             .await
-            .unwrap().value;
+            .unwrap()
+            .value;
         let reserved = controller.resources.snapshot().unwrap();
         assert_eq!(reserved.reserved.cpu_millis, 1_000);
         assert_eq!(reserved.reserved.memory_bytes, 512 * 1024 * 1024);
@@ -703,26 +766,41 @@ mod tests {
     #[tokio::test]
     async fn approved_action_executes_once_and_is_audited() {
         let (controller, runtime, _permissions, permission_path, audit_path) = setup();
-        let lease = controller.resources.reserve(ResourceRequest {
-            component_id: "controller-test".into(),
-            resources: spec().resources,
-        }).unwrap();
+        let lease = controller
+            .resources
+            .reserve(ResourceRequest {
+                component_id: "controller-test".into(),
+                resources: spec().resources,
+            })
+            .unwrap();
         controller.container_leases.lock().unwrap().insert(
             "0000000000000000000000000000000000000000000000000000000000000000".into(),
             lease.id,
         );
         let request = controller
-            .request_start("controller-test", "0000000000000000000000000000000000000000000000000000000000000000", 60_000)
+            .request_start(
+                "controller-test",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                60_000,
+            )
             .unwrap();
         assert!(controller.approve(&request.id, "local_operator").unwrap());
         controller
-            .execute_start(&request.id, "controller-test", "0000000000000000000000000000000000000000000000000000000000000000")
+            .execute_start(
+                &request.id,
+                "controller-test",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+            )
             .await
             .unwrap();
         assert_eq!(*runtime.calls.lock().unwrap(), vec!["start"]);
         assert!(matches!(
             controller
-                .execute_start(&request.id, "controller-test", "0000000000000000000000000000000000000000000000000000000000000000")
+                .execute_start(
+                    &request.id,
+                    "controller-test",
+                    "0000000000000000000000000000000000000000000000000000000000000000"
+                )
                 .await,
             Err(ControllerError::ApprovalUnavailable)
         ));
@@ -737,7 +815,11 @@ mod tests {
     async fn revoking_permission_after_approval_blocks_dispatch() {
         let (controller, runtime, permissions, permission_path, audit_path) = setup();
         let request = controller
-            .request_stop("controller-test", "0000000000000000000000000000000000000000000000000000000000000000", 60_000)
+            .request_stop(
+                "controller-test",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                60_000,
+            )
             .unwrap();
         assert!(controller.approve(&request.id, "local_operator").unwrap());
         permissions
@@ -745,7 +827,11 @@ mod tests {
             .unwrap();
         assert!(matches!(
             controller
-                .execute_stop(&request.id, "controller-test", "0000000000000000000000000000000000000000000000000000000000000000")
+                .execute_stop(
+                    &request.id,
+                    "controller-test",
+                    "0000000000000000000000000000000000000000000000000000000000000000"
+                )
                 .await,
             Err(ControllerError::PermissionNotGranted)
         ));

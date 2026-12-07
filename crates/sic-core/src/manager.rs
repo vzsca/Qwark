@@ -7,7 +7,10 @@ use std::{
 
 use thiserror::Error;
 
-use crate::{manifest::{ComponentManifest, MAX_MANIFEST_BYTES, parse_manifest, valid_id}, permission_store::{PermissionStore, PermissionStoreError}};
+use crate::{
+    manifest::{ComponentManifest, MAX_MANIFEST_BYTES, parse_manifest, valid_id},
+    permission_store::{PermissionStore, PermissionStoreError},
+};
 
 const MAX_PACKAGE_FILES: usize = 2_048;
 const MAX_PACKAGE_ENTRIES: usize = 8_192;
@@ -89,13 +92,18 @@ impl ComponentManager {
             .iter()
             .map(|name| source.join(name))
             .find(|path| path.exists())
-            .ok_or_else(|| ComponentManagerError::InvalidManifest("component.yaml or component.yml is required".into()))?;
+            .ok_or_else(|| {
+                ComponentManagerError::InvalidManifest(
+                    "component.yaml or component.yml is required".into(),
+                )
+            })?;
         let manifest_type = fs::symlink_metadata(&manifest_path)?.file_type();
         if !manifest_type.is_file() || manifest_type.is_symlink() {
             return Err(ComponentManagerError::UnsupportedEntry(manifest_path));
         }
         let manifest_text = read_bounded_file(&manifest_path, MAX_MANIFEST_BYTES)?;
-        let manifest = parse_manifest(&manifest_text).map_err(ComponentManagerError::InvalidManifest)?;
+        let manifest =
+            parse_manifest(&manifest_text).map_err(ComponentManagerError::InvalidManifest)?;
 
         let installed = self.list()?;
         if installed.contains_key(&manifest.id) {
@@ -132,17 +140,29 @@ impl ComponentManager {
             return Err(error);
         }
 
-        let staged_manifest_path = staging.join(manifest_path.file_name().ok_or(ComponentManagerError::InvalidSource)?);
+        let staged_manifest_path = staging.join(
+            manifest_path
+                .file_name()
+                .ok_or(ComponentManagerError::InvalidSource)?,
+        );
         let staged_manifest = fs::symlink_metadata(&staged_manifest_path)?;
-        if !staged_manifest.is_file() || staged_manifest.file_type().is_symlink() || staged_manifest.len() > MAX_MANIFEST_BYTES {
+        if !staged_manifest.is_file()
+            || staged_manifest.file_type().is_symlink()
+            || staged_manifest.len() > MAX_MANIFEST_BYTES
+        {
             let _ = fs::remove_dir_all(&staging);
-            return Err(ComponentManagerError::InvalidManifest("staged manifest failed validation".into()));
+            return Err(ComponentManagerError::InvalidManifest(
+                "staged manifest failed validation".into(),
+            ));
         }
         let staged_text = read_bounded_file(&staged_manifest_path, MAX_MANIFEST_BYTES)?;
-        let staged_parsed = parse_manifest(&staged_text).map_err(ComponentManagerError::InvalidManifest)?;
+        let staged_parsed =
+            parse_manifest(&staged_text).map_err(ComponentManagerError::InvalidManifest)?;
         if staged_parsed.id != manifest.id {
             let _ = fs::remove_dir_all(&staging);
-            return Err(ComponentManagerError::InvalidManifest("staged manifest identity changed during installation".into()));
+            return Err(ComponentManagerError::InvalidManifest(
+                "staged manifest identity changed during installation".into(),
+            ));
         }
 
         if let Err(error) = fs::rename(&staging, &destination) {
@@ -182,11 +202,20 @@ impl ComponentManager {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error.into()),
             };
-            if !metadata.file_type().is_file() || metadata.file_type().is_symlink() || metadata.len() > MAX_MANIFEST_BYTES {
+            if !metadata.file_type().is_file()
+                || metadata.file_type().is_symlink()
+                || metadata.len() > MAX_MANIFEST_BYTES
+            {
                 continue;
             }
-            let contents = match read_bounded_file(&path, MAX_MANIFEST_BYTES) { Ok(contents) => contents, Err(_) => continue };
-            let manifest = match parse_manifest(&contents) { Ok(manifest) => manifest, Err(_) => continue };
+            let contents = match read_bounded_file(&path, MAX_MANIFEST_BYTES) {
+                Ok(contents) => contents,
+                Err(_) => continue,
+            };
+            let manifest = match parse_manifest(&contents) {
+                Ok(manifest) => manifest,
+                Err(_) => continue,
+            };
             if manifest.id != name {
                 continue;
             }
@@ -254,18 +283,30 @@ impl ComponentManager {
         self.uninstall_inner(id, None)
     }
 
-    pub fn uninstall_with_permission_store(&self, id: &str, permissions: &PermissionStore) -> Result<(), ComponentManagerError> {
+    pub fn uninstall_with_permission_store(
+        &self,
+        id: &str,
+        permissions: &PermissionStore,
+    ) -> Result<(), ComponentManagerError> {
         self.uninstall_inner(id, Some(permissions))
     }
 
-    fn uninstall_inner(&self, id: &str, permissions: Option<&PermissionStore>) -> Result<(), ComponentManagerError> {
+    fn uninstall_inner(
+        &self,
+        id: &str,
+        permissions: Option<&PermissionStore>,
+    ) -> Result<(), ComponentManagerError> {
         if !valid_id(id) {
             return Err(ComponentManagerError::NotInstalled(id.to_owned()));
         }
         let installed = self.list()?;
         let target = self.root.join(id);
         let target_metadata = fs::symlink_metadata(&target).map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound { ComponentManagerError::NotInstalled(id.to_owned()) } else { ComponentManagerError::Io(error) }
+            if error.kind() == io::ErrorKind::NotFound {
+                ComponentManagerError::NotInstalled(id.to_owned())
+            } else {
+                ComponentManagerError::Io(error)
+            }
         })?;
         if target_metadata.file_type().is_symlink() || !target_metadata.is_dir() {
             return Err(ComponentManagerError::NotInstalled(id.to_owned()));
@@ -342,7 +383,9 @@ fn read_bounded_file(path: &Path, limit: u64) -> Result<String, ComponentManager
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(ComponentManagerError::UnsupportedEntry(path.to_path_buf()));
     }
-    if metadata.len() > limit { return Err(ComponentManagerError::ManifestTooLarge); }
+    if metadata.len() > limit {
+        return Err(ComponentManagerError::ManifestTooLarge);
+    }
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -353,8 +396,11 @@ fn read_bounded_file(path: &Path, limit: u64) -> Result<String, ComponentManager
     let file = options.open(path)?;
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit { return Err(ComponentManagerError::ManifestTooLarge); }
-    String::from_utf8(bytes).map_err(|error| ComponentManagerError::InvalidManifest(error.to_string()))
+    if bytes.len() as u64 > limit {
+        return Err(ComponentManagerError::ManifestTooLarge);
+    }
+    String::from_utf8(bytes)
+        .map_err(|error| ComponentManagerError::InvalidManifest(error.to_string()))
 }
 
 fn create_private_dir(path: &Path) -> Result<(), ComponentManagerError> {
@@ -367,10 +413,16 @@ fn create_private_dir(path: &Path) -> Result<(), ComponentManagerError> {
     Ok(())
 }
 
-fn copy_regular_file(source: &Path, destination: &Path, expected_len: u64) -> Result<(), ComponentManagerError> {
+fn copy_regular_file(
+    source: &Path,
+    destination: &Path,
+    expected_len: u64,
+) -> Result<(), ComponentManagerError> {
     let metadata = fs::symlink_metadata(source)?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(ComponentManagerError::UnsupportedEntry(source.to_path_buf()));
+        return Err(ComponentManagerError::UnsupportedEntry(
+            source.to_path_buf(),
+        ));
     }
     let mut source_options = fs::OpenOptions::new();
     source_options.read(true);

@@ -94,9 +94,14 @@ impl ApprovalQueue {
         }
         let now_instant = Instant::now();
         {
-            let mut history = self.request_history.lock().map_err(|_| ApprovalError::LockPoisoned)?;
+            let mut history = self
+                .request_history
+                .lock()
+                .map_err(|_| ApprovalError::LockPoisoned)?;
             history.retain(|_, requests| {
-                requests.retain(|requested_at| now_instant.duration_since(*requested_at) < Duration::from_secs(60));
+                requests.retain(|requested_at| {
+                    now_instant.duration_since(*requested_at) < Duration::from_secs(60)
+                });
                 !requests.is_empty()
             });
             let global_count: usize = history.values().map(VecDeque::len).sum();
@@ -104,7 +109,9 @@ impl ApprovalQueue {
             if requests.len() >= MAX_REQUESTS_PER_MINUTE_PER_COMPONENT
                 || global_count >= MAX_REQUESTS_PER_MINUTE_GLOBAL
             {
-                return Err(ApprovalError::InvalidRequest("approval request rate limit reached".into()));
+                return Err(ApprovalError::InvalidRequest(
+                    "approval request rate limit reached".into(),
+                ));
             }
             requests.push_back(now_instant);
         }
@@ -122,10 +129,17 @@ impl ApprovalQueue {
         };
 
         {
-            let mut pending = self.pending.lock().map_err(|_| ApprovalError::LockPoisoned)?;
+            let mut pending = self
+                .pending
+                .lock()
+                .map_err(|_| ApprovalError::LockPoisoned)?;
             pending.retain(|_, record| Instant::now() < record.expires_at);
-            let component_pending = pending.values().filter(|record| record.approval.component_id == component_id).count();
-            if pending.len() >= MAX_PENDING_GLOBAL || component_pending >= MAX_PENDING_PER_COMPONENT {
+            let component_pending = pending
+                .values()
+                .filter(|record| record.approval.component_id == component_id)
+                .count();
+            if pending.len() >= MAX_PENDING_GLOBAL || component_pending >= MAX_PENDING_PER_COMPONENT
+            {
                 return Err(ApprovalError::InvalidRequest("approval queue capacity reached; wait for pending requests to expire or be resolved".into()));
             }
             pending.insert(
@@ -158,7 +172,10 @@ impl ApprovalQueue {
             return Err(error.into());
         }
 
-        let mut pending = self.pending.lock().map_err(|_| ApprovalError::LockPoisoned)?;
+        let mut pending = self
+            .pending
+            .lock()
+            .map_err(|_| ApprovalError::LockPoisoned)?;
         if let Some(record) = pending.get_mut(&id) {
             record.processing = false;
         }
@@ -167,11 +184,18 @@ impl ApprovalQueue {
 
     pub(crate) fn approve(&self, id: &str, actor: &str) -> Result<bool, ApprovalError> {
         if actor.trim().is_empty() || actor.len() > 128 {
-            return Err(ApprovalError::InvalidRequest("invalid approval actor".into()));
+            return Err(ApprovalError::InvalidRequest(
+                "invalid approval actor".into(),
+            ));
         }
         let (component_id, payload, expired) = {
-            let mut pending = self.pending.lock().map_err(|_| ApprovalError::LockPoisoned)?;
-            let Some(record) = pending.get_mut(id) else { return Ok(false) };
+            let mut pending = self
+                .pending
+                .lock()
+                .map_err(|_| ApprovalError::LockPoisoned)?;
+            let Some(record) = pending.get_mut(id) else {
+                return Ok(false);
+            };
             if record.processing || record.approved_by.is_some() {
                 return Ok(false);
             }
@@ -181,38 +205,64 @@ impl ApprovalQueue {
                 (component_id, Value::Null, true)
             } else {
                 record.processing = true;
-                (record.approval.component_id.clone(), record.payload.clone(), false)
+                (
+                    record.approval.component_id.clone(),
+                    record.payload.clone(),
+                    false,
+                )
             }
         };
         if expired {
             self.audit.append(&AuditEvent::new(
-                "action_approval_expired", Some(component_id), "sensitive_action", "expired",
-                "system", Some(id.to_owned()), "Approval expired before it was approved",
+                "action_approval_expired",
+                Some(component_id),
+                "sensitive_action",
+                "expired",
+                "system",
+                Some(id.to_owned()),
+                "Approval expired before it was approved",
             )?)?;
             return Ok(false);
         }
 
         let audit_result = AuditEvent::new(
-            "action_approved", Some(component_id.clone()), "sensitive_action", "approved",
-            actor, Some(id.to_owned()), "Operator approved a pending sensitive action",
+            "action_approved",
+            Some(component_id.clone()),
+            "sensitive_action",
+            "approved",
+            actor,
+            Some(id.to_owned()),
+            "Operator approved a pending sensitive action",
         )
         .and_then(|event| event.with_payload(&payload))
         .and_then(|event| self.audit.append(&event));
         if let Err(error) = audit_result {
             if let Ok(mut pending) = self.pending.lock() {
-                if let Some(record) = pending.get_mut(id) { record.processing = false; }
+                if let Some(record) = pending.get_mut(id) {
+                    record.processing = false;
+                }
             }
             return Err(error.into());
         }
 
-        let mut pending = self.pending.lock().map_err(|_| ApprovalError::LockPoisoned)?;
-        let Some(record) = pending.get_mut(id) else { return Ok(false) };
+        let mut pending = self
+            .pending
+            .lock()
+            .map_err(|_| ApprovalError::LockPoisoned)?;
+        let Some(record) = pending.get_mut(id) else {
+            return Ok(false);
+        };
         if Instant::now() >= record.expires_at {
             pending.remove(id);
             drop(pending);
             self.audit.append(&AuditEvent::new(
-                "action_approval_expired", Some(component_id), "sensitive_action", "expired",
-                "system", Some(id.to_owned()), "Approval expired while the decision was being recorded",
+                "action_approval_expired",
+                Some(component_id),
+                "sensitive_action",
+                "expired",
+                "system",
+                Some(id.to_owned()),
+                "Approval expired while the decision was being recorded",
             )?)?;
             return Ok(false);
         }
@@ -226,12 +276,22 @@ impl ApprovalQueue {
 
     pub(crate) fn deny(&self, id: &str, actor: &str) -> Result<bool, ApprovalError> {
         if actor.trim().is_empty() || actor.len() > 128 {
-            return Err(ApprovalError::InvalidRequest("invalid approval actor".into()));
+            return Err(ApprovalError::InvalidRequest(
+                "invalid approval actor".into(),
+            ));
         }
         let (component_id, payload) = {
-            let mut pending = self.pending.lock().map_err(|_| ApprovalError::LockPoisoned)?;
-            let Some(record) = pending.get_mut(id) else { return Ok(false) };
-            if record.processing || record.approved_by.is_some() || Instant::now() >= record.expires_at {
+            let mut pending = self
+                .pending
+                .lock()
+                .map_err(|_| ApprovalError::LockPoisoned)?;
+            let Some(record) = pending.get_mut(id) else {
+                return Ok(false);
+            };
+            if record.processing
+                || record.approved_by.is_some()
+                || Instant::now() >= record.expires_at
+            {
                 return Ok(false);
             }
             record.processing = true;
@@ -239,20 +299,33 @@ impl ApprovalQueue {
         };
 
         let audit_result = AuditEvent::new(
-            "action_denied", Some(component_id), "sensitive_action", "denied",
-            actor, Some(id.to_owned()), "Operator denied a pending sensitive action",
+            "action_denied",
+            Some(component_id),
+            "sensitive_action",
+            "denied",
+            actor,
+            Some(id.to_owned()),
+            "Operator denied a pending sensitive action",
         )
         .and_then(|event| event.with_payload(&payload))
         .and_then(|event| self.audit.append(&event));
         if let Err(error) = audit_result {
             if let Ok(mut pending) = self.pending.lock() {
-                if let Some(record) = pending.get_mut(id) { record.processing = false; }
+                if let Some(record) = pending.get_mut(id) {
+                    record.processing = false;
+                }
             }
             return Err(error.into());
         }
 
-        let mut pending = self.pending.lock().map_err(|_| ApprovalError::LockPoisoned)?;
-        if pending.get(id).is_some_and(|record| record.processing && record.approved_by.is_none()) {
+        let mut pending = self
+            .pending
+            .lock()
+            .map_err(|_| ApprovalError::LockPoisoned)?;
+        if pending
+            .get(id)
+            .is_some_and(|record| record.processing && record.approved_by.is_none())
+        {
             pending.remove(id);
             Ok(true)
         } else {
@@ -263,8 +336,13 @@ impl ApprovalQueue {
     /// Consumes an approved action exactly once. Expired or pending requests return None.
     pub(crate) fn take_approved(&self, id: &str) -> Result<Option<ApprovedAction>, ApprovalError> {
         let (approval, component_id, actor, payload) = {
-            let mut pending = self.pending.lock().map_err(|_| ApprovalError::LockPoisoned)?;
-            let Some(record) = pending.get_mut(id) else { return Ok(None) };
+            let mut pending = self
+                .pending
+                .lock()
+                .map_err(|_| ApprovalError::LockPoisoned)?;
+            let Some(record) = pending.get_mut(id) else {
+                return Ok(None);
+            };
             if record.processing {
                 return Ok(None);
             }
@@ -273,31 +351,55 @@ impl ApprovalQueue {
                 pending.remove(id);
                 drop(pending);
                 self.audit.append(&AuditEvent::new(
-                    "action_approval_expired", Some(component_id), "sensitive_action", "expired",
-                    "system", Some(id.to_owned()), "Approval expired before the action was consumed",
+                    "action_approval_expired",
+                    Some(component_id),
+                    "sensitive_action",
+                    "expired",
+                    "system",
+                    Some(id.to_owned()),
+                    "Approval expired before the action was consumed",
                 )?)?;
                 return Ok(None);
             }
-            let Some(actor) = record.approved_by.clone() else { return Ok(None) };
+            let Some(actor) = record.approved_by.clone() else {
+                return Ok(None);
+            };
             record.processing = true;
-            (record.approval.clone(), record.approval.component_id.clone(), actor, record.payload.clone())
+            (
+                record.approval.clone(),
+                record.approval.component_id.clone(),
+                actor,
+                record.payload.clone(),
+            )
         };
 
         let audit_result = AuditEvent::new(
-            "approved_action_consumed", Some(component_id), "sensitive_action", "consumed",
-            &actor, Some(id.to_owned()), "Approved action ticket consumed once by the caller",
+            "approved_action_consumed",
+            Some(component_id),
+            "sensitive_action",
+            "consumed",
+            &actor,
+            Some(id.to_owned()),
+            "Approved action ticket consumed once by the caller",
         )
         .and_then(|event| event.with_payload(&payload))
         .and_then(|event| self.audit.append(&event));
         if let Err(error) = audit_result {
             if let Ok(mut pending) = self.pending.lock() {
-                if let Some(record) = pending.get_mut(id) { record.processing = false; }
+                if let Some(record) = pending.get_mut(id) {
+                    record.processing = false;
+                }
             }
             return Err(error.into());
         }
 
-        let mut pending = self.pending.lock().map_err(|_| ApprovalError::LockPoisoned)?;
-        let Some(record) = pending.remove(id) else { return Ok(None) };
+        let mut pending = self
+            .pending
+            .lock()
+            .map_err(|_| ApprovalError::LockPoisoned)?;
+        let Some(record) = pending.remove(id) else {
+            return Ok(None);
+        };
         if !record.processing || record.approved_by.as_deref() != Some(actor.as_str()) {
             return Ok(None);
         }
@@ -400,13 +502,15 @@ mod tests {
         let (audit, path) = audit_log();
         let queue = ApprovalQueue::new(audit);
         for index in 0..MAX_PENDING_PER_COMPONENT {
-            queue.request(
-                "demo-tool",
-                Permission::Network,
-                &format!("Request {index}"),
-                serde_json::json!({"index": index}),
-                60_000,
-            ).unwrap();
+            queue
+                .request(
+                    "demo-tool",
+                    Permission::Network,
+                    &format!("Request {index}"),
+                    serde_json::json!({"index": index}),
+                    60_000,
+                )
+                .unwrap();
         }
         assert!(matches!(
             queue.request(

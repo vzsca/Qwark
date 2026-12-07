@@ -110,9 +110,9 @@ fn contains_yaml_anchor_or_alias(input: &str) -> bool {
         });
         if token_boundary
             && matches!(character, '&' | '*')
-            && chars.peek().is_some_and(|next| {
-                next.is_ascii_alphanumeric() || matches!(*next, '_' | '-')
-            })
+            && chars
+                .peek()
+                .is_some_and(|next| next.is_ascii_alphanumeric() || matches!(*next, '_' | '-'))
         {
             return true;
         }
@@ -203,7 +203,11 @@ mod tests {
     #[test]
     fn rejects_yaml_anchors_and_aliases() {
         let input = "api_version: sic/v1\nid: sample-tool\nname: Sample\nversion: 0.1.0\ndescription: test\nkind: tool\nruntime: remote\npermissions: &perms [network]\ndependencies: *perms\n";
-        assert!(parse_manifest(input).unwrap_err().contains("anchors and aliases"));
+        assert!(
+            parse_manifest(input)
+                .unwrap_err()
+                .contains("anchors and aliases")
+        );
     }
 
     #[test]
@@ -212,7 +216,9 @@ mod tests {
         value.description = "A * literal & description".into();
         let yaml = serde_yaml::to_string(&value).unwrap();
         assert!(parse_manifest(&yaml).is_ok());
-        assert!(!contains_yaml_anchor_or_alias("# &anchor and *alias are comments"));
+        assert!(!contains_yaml_anchor_or_alias(
+            "# &anchor and *alias are comments"
+        ));
     }
 
     #[test]
