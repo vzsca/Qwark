@@ -590,6 +590,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        drop(storage);
         fs::remove_dir_all(paths.root).unwrap();
     }
 
