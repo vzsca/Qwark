@@ -39,7 +39,6 @@ impl ResourceVector {
             && self.memory_bytes > 0
             && self.storage_bytes > 0
             && self.pids > 0
-            && (self.gpu_memory_bytes == 0 || self.gpu_memory_bytes > 0)
     }
 
     fn saturating_sub(self, other: Self) -> Self {
@@ -303,7 +302,8 @@ mod tests {
             .collect();
         let successes = handles
             .into_iter()
-            .filter(|handle| handle.join().unwrap())
+            .map(|handle| handle.join().unwrap())
+            .filter(|success| *success)
             .count();
         assert_eq!(successes, 4);
         assert_eq!(manager.snapshot().unwrap().reserved.cpu_millis, 4_000);
