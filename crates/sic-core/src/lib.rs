@@ -5,6 +5,7 @@ pub mod controller;
 mod file_security;
 pub mod host_monitor;
 pub mod manager;
+pub mod model_manager;
 pub mod manifest;
 pub mod permission;
 pub mod permission_store;
