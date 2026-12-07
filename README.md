@@ -257,7 +257,9 @@ cargo run -p sic-core -- --version
 - `GET /health`: service health.
 - `GET /v1/components`: discovered and validated component manifests.
 
-Docker lifecycle methods are not exposed through the HTTP API. The initial adapter can check Docker Engine availability, list containers and start or stop a container by ID. Start and stop require an explicitly granted `container_management` permission. A manifest request never grants a permission automatically.
+Docker lifecycle methods are not exposed through the HTTP API. The adapter can check Docker Engine availability, list containers, create containers with a fixed restrictive profile, and start or stop a container by ID. Creation and lifecycle operations require an explicitly granted `container_management` permission. A manifest request never grants a permission automatically.
+
+Container creation currently requires a locally available image pinned by SHA-256 digest. It disables networking, uses a read-only root filesystem, drops all Linux capabilities, enables `no-new-privileges`, runs as a non-root numeric user, and applies fixed CPU, memory, PID and file-descriptor limits. Only a restricted temporary filesystem is writable. Host mounts, published ports and privileged mode are not exposed by this initial API. Docker CLI calls have a 30-second timeout and bounded output. This is a hardened starting profile, not a complete sandbox; daemon access and the host kernel remain trusted parts of the security boundary.
 
 ## Roadmap
 
