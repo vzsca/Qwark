@@ -50,14 +50,23 @@ impl ModelManager {
     ) -> Result<ModelRecord, ModelManagerError> {
         let name = display_name.trim();
         if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
-            return Err(ModelManagerError::InvalidInput("model name must be 1-256 printable bytes"));
+            return Err(ModelManagerError::InvalidInput(
+                "model name must be 1-256 printable bytes",
+            ));
         }
-        if !source.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gguf")) {
-            return Err(ModelManagerError::InvalidInput("only .gguf files are supported"));
+        if !source
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
+        {
+            return Err(ModelManagerError::InvalidInput(
+                "only .gguf files are supported",
+            ));
         }
         if let Some(value) = license {
             if value.len() > 256 || value.chars().any(char::is_control) {
-                return Err(ModelManagerError::InvalidInput("license must be at most 256 printable bytes"));
+                return Err(ModelManagerError::InvalidInput(
+                    "license must be at most 256 printable bytes",
+                ));
             }
         }
 
@@ -68,17 +77,23 @@ impl ModelManager {
         let metadata = validate_regular_file(&input)?;
         let expected_size = metadata.len();
         if expected_size < 24 {
-            return Err(ModelManagerError::InvalidInput("file is too small to contain a GGUF header"));
+            return Err(ModelManagerError::InvalidInput(
+                "file is too small to contain a GGUF header",
+            ));
         }
         let mut header = [0_u8; 8];
         input.read_exact(&mut header)?;
         let version = u32::from_le_bytes(header[4..8].try_into().expect("fixed-size GGUF header"));
         if &header[..4] != b"GGUF" || !matches!(version, 2 | 3) {
-            return Err(ModelManagerError::InvalidInput("file does not have a supported GGUF v2/v3 header"));
+            return Err(ModelManagerError::InvalidInput(
+                "file does not have a supported GGUF v2/v3 header",
+            ));
         }
         input.seek(SeekFrom::Start(0))?;
         if expected_size == 0 || expected_size > MAX_MODEL_BYTES {
-            return Err(ModelManagerError::InvalidInput("GGUF file is empty or exceeds the 512 GiB import limit"));
+            return Err(ModelManagerError::InvalidInput(
+                "GGUF file is empty or exceeds the 512 GiB import limit",
+            ));
         }
 
         let id = Uuid::new_v4().to_string();
@@ -112,7 +127,10 @@ impl ModelManager {
             relative_path: filename,
             size_bytes,
             sha256: Some(sha256),
-            license: license.map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned),
+            license: license
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned),
             created_at: String::new(),
         };
         if let Err(error) = self.storage.upsert_model(&record) {
@@ -123,17 +141,24 @@ impl ModelManager {
             .list_models()?
             .into_iter()
             .find(|model| model.id == id)
-            .ok_or(ModelManagerError::InvalidInput("imported model was not found in the catalogue"))
+            .ok_or(ModelManagerError::InvalidInput(
+                "imported model was not found in the catalogue",
+            ))
     }
 
     /// Remove a model only when its catalogue path is the expected managed
     /// filename and the opened object is a regular non-reparse file.
     pub fn remove(&self, id: &str) -> Result<(), ModelManagerError> {
-        let model = self.storage.list_models()?.into_iter()
+        let model = self
+            .storage
+            .list_models()?
+            .into_iter()
             .find(|model| model.id == id)
             .ok_or_else(|| ModelManagerError::NotFound(id.to_owned()))?;
         if model.format != "gguf" || model.relative_path != format!("{id}.gguf") {
-            return Err(ModelManagerError::InvalidInput("catalogue path is not a managed GGUF filename"));
+            return Err(ModelManagerError::InvalidInput(
+                "catalogue path is not a managed GGUF filename",
+            ));
         }
         let root = fs::canonicalize(&self.paths.models)?;
         let path = root.join(&model.relative_path);
@@ -144,7 +169,9 @@ impl ModelManager {
         validate_regular_file(&file)?;
         let canonical = fs::canonicalize(&path)?;
         if canonical.parent() != Some(root.as_path()) {
-            return Err(ModelManagerError::InvalidInput("model file escaped the managed directory"));
+            return Err(ModelManagerError::InvalidInput(
+                "model file escaped the managed directory",
+            ));
         }
         drop(file);
         fs::remove_file(&path)?;
@@ -170,16 +197,23 @@ fn copy_and_hash(
         if read == 0 {
             break;
         }
-        copied = copied.checked_add(read as u64)
+        copied = copied
+            .checked_add(read as u64)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "model size overflow"))?;
         if copied > expected_size || copied > MAX_MODEL_BYTES {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "source changed or exceeds the import limit"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "source changed or exceeds the import limit",
+            ));
         }
         hasher.update(&buffer[..read]);
         output.write_all(&buffer[..read])?;
     }
     if copied != expected_size {
-        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "source size changed during import"));
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "source size changed during import",
+        ));
     }
     let digest = format!("{:x}", hasher.finalize());
     Ok((copied, digest))
@@ -188,10 +222,16 @@ fn copy_and_hash(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{env, time::{SystemTime, UNIX_EPOCH}};
+    use std::{
+        env,
+        time::{SystemTime, UNIX_EPOCH},
+    };
 
     fn temp_root() -> PathBuf {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         env::temp_dir().join(format!("sic-model-manager-{}-{nonce}", std::process::id()))
     }
 
@@ -209,7 +249,9 @@ mod tests {
         fixture.extend_from_slice(b"fixture");
         fs::write(&source, fixture).unwrap();
 
-        let imported = manager.import_gguf(&source, "Tiny model", Some("test")).unwrap();
+        let imported = manager
+            .import_gguf(&source, "Tiny model", Some("test"))
+            .unwrap();
         assert_eq!(imported.format, "gguf");
         assert_eq!(imported.size_bytes, 31);
         assert_eq!(manager.list().unwrap().len(), 1);
