@@ -109,7 +109,7 @@ impl WorkloadProfile {
         }
 
         let expected_target = match self.kind {
-            WorkloadKind::Inference => "/models",
+            WorkloadKind::Inference => "/model.gguf",
             WorkloadKind::Memory => "/vault",
         };
         let mut sources = std::collections::BTreeSet::new();
@@ -185,7 +185,7 @@ mod tests {
 
     fn profile(kind: WorkloadKind, source: DataSource, access: MountAccess) -> WorkloadProfile {
         let target = match kind {
-            WorkloadKind::Inference => "/models",
+            WorkloadKind::Inference => "/model.gguf",
             WorkloadKind::Memory => "/vault",
         };
         WorkloadProfile {
