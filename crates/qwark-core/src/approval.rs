@@ -495,6 +495,7 @@ mod tests {
             .unwrap();
 
         assert!(queue.take_approved(&request.id).unwrap().is_none());
+        assert!(!queue.approve(&request.id, "local_user", "incorrect-code").unwrap());
         assert!(queue.approve(&request.id, "local_user", &queue.confirmation_code_for_test(&request.id).unwrap()).unwrap());
         let approved = queue.take_approved(&request.id).unwrap().unwrap();
         assert_eq!(approved.payload["path"], "report.txt");
