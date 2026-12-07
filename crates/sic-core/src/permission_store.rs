@@ -186,6 +186,30 @@ impl PermissionStore {
         Ok(removed)
     }
 
+    /// Removes every permission declaration and grant for an uninstalled component.
+    /// Call before deleting the package directory so a failed filesystem removal
+    /// cannot leave an installed package without its permissions.
+    pub(crate) fn forget_component(&self, component_id: &str) -> Result<(), PermissionStoreError> {
+        if !valid_id(component_id) {
+            return Err(PermissionStoreError::InvalidComponentId);
+        }
+        let mut data = self.data.lock().map_err(|_| PermissionStoreError::LockPoisoned)?;
+        let mut candidate = data.clone();
+        let existed = candidate.requested.remove(component_id).is_some()
+            | candidate.granted.remove(component_id).is_some();
+        if !existed {
+            return Ok(());
+        }
+        self.audit.append(&AuditEvent::new(
+            "permission_component_removed", Some(component_id.to_owned()), "permission_cleanup",
+            "revoked", "local_operator", None,
+            "All stored permission requests and grants were removed before component uninstall",
+        )?)?;
+        self.persist(&candidate)?;
+        *data = candidate;
+        Ok(())
+    }
+
     pub fn permission_set_for(
         &self,
         component_id: &str,
