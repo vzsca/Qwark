@@ -71,6 +71,11 @@ impl BackupManager {
             return Err(BackupError::Invalid("backup directory must not be a symlink"));
         }
 
+        let database_metadata = fs::symlink_metadata(&self.paths.database)?;
+        if database_metadata.file_type().is_symlink() || !database_metadata.is_file() {
+            return Err(BackupError::Invalid("application database must be a regular file"));
+        }
+
         let id = format!("backup-{}-{}", now_unix(), Uuid::new_v4().simple());
         let destination = root.join(&id);
         fs::create_dir(&destination)?;
@@ -155,6 +160,14 @@ impl BackupManager {
             return Err(BackupError::Invalid("unsupported or empty backup manifest"));
         }
 
+        for name in ["models", "logs"] {
+            let directory = directory.join(name);
+            let metadata = fs::symlink_metadata(&directory)?;
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(BackupError::Invalid("backup model and log directories must be present"));
+            }
+        }
+
         let mut seen = std::collections::BTreeSet::new();
         for item in &manifest.files {
             let relative = Path::new(&item.path);
@@ -216,7 +229,10 @@ impl BackupManager {
             // staged. Any failed rename is rolled back below.
             for name in names {
                 let current = self.paths.root.join(name);
-                if current.exists() {
+                if let Ok(metadata) = fs::symlink_metadata(&current) {
+                    if metadata.file_type().is_symlink() {
+                        return Err(BackupError::Invalid("refusing to replace a symlink in the application data directory"));
+                    }
                     fs::rename(&current, rollback.join(name))?;
                     moved_old.push(name);
                 }
