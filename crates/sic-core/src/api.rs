@@ -21,6 +21,7 @@ use tokio::sync::{RwLock, Semaphore};
 use crate::{
     host_monitor::{HostResourceProvider, HostResourceSnapshot, SystemHostResourceProvider},
     manifest::ComponentManifest,
+    permission_store::PermissionStore,
     registry::Registry,
     runtime::RuntimeInfo,
     runtime_config::RuntimeConfig,
@@ -32,6 +33,7 @@ pub struct ApiState {
     registry: Arc<RwLock<Registry>>,
     registry_root: Option<PathBuf>,
     registry_monitor_started: Arc<AtomicBool>,
+    permissions: Option<Arc<PermissionStore>>,
     host_resources: Arc<dyn HostResourceProvider>,
     runtime: Arc<RuntimeManager>,
 }
@@ -67,6 +69,18 @@ impl ApiState {
         state
     }
 
+    pub fn with_runtime_config_and_component_root_and_permissions(
+        registry: Registry,
+        config: RuntimeConfig,
+        component_root: PathBuf,
+        permissions: Arc<PermissionStore>,
+    ) -> Self {
+        let mut state =
+            Self::with_runtime_config_and_component_root(registry, config, component_root);
+        state.permissions = Some(permissions);
+        state
+    }
+
     pub fn with_host_resources(
         registry: Registry,
         host_resources: impl HostResourceProvider + 'static,
@@ -83,6 +97,7 @@ impl ApiState {
             registry: Arc::new(RwLock::new(registry)),
             registry_root: None,
             registry_monitor_started: Arc::new(AtomicBool::new(false)),
+            permissions: None,
             host_resources: Arc::new(host_resources),
             runtime: Arc::new(runtime),
         }
@@ -105,6 +120,7 @@ impl ApiState {
         }
 
         let registry: Weak<RwLock<Registry>> = Arc::downgrade(&self.registry);
+        let permissions = self.permissions.clone();
         handle.spawn(async move {
             loop {
                 tokio::time::sleep(REFRESH_INTERVAL).await;
@@ -114,8 +130,15 @@ impl ApiState {
                 let root = root.clone();
                 let refreshed = tokio::task::spawn_blocking(move || {
                     let mut next = Registry::default();
-                    let issues = next.load_directory(&root)?;
-                    Ok::<_, crate::registry::RegistryError>((next, issues))
+                    let issues = next
+                        .load_directory(&root)
+                        .map_err(|error| error.to_string())?;
+                    if let Some(permissions) = permissions {
+                        permissions
+                            .reconcile_components(&next.list())
+                            .map_err(|error| error.to_string())?;
+                    }
+                    Ok::<_, String>((next, issues))
                 })
                 .await;
 
@@ -171,6 +194,22 @@ pub fn router_with_runtime_config_and_component_root(
         config,
         component_root,
     ))
+}
+
+pub fn router_with_runtime_config_and_component_root_and_permissions(
+    registry: Registry,
+    config: RuntimeConfig,
+    component_root: PathBuf,
+    permissions: Arc<PermissionStore>,
+) -> Router {
+    router_with_state(
+        ApiState::with_runtime_config_and_component_root_and_permissions(
+            registry,
+            config,
+            component_root,
+            permissions,
+        ),
+    )
 }
 
 fn router_with_state(state: ApiState) -> Router {
