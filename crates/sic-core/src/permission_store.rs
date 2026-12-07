@@ -129,7 +129,7 @@ impl PermissionStore {
             use std::os::unix::fs::OpenOptionsExt;
             options.custom_flags(libc::O_NOFOLLOW);
         }
-        let mut file = options.open(path)?;
+        let file = options.open(path)?;
         let mut bytes = Vec::with_capacity(metadata.len() as usize);
         file.take(MAX_STORE_BYTES + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_STORE_BYTES {
