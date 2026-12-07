@@ -437,6 +437,68 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[tokio::test]
+    async fn disconnecting_the_event_receiver_cancels_backend_generation() {
+        struct WaitingBackend {
+            started: Arc<tokio::sync::Notify>,
+        }
+
+        #[async_trait]
+        impl InferenceBackend for WaitingBackend {
+            async fn generate(
+                &self,
+                _model: &ModelRecord,
+                _context: &[Message],
+                _events: Option<mpsc::Sender<ChatStreamEvent>>,
+            ) -> Result<String, String> {
+                self.started.notify_one();
+                std::future::pending().await
+            }
+        }
+
+        let root = temp_root();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        storage
+            .upsert_model(&ModelRecord {
+                id: "test-model".into(),
+                name: "Test model".into(),
+                format: "gguf".into(),
+                relative_path: "test-model.gguf".into(),
+                size_bytes: 32,
+                sha256: Some("a".repeat(64)),
+                license: None,
+                created_at: String::new(),
+            })
+            .unwrap();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let service = ChatService::new(
+            storage,
+            Arc::new(WaitingBackend {
+                started: Arc::clone(&started),
+            }),
+        );
+        let conversation = service.create_conversation("Disconnect").unwrap();
+        let (events_tx, events_rx) = mpsc::channel(4);
+        let task = tokio::spawn(async move {
+            service
+                .send_message_with_events(
+                    &conversation.id,
+                    "test-model",
+                    "disconnect this generation",
+                    Some(events_tx),
+                    None,
+                )
+                .await
+        });
+
+        started.notified().await;
+        drop(events_rx);
+        assert!(matches!(task.await.unwrap(), Err(ChatError::Cancelled)));
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn context_is_bounded_by_count_and_bytes() {
         let messages: Vec<Message> = (0..70)
