@@ -56,7 +56,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Check web UI JavaScript
-        run: node --check ui/app.js
+        run: node scripts/check-ui-js.mjs
 
       - name: Run Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings

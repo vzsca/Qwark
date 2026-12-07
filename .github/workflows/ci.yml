@@ -68,7 +68,7 @@ jobs:
       - name: Validate dependency metadata
         run: cargo metadata --locked --format-version 1
       - name: Validate workspace JavaScript
-        run: node --check ui/app.js
+        run: node scripts/check-ui-js.mjs
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy
