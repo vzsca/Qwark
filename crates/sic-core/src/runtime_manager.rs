@@ -4,6 +4,7 @@ use crate::runtime::{
     DockerRuntime, PodmanRuntime, RuntimeAdapter, RuntimeHealth, RuntimeInfo, RuntimeKind,
     RuntimeRequirements,
 };
+use crate::runtime_config::RuntimeConfig;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -16,6 +17,16 @@ pub(crate) struct RuntimeManager {
 impl RuntimeManager {
     pub(crate) fn new(adapters: Vec<Arc<dyn RuntimeAdapter>>) -> Self {
         Self { adapters }
+    }
+
+    pub(crate) fn from_config(config: RuntimeConfig) -> Self {
+        let docker = config.docker_executable.map(|path| {
+            DockerRuntime::new(path.to_string_lossy().into_owned())
+        }).unwrap_or_default();
+        let podman = config.podman_executable.map(|path| {
+            PodmanRuntime::new(path.to_string_lossy().into_owned())
+        }).unwrap_or_default();
+        Self::new(vec![Arc::new(docker), Arc::new(podman)])
     }
 
     /// Selects the first healthy registered runtime satisfying the workload requirements.
