@@ -331,11 +331,12 @@ fn copy_package(
             copy_package(&entry.path(), &target, budget, depth + 1)?;
         } else if file_type.is_file() {
             budget.files += 1;
-            budget.bytes = budget.bytes.saturating_add(entry.metadata()?.len());
+            let file_size = entry.metadata()?.len();
+            budget.bytes = budget.bytes.saturating_add(file_size);
             if budget.files > MAX_PACKAGE_FILES || budget.bytes > MAX_PACKAGE_BYTES {
                 return Err(ComponentManagerError::PackageTooLarge);
             }
-            copy_regular_file(&entry.path(), &target)?;
+            copy_regular_file(&entry.path(), &target, file_size)?;
         } else {
             return Err(ComponentManagerError::UnsupportedEntry(entry.path()));
         }
