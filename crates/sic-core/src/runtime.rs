@@ -693,7 +693,6 @@ impl RuntimeAdapter for DockerRuntime {
                 capabilities: self.capabilities(),
                 detail: Some(error.to_string()),
                 diagnostic: Some(runtime_diagnostic(&error).into()),
-                diagnostic: Some(runtime_diagnostic(&error).into()),
             }),
         }
     }
@@ -812,6 +811,7 @@ impl RuntimeAdapter for PodmanRuntime {
                 health: RuntimeHealth::Unavailable,
                 capabilities: self.capabilities(),
                 detail: Some(error.to_string()),
+                diagnostic: Some(runtime_diagnostic(&error).into()),
             }),
         }
     }
