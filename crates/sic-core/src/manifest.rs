@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::runtime::RuntimeKind;
 
 pub const MANIFEST_API_VERSION: &str = "sic/v1";
+pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -25,6 +26,7 @@ pub enum Permission {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ComponentManifest {
     pub api_version: String,
     pub id: String,
