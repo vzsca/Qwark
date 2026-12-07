@@ -116,9 +116,7 @@ impl DockerRuntime {
             RuntimeError::Operation(format!("unable to launch Docker CLI: {error}"))
         })?;
 
-        if output.stdout.len() > MAX_COMMAND_OUTPUT
-            || output.stderr.len() > MAX_COMMAND_OUTPUT
-        {
+        if output.stdout.len() > MAX_COMMAND_OUTPUT || output.stderr.len() > MAX_COMMAND_OUTPUT {
             return Err(RuntimeError::OutputTooLarge);
         }
 
@@ -234,9 +232,7 @@ impl DockerRuntime {
         let valid_repository = !repository.is_empty()
             && repository.len() <= 255
             && repository.bytes().all(|byte| {
-                byte.is_ascii_lowercase()
-                    || byte.is_ascii_digit()
-                    || b"._/-:".contains(&byte)
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._/-:".contains(&byte)
             });
         let valid_digest =
             digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit());
@@ -314,7 +310,14 @@ impl RuntimeAdapter for DockerRuntime {
     }
 
     async fn health(&self) -> Result<RuntimeInfo, RuntimeError> {
-        match self.run(&["info".into(), "--format".into(), "{{.ServerVersion}}".into()]).await {
+        match self
+            .run(&[
+                "info".into(),
+                "--format".into(),
+                "{{.ServerVersion}}".into(),
+            ])
+            .await
+        {
             Ok(version) => Ok(RuntimeInfo {
                 kind: RuntimeKind::Docker,
                 health: RuntimeHealth::Available,
@@ -377,9 +380,17 @@ mod tests {
         ] {
             assert!(args.iter().any(|argument| argument == required));
         }
-        assert!(!args.iter().any(|argument| argument.starts_with("--privileged")));
+        assert!(
+            !args
+                .iter()
+                .any(|argument| argument.starts_with("--privileged"))
+        );
         assert!(!args.iter().any(|argument| argument.starts_with("--volume")));
-        assert!(!args.iter().any(|argument| argument.starts_with("--publish")));
+        assert!(
+            !args
+                .iter()
+                .any(|argument| argument.starts_with("--publish"))
+        );
     }
 
     #[test]
