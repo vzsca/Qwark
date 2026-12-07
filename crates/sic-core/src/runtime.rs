@@ -75,6 +75,22 @@ pub enum RuntimeError {
     Operation(String),
 }
 
+async fn read_bounded<R>(reader: R) -> Result<Vec<u8>, RuntimeError>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    let mut output = Vec::new();
+    reader
+        .take((MAX_COMMAND_OUTPUT + 1) as u64)
+        .read_to_end(&mut output)
+        .await
+        .map_err(|error| RuntimeError::Operation(format!("unable to read Docker output: {error}")))?;
+    if output.len() > MAX_COMMAND_OUTPUT {
+        return Err(RuntimeError::OutputTooLarge);
+    }
+    Ok(output)
+}
+
 #[async_trait]
 pub trait RuntimeAdapter: Send + Sync {
     fn kind(&self) -> RuntimeKind;
