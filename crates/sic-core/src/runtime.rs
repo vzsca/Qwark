@@ -152,7 +152,14 @@ pub struct DockerRuntime {
 
 impl Default for DockerRuntime {
     fn default() -> Self {
-        Self::new("docker")
+        #[cfg(windows)]
+        let candidates = [r"C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe"];
+        #[cfg(target_os = "macos")]
+        let candidates = ["/opt/homebrew/bin/docker", "/usr/local/bin/docker"];
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let candidates = ["/usr/bin/docker", "/usr/local/bin/docker"];
+        let executable = candidates.iter().find(|path| std::path::Path::new(path).is_file()).copied().unwrap_or(candidates[0]);
+        Self::new(executable)
     }
 }
 
@@ -170,6 +177,7 @@ impl DockerRuntime {
         let mut child = Command::new(&self.executable)
             .env_clear()
             .stdin(Stdio::null())
+            .arg("--context=default")
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
