@@ -7,9 +7,9 @@ use std::{
 
 use async_trait::async_trait;
 use reqwest::{Client, Url};
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
-use serde_json::{Value, json};
 
 use crate::{
     chat::{ChatStreamEvent, InferenceBackend},
