@@ -225,4 +225,20 @@ mod tests {
     fn rejects_zero_timeout() {
         assert!(LocalOpenAiBackend::with_timeout("http://127.0.0.1:8080", Duration::ZERO).is_err());
     }
+
+    #[tokio::test]
+    async fn readiness_probe_rejects_non_loopback_before_connecting() {
+        let error = wait_until_ready("http://192.0.2.10:8080", Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert!(error.contains("loopback"));
+    }
+
+    #[tokio::test]
+    async fn readiness_probe_rejects_zero_timeout() {
+        assert!(wait_until_ready("http://127.0.0.1:8080", Duration::ZERO)
+            .await
+            .unwrap_err()
+            .contains("greater than zero"));
+    }
 }
