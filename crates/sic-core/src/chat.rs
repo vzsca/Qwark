@@ -40,6 +40,20 @@ impl ChatService {
         Self { storage, backend }
     }
 
+    /// Construct a chat service that resolves each model's active, Core-managed
+    /// inference endpoint at request time.
+    pub(crate) fn with_managed_inference(
+        storage: AppStorage,
+        controller: Arc<crate::controller::RuntimeController>,
+    ) -> Self {
+        Self::new(
+            storage,
+            Arc::new(crate::inference_http::ManagedLocalOpenAiBackend::new(
+                controller,
+            )),
+        )
+    }
+
     pub fn create_conversation(&self, title: &str) -> Result<Conversation, ChatError> {
         Ok(self.storage.create_conversation(title)?)
     }
