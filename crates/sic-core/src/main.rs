@@ -1,6 +1,6 @@
 use std::{env, error::Error, io, net::SocketAddr, path::Path};
 
-use sic_core::{api, manager::ComponentManager, registry::Registry};
+use sic_core::{api, manager::ComponentManager, permission_store::PermissionStore, registry::Registry};
 
 enum CliCommand {
     Serve,
@@ -72,7 +72,9 @@ fn component_root() -> Result<PathBuf, Box<dyn Error>> {
     }
     let executable = env::current_exe()?;
     let directory = executable.parent().ok_or_else(|| io::Error::other("executable directory is unavailable"))?;
-    Ok(directory.join("components"))
+    let path = directory.join("components");
+    if !path.is_absolute() { return Err(io::Error::other("component directory must resolve to an absolute path").into()); }
+    Ok(path)
 }
 
 fn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
@@ -111,8 +113,11 @@ fn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
             );
         }
         ComponentsCommand::Uninstall(id) => {
-            manager.uninstall(&id)?;
-            println!("Uninstalled {id}");
+            let root = component_root()?;
+            let data_directory = root.parent().ok_or_else(|| io::Error::other("component directory has no parent"))?;
+            let permissions = PermissionStore::open(data_directory.join("permissions.json"))?;
+            manager.uninstall_with_permission_store(&id, &permissions)?;
+            println!("Uninstalled {id} and revoked its stored permissions");
         }
         ComponentsCommand::Order => {
             for id in manager.installation_order()? {
