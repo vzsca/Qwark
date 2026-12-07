@@ -233,7 +233,7 @@ impl AuditLog {
         if bytes.len() + 1 > MAX_EVENT_BYTES {
             return Err(AuditError::InvalidEvent("serialized event exceeds 16 KiB".into()));
         }
-        bytes.push(b'\\n');
+        bytes.push(b'\n');
         if metadata.len().saturating_add(bytes.len() as u64) > MAX_LOG_BYTES {
             return Err(AuditError::InvalidLog("log reached its 64 MiB limit; archive it explicitly before continuing".into()));
         }
