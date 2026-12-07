@@ -436,6 +436,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
                     app_paths,
                     local_auth,
                 )
+                .await
                 .map_err(io::Error::other)?,
             )
             .await?;
