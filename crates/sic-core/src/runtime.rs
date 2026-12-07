@@ -725,8 +725,8 @@ impl DockerRuntime {
     /// the profile's logical ModelArtifacts ID; it is never accepted from UI
     /// or model-generated input.
     ///
-    /// The workload remains on network=none until the Core-owned private
-    /// application network has a managed create/inspect/recovery lifecycle.
+    /// The workload is attached to a dedicated Core-owned internal bridge
+    /// network. Its only published service is bound to host loopback.
     /// Memory workloads are intentionally rejected until encrypted-vault
     /// storage and key brokering are implemented.
     pub(crate) fn build_inference_workload_args(
@@ -1592,7 +1592,8 @@ mod tests {
 
         for expected in [
             "--name=sic-inference",
-            "--network=none",
+            "--network=sic-inf-ap-0123456789abcdef0123456789abcdef",
+            "--publish=127.0.0.1::8080/tcp",
             "--read-only",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges:true",
@@ -1610,11 +1611,7 @@ mod tests {
         assert!(mount.contains("target=/models,readonly"));
         assert!(mount.contains(canonical.to_str().unwrap()));
         assert_eq!(args.last().unwrap(), &inference_profile().image);
-        assert!(
-            !args
-                .iter()
-                .any(|argument| argument.starts_with("--publish"))
-        );
+        assert!(args.iter().any(|argument| argument == "--publish=127.0.0.1::8080/tcp"));
 
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -1638,11 +1635,12 @@ mod tests {
                     "sic.component": "test-component",
                     "sic.approval": "ap-0123456789abcdef0123456789abcdef",
                     "sic.workload": "inference",
-                    "sic.source": "managed-models"
+                    "sic.source": "managed-models",
+                    "sic.network": "sic-inf-ap-0123456789abcdef0123456789abcdef"
                 }
             },
             "HostConfig": {
-                "NetworkMode": "none",
+                "NetworkMode": "sic-inf-ap-0123456789abcdef0123456789abcdef",
                 "ReadonlyRootfs": true,
                 "Privileged": false,
                 "CapDrop": ["ALL"],
@@ -1651,7 +1649,14 @@ mod tests {
                 "Memory": 2147483648_u64,
                 "MemorySwap": 2147483648_u64,
                 "NanoCpus": 2000000000_u64,
-                "PortBindings": {}
+                "PortBindings": {
+                    "8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": ""}]
+                }
+            },
+            "NetworkSettings": {
+                "Networks": {
+                    "sic-inf-ap-0123456789abcdef0123456789abcdef": {}
+                }
             },
             "Mounts": [
                 {"Type": "bind", "Source": source, "Destination": "/models", "RW": false},
@@ -1666,6 +1671,7 @@ mod tests {
                 &canonical,
                 "test-component",
                 "ap-0123456789abcdef0123456789abcdef",
+                "sic-inf-ap-0123456789abcdef0123456789abcdef",
             )
             .is_ok()
         );
@@ -1678,6 +1684,7 @@ mod tests {
                 &canonical,
                 "test-component",
                 "ap-0123456789abcdef0123456789abcdef",
+                "sic-inf-ap-0123456789abcdef0123456789abcdef",
             )
             .is_err()
         );
