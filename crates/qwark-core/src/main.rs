@@ -402,8 +402,12 @@ async fn run() -> Result<(), Box<dyn Error>> {
             let runtime_config = RuntimeConfig::load(&runtime_path)?;
             tracing::info!(path = %runtime_path.display(), "Runtime configuration loaded");
 
-            let local_auth = Arc::new(qwark_core::local_auth::LocalAuth::open(&app_paths.database)?);
-            tracing::info!("Local account authentication initialized; first-run setup is available in the browser");
+            let local_auth = Arc::new(qwark_core::local_auth::LocalAuth::open(
+                &app_paths.database,
+            )?);
+            tracing::info!(
+                "Local account authentication initialized; first-run setup is available in the browser"
+            );
 
             let port = env::var("QWARK_API_PORT")
                 .ok()
