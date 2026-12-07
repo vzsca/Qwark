@@ -482,7 +482,7 @@ mod tests {
         reopened.append(&event()).unwrap();
         reopened.verify_chain().unwrap();
         for segment in reopened.segment_paths().unwrap() { let _ = fs::remove_file(segment); }
-        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(&path);
         let _ = fs::remove_file(path.with_extension("lock"));
     }
 
