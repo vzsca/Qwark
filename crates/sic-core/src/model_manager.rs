@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -67,6 +67,16 @@ impl ModelManager {
         let mut input = source_options.open(source)?;
         let metadata = validate_regular_file(&input)?;
         let expected_size = metadata.len();
+        if expected_size < 24 {
+            return Err(ModelManagerError::InvalidInput("file is too small to contain a GGUF header"));
+        }
+        let mut header = [0_u8; 8];
+        input.read_exact(&mut header)?;
+        let version = u32::from_le_bytes(header[4..8].try_into().expect("fixed-size GGUF header"));
+        if &header[..4] != b"GGUF" || !matches!(version, 2 | 3) {
+            return Err(ModelManagerError::InvalidInput("file does not have a supported GGUF v2/v3 header"));
+        }
+        input.seek(SeekFrom::Start(0))?;
         if expected_size == 0 || expected_size > MAX_MODEL_BYTES {
             return Err(ModelManagerError::InvalidInput("GGUF file is empty or exceeds the 512 GiB import limit"));
         }
@@ -193,11 +203,15 @@ mod tests {
         let storage = AppStorage::open(&paths).unwrap();
         let manager = ModelManager::new(paths.clone(), storage.clone());
         let source = root.join("tiny.gguf");
-        fs::write(&source, b"GGUF-test-model").unwrap();
+        let mut fixture = Vec::from(&b"GGUF"[..]);
+        fixture.extend_from_slice(&3_u32.to_le_bytes());
+        fixture.extend_from_slice(&[0_u8; 16]);
+        fixture.extend_from_slice(b"fixture");
+        fs::write(&source, fixture).unwrap();
 
         let imported = manager.import_gguf(&source, "Tiny model", Some("test")).unwrap();
         assert_eq!(imported.format, "gguf");
-        assert_eq!(imported.size_bytes, 15);
+        assert_eq!(imported.size_bytes, 31);
         assert_eq!(manager.list().unwrap().len(), 1);
         assert!(paths.models.join(&imported.relative_path).is_file());
 
@@ -217,7 +231,7 @@ mod tests {
         let paths = AppPaths::under(root.join("app")).unwrap();
         let storage = AppStorage::open(&paths).unwrap();
         let manager = ModelManager::new(paths, storage.clone());
-        let wrong = root.join("model.bin");
+        let wrong = root.join("model.gguf");
         fs::write(&wrong, b"data").unwrap();
         assert!(manager.import_gguf(&wrong, "model", None).is_err());
 
