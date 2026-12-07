@@ -25,6 +25,8 @@ pub enum ChatError {
     ModelNotFound(String),
     #[error("inference backend failed: {0}")]
     Backend(String),
+    #[error("chat storage worker failed: {0}")]
+    Worker(#[from] tokio::task::JoinError),
 }
 
 /// Coordinates persistent conversation history with a pluggable inference
@@ -91,34 +93,43 @@ impl ChatService {
         model_id: &str,
         content: &str,
     ) -> Result<Message, ChatError> {
-        if self.storage.get_conversation(conversation_id)?.is_none() {
-            return Err(ChatError::ConversationNotFound(conversation_id.to_owned()));
-        }
+        let storage = self.storage.clone();
+        let conversation_id_owned = conversation_id.to_owned();
+        let model_id_owned = model_id.to_owned();
+        let content_owned = content.to_owned();
 
-        let model = self
-            .storage
-            .list_models()?
-            .into_iter()
-            .find(|model| model.id == model_id)
-            .ok_or_else(|| ChatError::ModelNotFound(model_id.to_owned()))?;
+        // SQLite is synchronous. Keep database work off Tokio's async workers,
+        // and fetch only the recent bounded context instead of the full history.
+        let (model, context) = tokio::task::spawn_blocking(move || {
+            let conversation = storage
+                .get_conversation_metadata(&conversation_id_owned)?
+                .ok_or_else(|| ChatError::ConversationNotFound(conversation_id_owned.clone()))?;
+            let _ = conversation;
+            let model = storage
+                .get_model(&model_id_owned)?
+                .ok_or_else(|| ChatError::ModelNotFound(model_id_owned.clone()))?;
+            storage.append_message(&conversation_id_owned, "user", &content_owned)?;
+            let history = storage.get_recent_messages(
+                &conversation_id_owned,
+                MAX_CONTEXT_MESSAGES,
+                MAX_CONTEXT_BYTES,
+            )?;
+            Ok::<_, ChatError>((model, bounded_context(&history)))
+        })
+        .await??;
 
-        self.storage
-            .append_message(conversation_id, "user", content)?;
-
-        let (_, history) = self
-            .storage
-            .get_conversation(conversation_id)?
-            .ok_or_else(|| ChatError::ConversationNotFound(conversation_id.to_owned()))?;
-        let context = bounded_context(&history);
         let response = self
             .backend
             .generate(&model, &context)
             .await
             .map_err(ChatError::Backend)?;
 
-        Ok(self
-            .storage
-            .append_message(conversation_id, "assistant", &response)?)
+        let storage = self.storage.clone();
+        let conversation_id = conversation_id.to_owned();
+        Ok(tokio::task::spawn_blocking(move || {
+            storage.append_message(&conversation_id, "assistant", &response)
+        })
+        .await??)
     }
 }
 
