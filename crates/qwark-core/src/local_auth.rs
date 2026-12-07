@@ -789,12 +789,8 @@ mod tests {
         let auth = LocalAuth::open(&path).unwrap();
         let current_code = totp::code_at(&secret_bytes, now_unix() as u64 / 30);
         assert!(
-            auth.login(
-                "owner",
-                "correct-horse-battery-staple",
-                Some(&current_code)
-            )
-            .is_ok()
+            auth.login("owner", "correct-horse-battery-staple", Some(&current_code))
+                .is_ok()
         );
         auth.disable_two_factor("correct-horse-battery-staple", &current_code)
             .unwrap();
