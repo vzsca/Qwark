@@ -66,7 +66,10 @@ impl AppPaths {
     pub fn under(root: impl Into<PathBuf>) -> Result<Self, StorageError> {
         let root = root.into();
         fs::create_dir_all(&root)?;
-        restrict_directory_permissions(&root)?;
+        if fs::symlink_metadata(&root)?.file_type().is_symlink() {
+            return Err(StorageError::InvalidInput("application data root must not be a symlink"));
+        }
+        let root = fs::canonicalize(root)?;
 
         let paths = Self {
             database: root.join("state.sqlite3"),
@@ -77,6 +80,14 @@ impl AppPaths {
         };
         for directory in [&paths.models, &paths.logs, &paths.cache] {
             fs::create_dir_all(directory)?;
+            let metadata = fs::symlink_metadata(directory)?;
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(StorageError::InvalidInput("application data subdirectories must be real directories"));
+            }
+            let canonical = fs::canonicalize(directory)?;
+            if !canonical.starts_with(&paths.root) {
+                return Err(StorageError::InvalidInput("application data subdirectory escaped the data root"));
+            }
             restrict_directory_permissions(directory)?;
         }
         Ok(paths)
@@ -224,7 +235,7 @@ impl AppStorage {
         if !matches!(role, "system" | "user" | "assistant") {
             return Err(StorageError::InvalidInput("unsupported message role"));
         }
-        let content = validate_text(content, 1_000_000, "message content")?;
+        let content = validate_content(content, 1_000_000)?;
         let mut connection = self.lock()?;
         let transaction = connection.transaction()?;
         let exists: bool = transaction.query_row(
@@ -426,6 +437,18 @@ fn validate_text<'a>(
     Ok(trimmed)
 }
 
+fn validate_content(value: &str, max_bytes: usize) -> Result<&str, StorageError> {
+    if value.trim().is_empty()
+        || value.len() > max_bytes
+        || value
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\\n' | '\\r' | '\\t'))
+    {
+        return Err(StorageError::InvalidInput("message content"));
+    }
+    Ok(value)
+}
+
 fn validate_relative_model_path(path: &str) -> Result<(), StorageError> {
     let candidate = Path::new(path);
     if candidate.as_os_str().is_empty()
@@ -468,7 +491,7 @@ fn map_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
     Ok(Message {
         id: row.get(0)?,
         conversation_id: row.get(1)?,
-        sequence: u64::try_from(row.get::<_, i64>(2)?).unwrap_or_default(),
+        sequence: row.get::<_, i64>(2)? as u64,
         role: row.get(3)?,
         content: row.get(4)?,
         created_at: row.get(5)?,
@@ -513,7 +536,7 @@ mod tests {
             let conversation = storage.create_conversation("First chat").unwrap();
             conversation_id = conversation.id.clone();
             let first = storage
-                .append_message(&conversation_id, "user", "Hello")
+                .append_message(&conversation_id, "user", "Hello\\nsecond line")
                 .unwrap();
             let second = storage
                 .append_message(&conversation_id, "assistant", "Hi there")
@@ -527,7 +550,7 @@ mod tests {
                 storage.get_conversation(&conversation_id).unwrap().unwrap();
             assert_eq!(conversation.title, "First chat");
             assert_eq!(messages.len(), 2);
-            assert_eq!(messages[0].content, "Hello");
+            assert_eq!(messages[0].content, "Hello\\nsecond line");
             assert_eq!(messages[1].role, "assistant");
         }
         fs::remove_dir_all(paths.root).unwrap();
