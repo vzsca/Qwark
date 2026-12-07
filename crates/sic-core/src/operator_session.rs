@@ -70,10 +70,7 @@ impl OperatorSessions {
         )
     }
 
-    pub fn create_session(
-        &self,
-        pairing_code: &str,
-    ) -> Result<SessionCredentials, SessionError> {
+    pub fn create_session(&self, pairing_code: &str) -> Result<SessionCredentials, SessionError> {
         if pairing_code.is_empty() || pairing_code.len() > 64 {
             return Err(SessionError::InvalidPairingCode);
         }
@@ -99,8 +96,7 @@ impl OperatorSessions {
         }
 
         state.pairing_used = true;
-        let token = Uuid::new_v4().simple().to_string()
-            + &Uuid::new_v4().simple().to_string();
+        let token = Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
         let csrf_token = Uuid::new_v4().simple().to_string();
         state.sessions.insert(
             digest(&token),
@@ -171,11 +167,11 @@ mod tests {
 
         assert_eq!(credentials.expires_in_seconds, SESSION_LIFETIME.as_secs());
         assert!(sessions.validate(&credentials.token, None));
-        assert!(sessions.validate(
-            &credentials.token,
-            Some(&credentials.csrf_token)
-        ));
-        assert!(!sessions.create_session(&pairing_code).is_ok());
+        assert!(sessions.validate(&credentials.token, Some(&credentials.csrf_token)));
+        assert_eq!(
+            sessions.create_session(&pairing_code),
+            Err(SessionError::InvalidPairingCode)
+        );
     }
 
     #[test]
@@ -184,10 +180,7 @@ mod tests {
         let credentials = sessions.create_session(&pairing_code).unwrap();
 
         assert!(!sessions.validate("not-a-session", None));
-        assert!(!sessions.validate(
-            &credentials.token,
-            Some("wrong-csrf-token")
-        ));
+        assert!(!sessions.validate(&credentials.token, Some("wrong-csrf-token")));
         assert!(sessions.validate(&credentials.token, None));
     }
 
