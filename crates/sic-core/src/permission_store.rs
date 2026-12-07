@@ -631,9 +631,7 @@ mod tests {
         let store = PermissionStore::open(&path).unwrap();
         let component = manifest();
         store.request(&component).unwrap();
-        store
-            .approve("demo-tool", Permission::Network)
-            .unwrap();
+        store.approve("demo-tool", Permission::Network).unwrap();
 
         let mut updated = component;
         updated.permissions = vec![Permission::ContainerManagement];
