@@ -240,7 +240,7 @@ mod tests {
             component_root_from(Some(override_path.clone()), &cwd).unwrap(),
             override_path
         );
-        assert!(component_root_from(Some(PathBuf::from("relative/components")), cwd).is_err());
+        assert!(component_root_from(Some(PathBuf::from("relative/components")), &cwd).is_err());
     }
 
     #[test]
