@@ -498,11 +498,13 @@ mod tests {
         drop(storage);
 
         fs::write(paths.models.join("sample.gguf"), b"changed").unwrap();
+        fs::write(paths.cache.join("stale"), b"stale-cache").unwrap();
         manager.restore(&backup.id).unwrap();
         assert_eq!(
             fs::read(paths.models.join("sample.gguf")).unwrap(),
             b"model-data"
         );
+        assert!(!paths.cache.join("stale").exists());
 
         fs::remove_dir_all(root).unwrap();
     }
