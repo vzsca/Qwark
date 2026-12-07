@@ -207,7 +207,7 @@ impl LocalAuth {
         display_name: String,
     ) -> Result<AuthCredentials, AuthError> {
         let token = random_hex(TOKEN_BYTES)?;
-        let csrf_token = random_hex(TOKEN_BYTES)?;
+        let csrf_token = csrf_for_token(&token);
         let token_hash = digest(token.as_bytes());
         let csrf_hash = digest(csrf_token.as_bytes());
         let expires_at = now_unix() + SESSION_SECONDS;
@@ -256,14 +256,8 @@ impl LocalAuth {
         if !self.validate(token, None) {
             return Err(AuthError::InvalidCredentials);
         }
-        let csrf_token = random_hex(TOKEN_BYTES)?;
-        let token_hash = digest(token.as_bytes());
-        let csrf_hash = digest(csrf_token.as_bytes());
+        let csrf_token = csrf_for_token(token);
         let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
-        connection.execute(
-            "UPDATE local_sessions SET csrf_hash=?1 WHERE token_hash=?2",
-            params![csrf_hash.as_slice(), token_hash.as_slice()],
-        )?;
         connection
             .query_row(
                 "SELECT a.username,a.display_name FROM local_account a WHERE a.singleton=1",
@@ -327,7 +321,17 @@ fn random_hex(bytes: usize) -> Result<String, AuthError> {
     SystemRandom::new()
         .fill(&mut value)
         .map_err(|_| AuthError::Random)?;
-    Ok(value.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(encode_hex(&value))
+}
+
+fn csrf_for_token(token: &str) -> String {
+    let mut input = b"qwark-csrf-v1:".to_vec();
+    input.extend_from_slice(token.as_bytes());
+    encode_hex(&digest(&input))
+}
+
+fn encode_hex(value: &[u8]) -> String {
+    value.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn digest(value: &[u8]) -> [u8; 32] {
@@ -456,6 +460,13 @@ mod tests {
         assert!(auth.validate(&credentials.token, None));
         assert!(auth.validate(&credentials.token, Some(&credentials.csrf_token)));
         assert!(!auth.validate(&credentials.token, Some("incorrect-csrf-token")));
+        let first_identity = auth.identity(&credentials.token).unwrap();
+        let second_identity = auth.identity(&credentials.token).unwrap();
+        assert_eq!(first_identity.csrf_token, second_identity.csrf_token);
+        assert!(auth.validate(
+            &credentials.token,
+            Some(&first_identity.csrf_token)
+        ));
         assert!(auth.revoke(&credentials.token));
         assert!(!auth.validate(&credentials.token, None));
 
