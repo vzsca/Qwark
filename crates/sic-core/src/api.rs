@@ -24,8 +24,8 @@ use crate::{
     permission_store::PermissionStore,
     registry::Registry,
     runtime::RuntimeInfo,
-    storage::{AppStorage, ModelRecord},
     runtime_config::RuntimeConfig,
+    storage::{AppStorage, ModelRecord},
     runtime_manager::RuntimeManager,
 };
 
@@ -193,8 +193,12 @@ pub fn router_with_storage(
     storage: AppStorage,
 ) -> Router {
     let state = ApiState::with_runtime_config_and_component_root_and_permissions(
-        registry, config, component_root, permissions,
-    ).with_storage(storage);
+        registry,
+        config,
+        component_root,
+        permissions,
+    )
+    .with_storage(storage);
     router_with_state(state)
 }
 
