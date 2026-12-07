@@ -263,6 +263,10 @@ impl DockerRuntime {
         Ok(id.to_owned())
     }
 
+    pub fn validate_create_spec(spec: &ContainerCreateSpec, component_id: &str) -> Result<(), RuntimeError> {
+        Self::build_create_args(spec, component_id).map(|_| ())
+    }
+
     fn build_create_args(spec: &ContainerCreateSpec, component_id: &str) -> Result<Vec<String>, RuntimeError> {
         Self::validate_container_name(&spec.name)?;
         Self::validate_image_digest(&spec.image)?;
@@ -305,6 +309,7 @@ impl DockerRuntime {
             "--log-opt=max-size=10m".into(),
             "--log-opt=max-file=3".into(),
             "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m".into(),
+            "--".into(),
             spec.image.clone(),
         ];
         args.extend(spec.command.iter().cloned());
@@ -424,7 +429,7 @@ impl DockerRuntime {
         }
     }
 
-    fn validate_container_id(id: &str) -> Result<(), RuntimeError> {
+    pub fn validate_container_id(id: &str) -> Result<(), RuntimeError> {
         if (12..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             Ok(())
         } else {
