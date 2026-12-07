@@ -33,22 +33,35 @@ pub(crate) async fn wait_until_ready(endpoint: &str, timeout: Duration) -> Resul
     let deadline = tokio::time::Instant::now() + timeout;
     let mut last_status = None;
     loop {
-        if tokio::time::Instant::now() >= deadline {
-            return Err(match last_status {
-                Some(status) => format!(
-                    "inference server did not become ready before the deadline (last HTTP status: {status})"
-                ),
-                None => "inference server did not become ready before the deadline".into(),
-            });
-        }
+        let response = tokio::time::timeout_at(
+            deadline,
+            client.get(health_url.clone()).send(),
+        )
+        .await
+        .map_err(|_| readiness_timeout_error(last_status))?;
 
-        match client.get(health_url.clone()).send().await {
+        match response {
             Ok(response) if response.status().is_success() => return Ok(()),
             Ok(response) => last_status = Some(response.status()),
             Err(_) => {}
         }
 
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::timeout_at(
+            deadline,
+            tokio::time::sleep(Duration::from_millis(250)),
+        )
+        .await
+        .map_err(|_| readiness_timeout_error(last_status))?;
+    }
+
+}
+
+fn readiness_timeout_error(last_status: Option<reqwest::StatusCode>) -> String {
+    match last_status {
+        Some(status) => format!(
+            "inference server did not become ready before the deadline (last HTTP status: {status})"
+        ),
+        None => "inference server did not become ready before the deadline".into(),
     }
 }
 
