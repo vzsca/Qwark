@@ -139,4 +139,39 @@ The first usable release must let a user, without manually opening a separate mo
 8. stop the engine and release its resources;
 9. diagnose a missing engine, invalid model, failed startup or interrupted generation from actionable UI errors and bounded logs.
 
-The initial release should be useful with one supported local engine before additional providers, runtimes or advanced workspace features are introduced.
+The initial release should prove the Core-mediated container architecture end to end with one inference container and one isolated memory container before adding more providers or advanced orchestration.
+
+
+## Container-first execution architecture (current direction)
+
+The initial single-process inference proposal is superseded by the container-first architecture in [container-architecture.md](container-architecture.md). Docker is the first execution backend; the Core remains the only control plane and application gateway.
+
+The application has three isolated responsibilities:
+
+1. **Core (host process):** local UI/API, identity and operator session, policy enforcement, permission checks, approvals, encryption-key access, audit, persistent metadata, resource accounting, container lifecycle and request routing.
+2. **Inference container(s):** model-serving runtime (initially llama.cpp server). Model artifacts are mounted read-only and only the selected model is exposed to the relevant instance. Containers have no published host ports; the Core proxies inference requests over a private Docker network.
+3. **Memory container(s):** document parsing, chunking, embedding/indexing and retrieval for imported files. Memory data is isolated from model-serving containers and scoped by workspace. The Core authorizes every operation and mediates access to sensitive content.
+
+The model binary is not copied into the inference image. It remains in managed host storage and is mounted read-only into a short-lived or managed inference container. Imported user documents and their derived indexes are stored separately from model artifacts.
+
+### Security and storage invariants
+
+- Neither service container can address the other directly. All cross-service workflows are mediated by the Core.
+- No service container publishes a port to the LAN or host interface. Use a private, per-application Docker network and explicit Core-to-service routing.
+- Containers run as non-root where supported, with read-only root filesystems, dropped capabilities, no-new-privileges, bounded CPU/memory/PIDs, and only narrowly scoped mounts.
+- The Core owns the permission policy. Inference and memory services do not decide whether a user is allowed to access a model, workspace or document.
+- Encrypt imported originals and sensitive derived memory data at rest. Keys are held by the Core through an OS-backed secret store where available; do not put master keys in images, environment variables, logs, SQLite settings or source control. The Core must authorize and broker decryption for each operation. Document the threat boundary: a compromised service can access plaintext currently supplied to it.
+- SQLite transactions protect metadata consistency; cross-process file locks protect filesystem workflows; per-resource lifecycle locks prevent conflicting start/stop/import/delete operations. These mechanisms solve different races and must not be substituted for one another.
+- A container is not a security boundary against a hostile Docker daemon administrator or host root. State this limitation explicitly.
+- Docker actions continue to require the existing permission grant and one-time approval boundary where the operation is privileged or destructive. Routine inference requests use narrowly scoped service permissions and do not request Docker-management permission from the model.
+
+### Revised implementation order
+
+1. Finalize storage layout and encryption/key-management boundary.
+2. Harden the Core's Docker controller and define a typed container profile for inference and memory services.
+3. Launch a minimal inference container, mount one managed GGUF model read-only, wait for health, proxy a test completion through the Core, then stop it.
+4. Launch a separate memory container with a distinct data volume and workspace-scoped import/index/search contract.
+5. Add Core-mediated chat + retrieval orchestration, streaming, cancellation and auditable access checks.
+6. Build the UI on the Core API, then add downloads, multiple models, multiple workspaces and resource scheduling.
+
+Do not expose generic arbitrary Docker create specs to the UI or model. The Core constructs container profiles from validated configuration and approved capabilities.
