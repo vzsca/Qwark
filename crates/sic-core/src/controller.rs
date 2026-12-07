@@ -453,7 +453,13 @@ mod tests {
         }
     }
 
-    fn setup() -> (RuntimeController, Arc<FakeRuntime>, PathBuf, PathBuf) {
+    fn setup() -> (
+        RuntimeController,
+        Arc<FakeRuntime>,
+        Arc<PermissionStore>,
+        PathBuf,
+        PathBuf,
+    ) {
         let permission_path = path("permissions.json");
         let audit_path = path("audit.jsonl");
         let permissions = Arc::new(PermissionStore::open(&permission_path).unwrap());
@@ -470,7 +476,7 @@ mod tests {
             approvals,
             audit,
         );
-        (controller, runtime, permission_path, audit_path)
+        (controller, runtime, permissions, permission_path, audit_path)
     }
 
     fn spec() -> ContainerCreateSpec {
@@ -483,7 +489,7 @@ mod tests {
 
     #[tokio::test]
     async fn mutation_requires_approval_and_exact_payload() {
-        let (controller, runtime, permission_path, audit_path) = setup();
+        let (controller, runtime, _permissions, permission_path, audit_path) = setup();
         let request = controller
             .request_create("controller-test", &spec(), 60_000)
             .unwrap();
@@ -540,14 +546,16 @@ mod tests {
             .request_stop("controller-test", "0123456789ab", 60_000)
             .unwrap();
         assert!(controller.approve(&request.id, "local_operator").unwrap());
-        // The store is intentionally private to the controller; this test is
-        // covered by the permission-store revocation test and execution recheck.
-        // No runtime call can be made without a fresh grant lookup.
-        assert!(controller
-            .execute_stop(&request.id, "controller-test", "0123456789ab")
-            .await
-            .is_ok());
-        assert_eq!(*runtime.calls.lock().unwrap(), vec!["stop"]);
+        permissions
+            .revoke("controller-test", &Permission::ContainerManagement)
+            .unwrap();
+        assert!(matches!(
+            controller
+                .execute_stop(&request.id, "controller-test", "0123456789ab")
+                .await,
+            Err(ControllerError::PermissionNotGranted)
+        ));
+        assert!(runtime.calls.lock().unwrap().is_empty());
         let _ = fs::remove_file(permission_path);
         let _ = fs::remove_file(audit_path);
     }
