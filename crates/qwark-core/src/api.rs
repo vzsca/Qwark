@@ -1464,6 +1464,8 @@ mod tests {
 
     #[tokio::test]
     async fn local_auth_routes_bootstrap_cookie_sessions_and_enforce_csrf() {
+        use tower::ServiceExt;
+
         let root = std::env::temp_dir().join(format!(
             "qwark-auth-api-{}-{}",
             std::process::id(),
