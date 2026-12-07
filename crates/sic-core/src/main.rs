@@ -232,14 +232,16 @@ mod tests {
 
     #[test]
     fn component_root_uses_working_directory_and_requires_absolute_override() {
-        let cwd = Path::new("/tmp/sic-cli-test");
+        let cwd = std::env::temp_dir().join("sic-cli-test");
+        let expected_default = cwd.join("components");
+        let override_path = std::env::temp_dir().join("sic-cli-override/components");
         assert_eq!(
-            component_root_from(None, cwd).unwrap(),
-            PathBuf::from("/tmp/sic-cli-test/components")
+            component_root_from(None, &cwd).unwrap(),
+            expected_default
         );
         assert_eq!(
-            component_root_from(Some(PathBuf::from("/var/lib/sic/components")), cwd).unwrap(),
-            PathBuf::from("/var/lib/sic/components")
+            component_root_from(Some(override_path.clone()), &cwd).unwrap(),
+            override_path
         );
         assert!(component_root_from(Some(PathBuf::from("relative/components")), cwd).is_err());
     }
