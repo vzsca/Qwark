@@ -678,7 +678,9 @@ async fn auth_login(
     State(state): State<ApiState>,
     Json(request): Json<AccountRequest>,
 ) -> Response {
-    let Some(auth) = state.local_auth else { return StatusCode::SERVICE_UNAVAILABLE.into_response(); };
+    let Some(auth) = state.local_auth else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     match auth.login(&request.username, &request.password) {
         Ok(credentials) => credentials_response(credentials, StatusCode::OK),
         Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
@@ -701,8 +703,12 @@ async fn auth_logout(
     headers: axum::http::HeaderMap,
 ) -> Response {
     let Some(auth) = state.local_auth else { return StatusCode::SERVICE_UNAVAILABLE.into_response(); };
-    let Some(token) = session_cookie(&headers) else { return StatusCode::UNAUTHORIZED.into_response(); };
-    if !auth.revoke(token) { return StatusCode::UNAUTHORIZED.into_response(); }
+    let Some(token) = session_cookie(&headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if !auth.revoke(token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
     let mut response = StatusCode::NO_CONTENT.into_response();
     if let Ok(value) =
         HeaderValue::from_str("qwark_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
