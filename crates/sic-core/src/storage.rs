@@ -643,6 +643,51 @@ mod tests {
     }
 
     #[test]
+    fn recent_message_query_is_bounded_by_count_and_bytes() {
+        let paths = test_paths();
+        let storage = AppStorage::open(&paths).unwrap();
+        let conversation = storage.create_conversation("Bounded history").unwrap();
+        storage
+            .append_message(&conversation.id, "user", "first")
+            .unwrap();
+        storage
+            .append_message(&conversation.id, "assistant", "second")
+            .unwrap();
+        storage
+            .append_message(&conversation.id, "user", "third")
+            .unwrap();
+
+        let recent = storage
+            .get_recent_messages(&conversation.id, 2, 11)
+            .unwrap();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].sequence, 2);
+        assert_eq!(recent[1].sequence, 3);
+
+        let metadata = storage
+            .get_conversation_metadata(&conversation.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(metadata.title, "Bounded history");
+
+        let model = ModelRecord {
+            id: "single-model".into(),
+            name: "Single model".into(),
+            format: "gguf".into(),
+            relative_path: "single-model.gguf".into(),
+            size_bytes: 64,
+            sha256: None,
+            license: None,
+            created_at: String::new(),
+        };
+        storage.upsert_model(&model).unwrap();
+        assert_eq!(storage.get_model("single-model").unwrap(), Some(model));
+
+        drop(storage);
+        fs::remove_dir_all(paths.root).unwrap();
+    }
+
+    #[test]
     fn deleting_conversation_cascades_to_messages() {
         let paths = test_paths();
         let storage = AppStorage::open(&paths).unwrap();
