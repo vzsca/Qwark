@@ -261,7 +261,9 @@ cargo run --locked -p qwark-core -- --version
 - `GET /assets/app.css` and `GET /assets/app.js`: bundled interface assets.
 - `GET /health`: service health.
 - `GET /v1/components`: discovered and validated component manifests.
-- `GET /v1/models`: imported model catalogue (metadata only).\n- `POST /v1/models/import`: authenticated multipart GGUF upload (streamed to a temporary file, validated and copied into managed storage; 64 GiB request limit).\n- `GET /v1/models/{model_id}/container`: current Core-process model-to-container association.
+- `GET /v1/models`: imported model catalogue (metadata only).
+- `POST /v1/models/import`: authenticated multipart GGUF upload (streamed to a temporary file, validated and copied into managed storage; 64 GiB request limit).
+- `GET /v1/models/{model_id}/container`: current Core-process model-to-container association.
 - `GET /v1/host/resources`: cached host CPU topology, memory and disk snapshot (refreshed in the background approximately every 2 seconds).
 - `GET /v1/runtimes`: read-only Docker and Podman health status plus explicit capability flags.
 - `GET /v1/inference/containers`: containers owned by the Core inference component.
