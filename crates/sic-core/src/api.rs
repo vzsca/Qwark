@@ -317,7 +317,8 @@ async fn protect_local_api(
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.strip_prefix("Bearer "))
             .unwrap_or_default();
-        let csrf = if matches!(request.method().as_str(), "GET" | "HEAD" | "OPTIONS") {
+        let is_safe_method = matches!(request.method().as_str(), "GET" | "HEAD" | "OPTIONS");
+        let csrf = if is_safe_method {
             None
         } else {
             request
@@ -325,7 +326,7 @@ async fn protect_local_api(
                 .get("x-sic-csrf")
                 .and_then(|value| value.to_str().ok())
         };
-        if !sessions.validate(token, csrf) {
+        if (!is_safe_method && csrf.is_none()) || !sessions.validate(token, csrf) {
             return StatusCode::UNAUTHORIZED.into_response();
         }
     }
