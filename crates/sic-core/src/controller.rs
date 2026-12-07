@@ -428,11 +428,7 @@ impl RuntimeController {
                 if !lease_tracked {
                     let warning = Some("inference container was created but its resource lease could not be indexed because the tracking lock is poisoned".to_owned());
                     let audit_warning = self
-                        .audit_execution_result(
-                            &approved,
-                            "create_inference_container",
-                            "success",
-                        )
+                        .audit_execution_result(&approved, "create_inference_container", "success")
                         .await;
                     return Ok(ExecutionResult {
                         value: container_id,
