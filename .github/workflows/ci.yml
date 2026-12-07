@@ -47,9 +47,16 @@ jobs:
           toolchain: stable
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - name: Validate dependency metadata without changing the lockfile
-        run: cargo metadata --locked --format-version 1
-      - name: Ensure the lockfile is unchanged
+      - name: Resolve dependency metadata
+        run: cargo metadata --format-version 1
+      - name: Upload generated lockfile for review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: generated-cargo-lockfile-${{ matrix.os }}
+          path: Cargo.lock
+          if-no-files-found: error
+          retention-days: 1
+      - name: Ensure the committed lockfile was already current
         run: git diff --exit-code -- Cargo.lock
       - name: Check formatting
         run: cargo fmt --all -- --check
