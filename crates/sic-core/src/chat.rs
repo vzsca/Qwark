@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+use serde::Serialize;
+use tokio::sync::mpsc;
+
 use async_trait::async_trait;
 use thiserror::Error;
 
@@ -10,9 +13,22 @@ const MAX_CONTEXT_BYTES: usize = 2 * 1024 * 1024;
 
 /// A provider that generates one assistant response from a managed model and
 /// a bounded conversation context. Implementations must not mutate storage.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ChatStreamEvent {
+    Token { content: String },
+    Done { message: Message },
+    Error { message: String },
+}
+
 #[async_trait]
 pub trait InferenceBackend: Send + Sync {
-    async fn generate(&self, model: &ModelRecord, context: &[Message]) -> Result<String, String>;
+    async fn generate(
+        &self,
+        model: &ModelRecord,
+        context: &[Message],
+        events: Option<mpsc::Sender<ChatStreamEvent>>,
+    ) -> Result<String, String>;
 }
 
 #[derive(Debug, Error)]
@@ -93,6 +109,17 @@ impl ChatService {
         model_id: &str,
         content: &str,
     ) -> Result<Message, ChatError> {
+        self.send_message_with_events(conversation_id, model_id, content, None)
+            .await
+    }
+
+    pub async fn send_message_with_events(
+        &self,
+        conversation_id: &str,
+        model_id: &str,
+        content: &str,
+        events: Option<mpsc::Sender<ChatStreamEvent>>,
+    ) -> Result<Message, ChatError> {
         let storage = self.storage.clone();
         let conversation_id_owned = conversation_id.to_owned();
         let model_id_owned = model_id.to_owned();
@@ -124,16 +151,22 @@ impl ChatService {
 
         let response = self
             .backend
-            .generate(&model, &context)
+            .generate(&model, &context, events.clone())
             .await
             .map_err(ChatError::Backend)?;
 
         let storage = self.storage.clone();
         let conversation_id = conversation_id.to_owned();
-        Ok(tokio::task::spawn_blocking(move || {
+        let message = tokio::task::spawn_blocking(move || {
             storage.append_message(&conversation_id, "assistant", &response)
         })
-        .await??)
+        .await??;
+        if let Some(events) = events {
+            let _ = events.send(ChatStreamEvent::Done {
+                message: message.clone(),
+            }).await;
+        }
+        Ok(message)
     }
 }
 
@@ -170,6 +203,7 @@ mod tests {
             &self,
             _model: &ModelRecord,
             context: &[Message],
+            _events: Option<mpsc::Sender<ChatStreamEvent>>,
         ) -> Result<String, String> {
             *self.received.lock().unwrap() = context.to_vec();
             context
@@ -261,6 +295,7 @@ mod tests {
                 &self,
                 _model: &ModelRecord,
                 _context: &[Message],
+                _events: Option<mpsc::Sender<ChatStreamEvent>>,
             ) -> Result<String, String> {
                 Err("backend offline".into())
             }
