@@ -944,17 +944,24 @@ mod tests {
     }
 
     #[tokio::test]
+    #[tokio::test]
     async fn inference_creation_requires_exact_approval_and_holds_resources() {
         let (controller, runtime, _permissions, permission_path, audit_path) = setup();
         let profile = inference_profile();
-        let request = controller
+        let model_root = path("managed-models-root");
+        let model_paths = crate::storage::AppPaths::under(model_root.join("app")).unwrap();
+        let model_storage = crate::storage::AppStorage::open(&model_paths).unwrap();
+        let model_manager =
+            crate::model_manager::ModelManager::new(model_paths, model_storage.clone());
+
+        let mismatch_request = controller
             .request_inference_create("controller-test", &profile, 60_000)
             .unwrap();
-        assert!(runtime.calls.lock().unwrap().is_empty());
+        assert!(controller.approve(&mismatch_request.id, "local_operator").unwrap());
         assert!(matches!(
             controller
                 .execute_inference_create(
-                    &request.id,
+                    &mismatch_request.id,
                     "controller-test",
                     &crate::workload::WorkloadProfile {
                         cpu_millis: 1_000,
@@ -965,13 +972,12 @@ mod tests {
                 .await,
             Err(ControllerError::ApprovalMismatch)
         ));
-        assert!(controller.approve(&request.id, "local_operator").unwrap());
+        assert!(runtime.calls.lock().unwrap().is_empty());
 
-        let model_root = path("managed-models-root");
-        let model_paths = crate::storage::AppPaths::under(model_root.join("app")).unwrap();
-        let model_storage = crate::storage::AppStorage::open(&model_paths).unwrap();
-        let model_manager =
-            crate::model_manager::ModelManager::new(model_paths, model_storage.clone());
+        let request = controller
+            .request_inference_create("controller-test", &profile, 60_000)
+            .unwrap();
+        assert!(controller.approve(&request.id, "local_operator").unwrap());
         let container_id = controller
             .execute_inference_create(&request.id, "controller-test", &profile, &model_manager)
             .await
