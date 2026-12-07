@@ -1038,6 +1038,7 @@ mod tests {
 
     #[tokio::test]
     async fn router_enforces_pairing_bearer_auth_and_csrf_for_chat_routes() {
+        use std::fs;
         use tower::ServiceExt;
 
         struct TestBackend;
