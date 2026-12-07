@@ -120,20 +120,25 @@ mod tests {
     #[test]
     fn loads_absolute_executable_overrides() {
         let path = temp_file("valid");
-        fs::write(
-            &path,
-            r#"{"docker_executable":"/opt/docker/bin/docker","podman_executable":"/opt/podman/bin/podman"}"#,
-        )
-        .unwrap();
+        let docker = std::env::temp_dir().join(if cfg!(windows) {
+            "docker.exe"
+        } else {
+            "docker"
+        });
+        let podman = std::env::temp_dir().join(if cfg!(windows) {
+            "podman.exe"
+        } else {
+            "podman"
+        });
+        let contents = serde_json::json!({
+            "docker_executable": docker,
+            "podman_executable": podman,
+        });
+        fs::write(&path, serde_json::to_vec(&contents).unwrap()).unwrap();
+
         let config = RuntimeConfig::load(&path).unwrap();
-        assert_eq!(
-            config.docker_executable,
-            Some(PathBuf::from("/opt/docker/bin/docker"))
-        );
-        assert_eq!(
-            config.podman_executable,
-            Some(PathBuf::from("/opt/podman/bin/podman"))
-        );
+        assert_eq!(config.docker_executable, Some(docker));
+        assert_eq!(config.podman_executable, Some(podman));
         fs::remove_file(path).unwrap();
     }
 
