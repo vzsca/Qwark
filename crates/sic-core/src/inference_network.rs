@@ -174,9 +174,10 @@ mod tests {
         let args = create_network_args(COMPONENT, APPROVAL).unwrap();
         assert!(args.iter().any(|arg| arg == "--driver=bridge"));
         assert!(args.iter().any(|arg| arg == "--internal"));
-        assert!(args.iter().any(|arg| {
-            arg == "--opt=com.docker.network.bridge.gateway_mode_ipv4=isolated"
-        }));
+        assert!(
+            args.iter()
+                .any(|arg| { arg == "--opt=com.docker.network.bridge.gateway_mode_ipv4=isolated" })
+        );
         assert!(!args.iter().any(|arg| arg == "--attachable"));
         assert_eq!(args.last().unwrap(), &network_name(APPROVAL).unwrap());
     }
