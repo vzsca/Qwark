@@ -1250,10 +1250,7 @@ mod tests {
                     .method("DELETE")
                     .uri("/v1/chat/requests/request-test")
                     .header(header::HOST, "127.0.0.1:4317")
-                    .header(
-                        header::AUTHORIZATION,
-                        format!("Bearer {token}"),
-                    )
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
                     .body(Body::empty())
                     .unwrap(),
             )
