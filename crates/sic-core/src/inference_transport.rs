@@ -41,10 +41,9 @@ pub fn endpoint_from_inspect_json(output: &str) -> Result<String, InferenceTrans
     let host = container
         .get("HostConfig")
         .ok_or(InferenceTransportError::MissingField("HostConfig"))?;
-    let network_mode = host
-        .get("NetworkMode")
-        .and_then(Value::as_str)
-        .ok_or(InferenceTransportError::MissingField("HostConfig.NetworkMode"))?;
+    let network_mode = host.get("NetworkMode").and_then(Value::as_str).ok_or(
+        InferenceTransportError::MissingField("HostConfig.NetworkMode"),
+    )?;
     if network_mode == "host"
         || network_mode == "none"
         || network_mode.starts_with("container:")
@@ -55,7 +54,9 @@ pub fn endpoint_from_inspect_json(output: &str) -> Result<String, InferenceTrans
 
     let host_bindings = host
         .get("PortBindings")
-        .ok_or(InferenceTransportError::MissingField("HostConfig.PortBindings"))?;
+        .ok_or(InferenceTransportError::MissingField(
+            "HostConfig.PortBindings",
+        ))?;
     let settings = container
         .get("NetworkSettings")
         .ok_or(InferenceTransportError::MissingField("NetworkSettings"))?;
