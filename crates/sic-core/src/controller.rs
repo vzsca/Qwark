@@ -578,6 +578,7 @@ mod tests {
                 health: RuntimeHealth::Available,
                 capabilities: self.capabilities(),
                 detail: None,
+                diagnostic: None,
             })
         }
     }
