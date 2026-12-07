@@ -76,11 +76,11 @@ impl ComponentManager {
         &self.root
     }
 
-    /// Serializes package installation and removal across SIC processes.
+    /// Serializes package installation and removal across Qwark processes.
     /// The lock file lives inside the canonical component root and is never
     /// interpreted as an installed component.
     fn acquire_root_lock(root: &Path) -> Result<File, ComponentManagerError> {
-        let lock_path = root.join(".sic-manager.lock");
+        let lock_path = root.join(".qwark-manager.lock");
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
@@ -509,7 +509,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!("sic-{label}-{}-{nonce}", std::process::id()))
+        std::env::temp_dir().join(format!("qwark-{label}-{}-{nonce}", std::process::id()))
     }
 
     fn write_package(root: &Path, id: &str, dependencies: &[&str]) -> PathBuf {
@@ -528,7 +528,7 @@ mod tests {
             )
         };
         let manifest = format!(
-            "api_version: sic/v1\nid: {id}\nname: {id}\nversion: 0.1.0\ndescription: test\nkind: tool\nruntime: remote\npermissions: []\ndependencies: {deps}\n"
+            "api_version: qwark/v1\nid: {id}\nname: {id}\nversion: 0.1.0\ndescription: test\nkind: tool\nruntime: remote\npermissions: []\ndependencies: {deps}\n"
         );
         fs::write(package.join("component.yaml"), manifest).unwrap();
         package
