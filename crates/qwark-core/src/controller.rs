@@ -158,7 +158,7 @@ impl RuntimeController {
                 continue;
             }
 
-            let lease = self.resources.reserve(ResourceRequest {
+            let lease = self.resources.restore(ResourceRequest {
                 component_id: record.component_id.clone(),
                 resources: record.resources,
             })?;
