@@ -91,24 +91,24 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
                 "list" => {
                     return Err(invalid(
                         "invalid arguments for models list",
-                        "qwark-core models list [--help]",
+                        "qwark models list [--help]",
                     ));
                 }
                 "remove" => {
                     return Err(invalid(
                         "invalid arguments for models remove",
-                        "qwark-core models remove <model-id>",
+                        "qwark models remove <model-id>",
                     ));
                 }
                 "import" => {
                     return Err(invalid(
                         "invalid arguments for models import",
-                        "qwark-core models import <file.gguf> <display-name> [--license <license>]",
+                        "qwark models import <file.gguf> <display-name> [--license <license>]",
                     ));
                 }
                 other => {
                     return Err(format!(
-                        "unknown models command '{other}'. Run 'qwark-core models --help'."
+                        "unknown models command '{other}'. Run 'qwark models --help'."
                     ));
                 }
             };
@@ -138,36 +138,36 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
                 "list" => {
                     return Err(invalid(
                         "invalid arguments for components list",
-                        "qwark-core components list [--help]",
+                        "qwark components list [--help]",
                     ));
                 }
                 "install" => {
                     return Err(invalid(
                         "invalid arguments for components install",
-                        "qwark-core components install <package-directory>",
+                        "qwark components install <package-directory>",
                     ));
                 }
                 "uninstall" => {
                     return Err(invalid(
                         "invalid arguments for components uninstall",
-                        "qwark-core components uninstall <component-id>",
+                        "qwark components uninstall <component-id>",
                     ));
                 }
                 "order" => {
                     return Err(invalid(
                         "invalid arguments for components order",
-                        "qwark-core components order",
+                        "qwark components order",
                     ));
                 }
                 other => {
                     return Err(format!(
-                        "unknown components command '{other}'. Run 'qwark-core components --help'."
+                        "unknown components command '{other}'. Run 'qwark components --help'."
                     ));
                 }
             };
             Ok(CliCommand::Components(command))
         }
-        Some(other) => Err(format!("unknown command '{other}'. Run 'qwark-core --help'.")),
+        Some(other) => Err(format!("unknown command '{other}'. Run 'qwark --help'.")),
     }
 }
 
@@ -176,11 +176,11 @@ fn print_help() {
         "Software IA Container
 
 Usage:
-  qwark-core                         Start the local core API
-  qwark-core components <command>    Manage installed components
-  qwark-core models <command>        Manage local GGUF models
-  qwark-core --help                  Show this help
-  qwark-core --version               Show the version
+  qwark                         Start the local core API
+  qwark components <command>    Manage installed components
+  qwark models <command>        Manage local GGUF models
+  qwark --help                  Show this help
+  qwark --version               Show the version
 
 Model commands:
   models list
@@ -242,11 +242,11 @@ fn run_models(command: ModelsCommand) -> Result<(), Box<dyn Error>> {
     match command {
         ModelsCommand::Help => println!(
             "Usage:
-  qwark-core models list
-  qwark-core models import <file.gguf> <display-name> [--license <license>]
-  qwark-core models remove <model-id>
+  qwark models list
+  qwark models import <file.gguf> <display-name> [--license <license>]
+  qwark models remove <model-id>
 
-Run 'qwark-core --help' for global options."
+Run 'qwark --help' for global options."
         ),
         ModelsCommand::List => {
             let paths = AppPaths::resolve()?;
@@ -299,10 +299,10 @@ fn run_components(command: ComponentsCommand) -> Result<(), Box<dyn Error>> {
         ComponentsCommand::Help => {
             println!(
                 "Usage:
-  qwark-core components list
-  qwark-core components install <package-directory>
-  qwark-core components uninstall <component-id>
-  qwark-core components order"
+  qwark components list
+  qwark components install <package-directory>
+  qwark components uninstall <component-id>
+  qwark components order"
             );
         }
         ComponentsCommand::List => {
@@ -354,7 +354,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     match parse_args(&args).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))? {
         CliCommand::Help => print_help(),
-        CliCommand::Version => println!("qwark-core {}", env!("CARGO_PKG_VERSION")),
+        CliCommand::Version => println!("qwark {}", env!("CARGO_PKG_VERSION")),
         CliCommand::Components(command) => run_components(command)?,
         CliCommand::Models(command) => run_models(command)?,
         CliCommand::Serve => {
@@ -436,7 +436,7 @@ async fn main() -> ExitCode {
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("qwark-core: {error}");
+            eprintln!("qwark: {error}");
             ExitCode::FAILURE
         }
     }
@@ -553,12 +553,12 @@ mod tests {
         let missing_import_name = parse_args(&args(&["models", "import", "model.gguf"]))
             .err()
             .expect("missing import name must be rejected");
-        assert!(missing_import_name.contains("qwark-core models import <file.gguf> <display-name>"));
+        assert!(missing_import_name.contains("qwark models import <file.gguf> <display-name>"));
 
         let extra_list_argument = parse_args(&args(&["models", "list", "extra"]))
             .err()
             .expect("extra list argument must be rejected");
-        assert!(extra_list_argument.contains("qwark-core models list [--help]"));
+        assert!(extra_list_argument.contains("qwark models list [--help]"));
 
         assert!(parse_args(&args(&["models", "unknown"])).is_err());
     }
