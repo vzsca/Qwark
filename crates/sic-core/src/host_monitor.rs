@@ -1,0 +1,103 @@
+use serde::Serialize;
+use sysinfo::{Disks, System};
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DiskResourceSnapshot {
+    pub name: String,
+    pub mount_point: String,
+    pub filesystem: String,
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+    pub used_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct HostResourceSnapshot {
+    pub cpu_logical_threads: usize,
+    pub cpu_physical_cores: Option<usize>,
+    pub memory_total_bytes: u64,
+    pub memory_used_bytes: u64,
+    pub memory_available_bytes: u64,
+    pub disks: Vec<DiskResourceSnapshot>,
+    pub gpu: GpuResourceSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct GpuResourceSnapshot {
+    pub detected: bool,
+    pub telemetry_available: bool,
+    pub note: &'static str,
+}
+
+/// Provider boundary allows the API to use another collector or a test double.
+pub trait HostResourceProvider: Send + Sync {
+    fn snapshot(&self) -> HostResourceSnapshot;
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemHostResourceProvider;
+
+impl HostResourceProvider for SystemHostResourceProvider {
+    fn snapshot(&self) -> HostResourceSnapshot {
+        let mut system = System::new_all();
+        system.refresh_all();
+
+        let disks = Disks::new_with_refreshed_list()
+            .iter()
+            .map(|disk| {
+                let total_bytes = disk.total_space();
+                let available_bytes = disk.available_space();
+                DiskResourceSnapshot {
+                    name: disk.name().to_string_lossy().into_owned(),
+                    mount_point: disk.mount_point().to_string_lossy().into_owned(),
+                    filesystem: disk.file_system().to_string_lossy().into_owned(),
+                    total_bytes,
+                    available_bytes,
+                    used_bytes: total_bytes.saturating_sub(available_bytes),
+                }
+            })
+            .collect();
+
+        HostResourceSnapshot {
+            cpu_logical_threads: system.cpus().len(),
+            cpu_physical_cores: System::physical_core_count(),
+            memory_total_bytes: system.total_memory(),
+            memory_used_bytes: system.used_memory(),
+            memory_available_bytes: system.available_memory(),
+            disks,
+            gpu: GpuResourceSnapshot {
+                detected: false,
+                telemetry_available: false,
+                note: "GPU detection and VRAM telemetry are not implemented by this collector.",
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_snapshot_reports_consistent_memory_and_disk_values() {
+        let snapshot = SystemHostResourceProvider.snapshot();
+        assert!(snapshot.cpu_logical_threads > 0);
+        assert!(snapshot.memory_total_bytes > 0);
+        assert!(snapshot.memory_used_bytes <= snapshot.memory_total_bytes);
+        assert!(snapshot.memory_available_bytes <= snapshot.memory_total_bytes);
+        for disk in snapshot.disks {
+            assert!(disk.available_bytes <= disk.total_bytes);
+            assert_eq!(
+                disk.used_bytes,
+                disk.total_bytes.saturating_sub(disk.available_bytes)
+            );
+        }
+    }
+
+    #[test]
+    fn gpu_telemetry_is_never_claimed_without_a_collector() {
+        let snapshot = SystemHostResourceProvider.snapshot();
+        assert!(!snapshot.gpu.detected);
+        assert!(!snapshot.gpu.telemetry_available);
+    }
+}
