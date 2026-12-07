@@ -233,10 +233,8 @@ impl ApprovalQueue {
             Some(id.to_owned()),
             "Approved action ticket consumed once by the caller",
         )?)?;
-        let record = pending.remove(id).expect("record was checked above");
-        let approved_by = record
-            .approved_by
-            .expect("approved actor was checked above");
+        let Some(record) = pending.remove(id) else { return Ok(None) };
+        let Some(approved_by) = record.approved_by else { return Ok(None) };
         Ok(Some(ApprovedAction {
             approval: record.approval,
             approved_by,
@@ -245,11 +243,12 @@ impl ApprovalQueue {
     }
 
     pub(crate) fn list_pending(&self) -> Result<Vec<PendingApproval>, ApprovalError> {
-        let pending = self
+        let mut pending = self
             .pending
             .lock()
             .map_err(|_| ApprovalError::LockPoisoned)?;
         let now = Instant::now();
+        pending.retain(|_, record| now < record.expires_at);
         Ok(pending
             .values()
             .filter(|record| {
