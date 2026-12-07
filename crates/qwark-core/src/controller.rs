@@ -965,6 +965,7 @@ mod tests {
     #[derive(Default)]
     struct FakeRuntime {
         calls: Mutex<Vec<String>>,
+        containers: Mutex<Vec<ContainerSummary>>,
     }
 
     #[async_trait]
@@ -994,7 +995,7 @@ mod tests {
             &self,
             _component_id: &str,
         ) -> Result<Vec<ContainerSummary>, RuntimeError> {
-            Ok(Vec::new())
+            Ok(self.containers.lock().unwrap().clone())
         }
 
         async fn create_container(
@@ -1143,6 +1144,67 @@ mod tests {
             published_ports: Vec::new(),
             host_network: false,
         }
+    }
+
+    #[tokio::test]
+    async fn startup_reconciliation_restores_leases_and_discards_missing_containers() {
+        let (controller, runtime, _permissions, _permission_path, _audit_path) = setup();
+        let container_id = "a".repeat(64);
+        runtime.containers.lock().unwrap().push(ContainerSummary {
+            id: container_id.clone(),
+            name: "qwark-inference".into(),
+            state: "running".into(),
+            status: "Up".into(),
+        });
+
+        let paths = crate::storage::AppPaths::under(path("reconcile").with_extension("data"))
+            .unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let resources = crate::resource_manager::ResourceVector {
+            cpu_millis: 1_500,
+            memory_bytes: 1024 * 1024 * 1024,
+            storage_bytes: 0,
+            pids: 128,
+            gpu_memory_bytes: 0,
+        };
+        storage
+            .upsert_managed_container(&ManagedContainerRecord {
+                container_id: container_id.clone(),
+                component_id: "controller-test".into(),
+                model_id: Some("model-test".into()),
+                resources,
+                created_at: String::new(),
+            })
+            .unwrap();
+        storage
+            .upsert_managed_container(&ManagedContainerRecord {
+                container_id: "b".repeat(64),
+                component_id: "controller-test".into(),
+                model_id: None,
+                resources,
+                created_at: String::new(),
+            })
+            .unwrap();
+
+        let controller = controller.with_storage(storage.clone());
+        controller.reconcile_managed_containers().await.unwrap();
+
+        assert!(controller.has_container_lease(&container_id).unwrap());
+        assert_eq!(
+            controller.inference_container_for_model("model-test").unwrap(),
+            Some(container_id)
+        );
+        assert_eq!(
+            controller.inference_endpoint_for_model("model-test").unwrap(),
+            None,
+            "a stale loopback endpoint must not be trusted after a Core restart"
+        );
+        let records = storage.list_managed_containers().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].container_id, "a".repeat(64));
+
+        drop(storage);
+        std::fs::remove_dir_all(paths.root).unwrap();
     }
 
     #[tokio::test]
