@@ -22,11 +22,14 @@ also present in `sic_core::workload`:
 - role-specific data boundaries: Inference can only mount model artifacts
   read-only; Memory can only mount its vault read-write.
 
-These profiles are currently validated policy objects. They are **not yet
-translated into Docker create arguments or connected to the runtime
-controller**. There is no inference container, memory container, private
-application network, encrypted vault, OS-backed key store, service protocol,
-or per-model/per-workspace lifecycle lock in the running application yet.
+These profiles are currently validated policy objects. The model manager
+also exposes a Core-owned, canonicalized model-directory resolver that
+rechecks the directory and rejects a replaced symlink before a future bind
+mount. Neither feature is **yet translated into Docker create arguments or
+connected to the runtime controller**. There is no inference container, memory
+container, private application network, encrypted vault, OS-backed key store,
+service protocol, or per-model/per-workspace lifecycle lock in the running
+application yet.
 Do not interpret the target architecture below as a claim that those features
 are already operational.
 
