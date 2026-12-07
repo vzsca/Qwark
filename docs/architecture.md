@@ -64,5 +64,6 @@ The server binds to `127.0.0.1:4317` only. Component data is resolved relative t
 
 - `GET /health`: service health.
 - `GET /v1/components`: discovered and validated component manifests.
+- `GET /v1/host/resources`: current host CPU topology, memory and mounted-disk snapshot.
 
-Lifecycle and installation methods are deliberately not exposed through HTTP yet. The local API remains read-only until authentication, request-origin protection, confirmation flows and audit logging are designed.
+The router rejects non-loopback Host and Origin headers, limits request bodies to 16 KiB, caps concurrent requests at 32 and applies a 10-second handler timeout. The API remains read-only and unauthenticated; do not add mutation endpoints before implementing authenticated operator capabilities and CSRF/request-origin controls.
