@@ -741,6 +741,88 @@ impl DockerRuntime {
         Ok(args)
     }
 
+    /// Create a stopped Inference container and verify its effective
+    /// configuration before returning its ID to the controller. It never
+    /// starts the workload; starting remains a separate approved operation.
+    #[allow(dead_code)]
+    pub(crate) async fn create_inference_container(
+        &self,
+        profile: &crate::workload::WorkloadProfile,
+        model_directory: &Path,
+        permissions: &PermissionSet,
+        component_id: &str,
+        approval_id: &str,
+    ) -> Result<String, RuntimeError> {
+        Self::require_container_permission(permissions)?;
+        if !crate::manifest::valid_id(component_id) || !valid_approval_id(approval_id) {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "invalid component or approval identifier".into(),
+            ));
+        }
+        let args =
+            Self::build_inference_workload_args(profile, model_directory, component_id, approval_id)?;
+        let id = match self.run(&args).await {
+            Ok(output) => {
+                let id = output.trim();
+                Self::validate_container_id(id)?;
+                id.to_owned()
+            }
+            Err(RuntimeError::Timeout) => {
+                // A daemon may have completed create after the CLI timeout.
+                // Recover only the unique container bearing this one-time ticket.
+                let output = self
+                    .run(&[
+                        "ps".into(),
+                        "-aq".into(),
+                        "--no-trunc".into(),
+                        "--filter".into(),
+                        format!("label=sic.approval={approval_id}"),
+                    ])
+                    .await?;
+                let ids: Vec<_> = output.lines().map(str::trim).filter(|id| !id.is_empty()).collect();
+                if ids.len() != 1 {
+                    return Err(RuntimeError::Operation(
+                        "timed-out inference creation could not be recovered uniquely".into(),
+                    ));
+                }
+                Self::validate_container_id(ids[0])?;
+                ids[0].to_owned()
+            }
+            Err(error) => return Err(error),
+        };
+
+        let inspect = self
+            .run(&["inspect".into(), "--type=container".into(), id.clone()])
+            .await;
+        let verification = match inspect {
+            Ok(output) => Self::validate_inference_inspect(
+                &output,
+                profile,
+                model_directory,
+                component_id,
+                approval_id,
+            ),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = verification {
+            // The container is still stopped. Remove it only through the
+            // existing ownership-checked path; never force-remove it.
+            if let Err(cleanup_error) = self
+                .remove_container(&id, permissions, component_id)
+                .await
+            {
+                tracing::error!(
+                    component = %component_id,
+                    container = %id,
+                    error = %cleanup_error,
+                    "Rejected inference container could not be cleaned up"
+                );
+            }
+            return Err(error);
+        }
+        Ok(id)
+    }
+
     /// Validate Docker's effective configuration after creation. This is
     /// deliberately separate from argument generation so a future lifecycle
     /// path can fail closed if the daemon normalizes or ignores a setting.
