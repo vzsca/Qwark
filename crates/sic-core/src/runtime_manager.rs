@@ -31,6 +31,7 @@ impl RuntimeManager {
                 .iter()
                 .find(|status| status.kind == adapter.kind())?;
             (status.health == RuntimeHealth::Available
+                && status.capabilities.container_lifecycle
                 && status.capabilities.satisfies(requirements))
             .then(|| adapter.kind())
         })
@@ -190,6 +191,13 @@ mod tests {
         assert_eq!(
             manager.select(&statuses, RuntimeRequirements::default()),
             Some(RuntimeKind::Docker)
+        );
+
+        let mut docker_unavailable = statuses;
+        docker_unavailable[0].health = RuntimeHealth::Unavailable;
+        assert_eq!(
+            manager.select(&docker_unavailable, RuntimeRequirements::default()),
+            None
         );
     }
 }
