@@ -1185,7 +1185,9 @@ mod tests {
         assert_eq!(*runtime.calls.lock().unwrap(), vec!["start"]);
         assert_eq!(
             controller
-                .inference_endpoint("0000000000000000000000000000000000000000000000000000000000000000")
+                .inference_endpoint(
+                    "0000000000000000000000000000000000000000000000000000000000000000"
+                )
                 .unwrap()
                 .as_deref(),
             Some("http://127.0.0.1:49152")
