@@ -40,6 +40,7 @@ pub struct PendingApproval {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApprovedAction {
     pub approval: PendingApproval,
+    pub approved_by: String,
     /// The exact payload captured when approval was requested. Callers must execute
     /// this stored value, never a replacement payload supplied after approval.
     pub payload: Value,
@@ -230,8 +231,12 @@ impl ApprovalQueue {
             "Approved action ticket consumed once by the caller",
         )?)?;
         let record = pending.remove(id).expect("record was checked above");
+        let approved_by = record
+            .approved_by
+            .expect("approved actor was checked above");
         Ok(Some(ApprovedAction {
             approval: record.approval,
+            approved_by,
             payload: record.payload,
         }))
     }
