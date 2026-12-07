@@ -3,7 +3,7 @@ use super::ApiState;
 use axum::{
     Router,
     extract::Path,
-    http::{header, StatusCode},
+    http::{StatusCode, header},
     response::{Html, IntoResponse, Response},
     routing::get,
 };
