@@ -45,72 +45,125 @@ enum ComponentsCommand {
     Order,
 }
 
+fn is_help(value: &str) -> bool {
+    matches!(value, "--help" | "-h" | "help")
+}
+
 fn parse_args(args: &[String]) -> Result<CliCommand, String> {
+    let invalid = |message: &str, usage: &str| format!("{message}\nUsage: {usage}");
+
     match args.first().map(String::as_str) {
         None => Ok(CliCommand::Serve),
-        Some("--help" | "-h" | "help") => Ok(CliCommand::Help),
+        Some("--help" | "-h" | "help") if args.len() == 1 => Ok(CliCommand::Help),
+        Some("--help" | "-h" | "help") => Err("help does not accept additional arguments".into()),
         Some("--version" | "-V" | "version") if args.len() == 1 => Ok(CliCommand::Version),
         Some("--version" | "-V" | "version") => {
             Err("version does not accept additional arguments".into())
         }
         Some("models") => {
-            let command = match args.get(1).map(String::as_str) {
-                None => ModelsCommand::Help,
-                Some("--help" | "-h" | "help") if args.len() == 2 => ModelsCommand::Help,
-                Some("list") if args.len() == 2 => ModelsCommand::List,
-                Some("remove") if args.len() == 3 => ModelsCommand::Remove(args[2].clone()),
-                Some("import") if args.len() == 4 => ModelsCommand::Import {
+            let Some(subcommand) = args.get(1).map(String::as_str) else {
+                return Ok(CliCommand::Models(ModelsCommand::Help));
+            };
+            if is_help(subcommand) {
+                return if args.len() == 2 {
+                    Ok(CliCommand::Models(ModelsCommand::Help))
+                } else {
+                    Err("models help does not accept additional arguments".into())
+                };
+            }
+
+            let command = match subcommand {
+                "list" if args.len() == 2 => ModelsCommand::List,
+                "list" if args.len() == 3 && is_help(&args[2]) => ModelsCommand::Help,
+                "remove" if args.len() == 3 && is_help(&args[2]) => ModelsCommand::Help,
+                "remove" if args.len() == 3 => ModelsCommand::Remove(args[2].clone()),
+                "import" if args.len() == 3 && is_help(&args[2]) => ModelsCommand::Help,
+                "import" if args.len() == 4 => ModelsCommand::Import {
                     source: args[2].clone(),
                     name: args[3].clone(),
                     license: None,
                 },
-                Some("import") if args.len() == 6 && args[4] == "--license" => {
+                "import" if args.len() == 6 && args[4] == "--license" => {
                     ModelsCommand::Import {
                         source: args[2].clone(),
                         name: args[3].clone(),
                         license: Some(args[5].clone()),
                     }
                 }
-                Some("list" | "remove" | "import") => {
-                    return Err("invalid arguments for models command".into());
+                "list" => {
+                    return Err(invalid(
+                        "invalid arguments for models list",
+                        "sic-core models list [--help]",
+                    ));
                 }
-                Some(other) => return Err(format!("unknown models command '{other}'")),
+                "remove" => {
+                    return Err(invalid(
+                        "invalid arguments for models remove",
+                        "sic-core models remove <model-id>",
+                    ));
+                }
+                "import" => {
+                    return Err(invalid(
+                        "invalid arguments for models import",
+                        "sic-core models import <file.gguf> <display-name> [--license <license>]",
+                    ));
+                }
+                other => return Err(format!("unknown models command '{other}'. Run 'sic-core models --help'.")),
             };
             Ok(CliCommand::Models(command))
         }
         Some("components") => {
-            let command = match args.get(1).map(String::as_str) {
-                None => ComponentsCommand::Help,
-                Some("--help" | "-h" | "help") if args.len() == 2 => ComponentsCommand::Help,
-                Some("list") if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") => {
-                    ComponentsCommand::Help
-                }
-                Some("list") if args.len() == 2 => ComponentsCommand::List,
-                Some("install")
-                    if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") =>
-                {
-                    ComponentsCommand::Help
-                }
-                Some("install") if args.len() == 3 => ComponentsCommand::Install(args[2].clone()),
-                Some("uninstall")
-                    if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") =>
-                {
-                    ComponentsCommand::Help
-                }
-                Some("uninstall") if args.len() == 3 => {
+            let Some(subcommand) = args.get(1).map(String::as_str) else {
+                return Ok(CliCommand::Components(ComponentsCommand::Help));
+            };
+            if is_help(subcommand) {
+                return if args.len() == 2 {
+                    Ok(CliCommand::Components(ComponentsCommand::Help))
+                } else {
+                    Err("components help does not accept additional arguments".into())
+                };
+            }
+
+            let command = match subcommand {
+                "list" if args.len() == 2 => ComponentsCommand::List,
+                "list" if args.len() == 3 && is_help(&args[2]) => ComponentsCommand::Help,
+                "install" if args.len() == 3 && is_help(&args[2]) => ComponentsCommand::Help,
+                "install" if args.len() == 3 => ComponentsCommand::Install(args[2].clone()),
+                "uninstall" if args.len() == 3 && is_help(&args[2]) => ComponentsCommand::Help,
+                "uninstall" if args.len() == 3 => {
                     ComponentsCommand::Uninstall(args[2].clone())
                 }
-                Some("order") if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") => {
-                    ComponentsCommand::Help
+                "order" if args.len() == 2 => ComponentsCommand::Order,
+                "order" if args.len() == 3 && is_help(&args[2]) => ComponentsCommand::Help,
+                "list" => {
+                    return Err(invalid(
+                        "invalid arguments for components list",
+                        "sic-core components list [--help]",
+                    ));
                 }
-                Some("order") if args.len() == 2 => ComponentsCommand::Order,
-                Some("list" | "install" | "uninstall" | "order") => {
-                    return Err("invalid number of arguments for components command".into());
+                "install" => {
+                    return Err(invalid(
+                        "invalid arguments for components install",
+                        "sic-core components install <package-directory>",
+                    ));
                 }
-                Some("--help" | "-h" | "help") => {
-                    return Err("help does not accept additional arguments".into());
+                "uninstall" => {
+                    return Err(invalid(
+                        "invalid arguments for components uninstall",
+                        "sic-core components uninstall <component-id>",
+                    ));
                 }
-                Some(other) => return Err(format!("unknown components command '{other}'")),
+                "order" => {
+                    return Err(invalid(
+                        "invalid arguments for components order",
+                        "sic-core components order",
+                    ));
+                }
+                other => {
+                    return Err(format!(
+                        "unknown components command '{other}'. Run 'sic-core components --help'."
+                    ));
+                }
             };
             Ok(CliCommand::Components(command))
         }
@@ -191,10 +244,12 @@ fn run_models(command: ModelsCommand) -> Result<(), Box<dyn Error>> {
     let manager = ModelManager::new(paths, storage);
     match command {
         ModelsCommand::Help => println!(
-            "Usage:\
-  sic-core models list\
-  sic-core models import <file.gguf> <display-name> [--license <license>]\
-  sic-core models remove <model-id>"
+            "Usage:
+  sic-core models list
+  sic-core models import <file.gguf> <display-name> [--license <license>]
+  sic-core models remove <model-id>
+
+Run 'sic-core --help' for global options."
         ),
         ModelsCommand::List => {
             let models = manager.list()?;
