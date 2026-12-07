@@ -782,9 +782,7 @@ impl DockerRuntime {
         let array_contains = |key: &str, expected: &str| {
             host.get(key)
                 .and_then(serde_json::Value::as_array)
-                .is_some_and(|values| {
-                    values.iter().any(|value| value.as_str() == Some(expected))
-                })
+                .is_some_and(|values| values.iter().any(|value| value.as_str() == Some(expected)))
         };
         let mount_source = std::fs::canonicalize(model_directory).map_err(|error| {
             RuntimeError::InvalidContainerSpec(format!(
@@ -801,20 +799,16 @@ impl DockerRuntime {
                 let mut model_mount_count = 0;
                 let only_expected_mounts = mounts.iter().all(|mount| {
                     let mount_type = mount.get("Type").and_then(serde_json::Value::as_str);
-                    let destination = mount
-                        .get("Destination")
-                        .and_then(serde_json::Value::as_str);
+                    let destination = mount.get("Destination").and_then(serde_json::Value::as_str);
                     if mount_type == Some("bind") && destination == Some("/models") {
                         model_mount_count += 1;
                         mount.get("Source").and_then(serde_json::Value::as_str)
                             == Some(mount_source)
-                            && mount.get("RW").and_then(serde_json::Value::as_bool)
-                                == Some(false)
+                            && mount.get("RW").and_then(serde_json::Value::as_bool) == Some(false)
                     } else {
                         mount_type == Some("tmpfs")
                             && destination == Some("/tmp")
-                            && mount.get("RW").and_then(serde_json::Value::as_bool)
-                                == Some(true)
+                            && mount.get("RW").and_then(serde_json::Value::as_bool) == Some(true)
                     }
                 });
                 only_expected_mounts && model_mount_count == 1
