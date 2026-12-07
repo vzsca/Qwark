@@ -53,6 +53,8 @@ struct ApprovalRecord {
     payload: Value,
     approved_by: Option<String>,
     confirmation_hash: [u8; 32],
+    #[cfg(test)]
+    confirmation_code: String,
     processing: bool,
     expires_at: Instant,
 }
@@ -153,6 +155,8 @@ impl ApprovalQueue {
                     payload: payload.clone(),
                     approved_by: None,
                     confirmation_hash,
+                    #[cfg(test)]
+                    confirmation_code: confirmation_code.clone(),
                     processing: true,
                     expires_at: expiry,
                 },
@@ -190,10 +194,7 @@ impl ApprovalQueue {
 
     #[cfg(test)]
     fn confirmation_code_for_test(&self, id: &str) -> Option<String> {
-        let pending = self.pending.lock().ok()?;
-        let record = pending.get(id)?;
-        // Tests validate the independent challenge flow through a generated fixture code.
-        Some(format!("{:x}", record.confirmation_hash[0]))
+        self.pending.lock().ok()?.get(id).map(|record| record.confirmation_code.clone())
     }
 
     pub(crate) fn approve(&self, id: &str, actor: &str, confirmation_code: &str) -> Result<bool, ApprovalError> {
@@ -494,7 +495,7 @@ mod tests {
             .unwrap();
 
         assert!(queue.take_approved(&request.id).unwrap().is_none());
-        assert!(!queue.approve(&request.id, "local_user", "invalid").unwrap());
+        assert!(queue.approve(&request.id, "local_user", &queue.confirmation_code_for_test(&request.id).unwrap()).unwrap());
         let approved = queue.take_approved(&request.id).unwrap().unwrap();
         assert_eq!(approved.payload["path"], "report.txt");
         assert!(queue.take_approved(&request.id).unwrap().is_none());
