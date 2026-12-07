@@ -444,6 +444,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn openai_backend_handles_crlf_multiline_events_and_ignored_fields() {
+        let body = concat!(
+            ": keepalive\\r\\n",
+            "event: message\\r\\n",
+            "id: 42\\r\\n",
+            "data: {\\"choices\\":[{\\"delta\\":\\r\\n",
+            "data: {\\"content\\":\\"Hello over CRLF\\"}}]}\\r\\n",
+            "\\r\\n",
+            "data: [DONE]\\r\\n",
+            "\\r\\n"
+        );
+        let response = format!(
+            "HTTP/1.1 200 OK\\r\\nContent-Type: text/event-stream\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n{body}",
+            body.len()
+        );
+        let endpoint = serve_one_response(response).await;
+        let backend = LocalOpenAiBackend::with_timeout(&endpoint, Duration::from_secs(2)).unwrap();
+        let model = ModelRecord {
+            id: "test-model".into(),
+            name: "Test model".into(),
+            format: "gguf".into(),
+            relative_path: "test-model.gguf".into(),
+            size_bytes: 1,
+            sha256: None,
+            license: None,
+            created_at: String::new(),
+        };
+        let context = [Message {
+            id: "message-1".into(),
+            conversation_id: "conversation-1".into(),
+            sequence: 1,
+            role: "user".into(),
+            content: "Hello".into(),
+            created_at: String::new(),
+        }];
+
+        let response = backend.generate(&model, &context, None).await.unwrap();
+        assert_eq!(response, "Hello over CRLF");
+    }
+
+    #[tokio::test]
     async fn openai_backend_rejects_streams_without_done_terminator() {
         let body = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
         let response = format!(
