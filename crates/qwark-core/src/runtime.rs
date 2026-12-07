@@ -1837,6 +1837,54 @@ mod tests {
             )
             .is_err()
         );
+
+        // Every runtime constraint is checked against Docker's effective
+        // inspect data, not merely assumed from the create arguments.
+        for weakened_setting in [
+            "tmpfs",
+            "nofile",
+            "restart",
+            "logs",
+            "model-path",
+        ] {
+            let mut candidate: serde_json::Value =
+                serde_json::from_str(&inspect).expect("valid inspect fixture");
+            match weakened_setting {
+                "tmpfs" => {
+                    candidate[0]["HostConfig"]["Tmpfs"]["/tmp"] =
+                        serde_json::json!("rw,nosuid,nodev,size=64m");
+                }
+                "nofile" => {
+                    candidate[0]["HostConfig"]["Ulimits"][0]["Soft"] =
+                        serde_json::json!(4096);
+                }
+                "restart" => {
+                    candidate[0]["HostConfig"]["RestartPolicy"]["Name"] =
+                        serde_json::json!("always");
+                }
+                "logs" => {
+                    candidate[0]["HostConfig"]["LogConfig"]["Config"]["max-size"] =
+                        serde_json::json!("100m");
+                }
+                "model-path" => {
+                    candidate[0]["Config"]["Env"] = serde_json::json!([]);
+                }
+                _ => unreachable!(),
+            }
+            assert!(
+                DockerRuntime::validate_inference_inspect(
+                    &candidate.to_string(),
+                    &profile,
+                    &canonical,
+                    "test-component",
+                    "ap-0123456789abcdef0123456789abcdef",
+                    "qwark-inf-ap-0123456789abcdef0123456789abcdef",
+                )
+                .is_err(),
+                "weakened {weakened_setting} must be rejected"
+            );
+        }
+
         std::fs::remove_file(model_path).unwrap();
         std::fs::remove_dir_all(directory).unwrap();
     }
