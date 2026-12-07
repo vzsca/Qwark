@@ -35,7 +35,7 @@ pub enum PermissionStoreError {
     Audit(#[from] crate::audit::AuditError),
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct StoreData {
     #[serde(default)]
@@ -215,16 +215,86 @@ impl PermissionStore {
             .map_err(|_| PermissionStoreError::LockPoisoned)?;
         self.reload_locked(&mut data)?;
         let mut candidate = data.clone();
-        let requested = candidate.requested.entry(manifest.id.clone()).or_default();
-        requested.extend(manifest.permissions.iter().cloned());
+        let requested: BTreeSet<_> = manifest.permissions.iter().cloned().collect();
+        candidate
+            .requested
+            .insert(manifest.id.clone(), requested.clone());
+        if let Some(granted) = candidate.granted.get_mut(&manifest.id) {
+            granted.retain(|permission| requested.contains(permission));
+            if granted.is_empty() {
+                candidate.granted.remove(&manifest.id);
+            }
+        }
         self.audit.append(&AuditEvent::new(
             "permission_request_attempted",
             Some(manifest.id.clone()),
             "permission_request",
-            "requested",
+            "synchronized",
             "component",
             None,
-            "Component permission declaration recorded as a request; no grant was created",
+            "Component permission declaration synchronized; grants outside the current request were revoked",
+        )?)?;
+        self.persist(&candidate)?;
+        *data = candidate;
+        Ok(())
+    }
+
+    /// Reconciles persisted requests and grants with the currently installed
+    /// component catalogue. Removed components lose all stored permissions;
+    /// permissions no longer declared by a component are revoked.
+    pub(crate) fn reconcile_components(
+        &self,
+        manifests: &[ComponentManifest],
+    ) -> Result<(), PermissionStoreError> {
+        let mut requested = BTreeMap::new();
+        for manifest in manifests {
+            if !valid_id(&manifest.id) {
+                return Err(PermissionStoreError::InvalidComponentId);
+            }
+            manifest
+                .validate()
+                .map_err(PermissionStoreError::InvalidStore)?;
+            let permissions = manifest.permissions.iter().cloned().collect();
+            if requested.insert(manifest.id.clone(), permissions).is_some() {
+                return Err(PermissionStoreError::InvalidStore(
+                    "component catalogue contains duplicate IDs".into(),
+                ));
+            }
+        }
+
+        let _file_lock = Self::acquire_file_lock(&self.path)?;
+        let mut data = self
+            .data
+            .lock()
+            .map_err(|_| PermissionStoreError::LockPoisoned)?;
+        self.reload_locked(&mut data)?;
+
+        let mut candidate = data.clone();
+        candidate.requested = requested;
+        let current_requests = candidate.requested.clone();
+        candidate.granted.retain(|component_id, granted| {
+            let Some(declared) = current_requests.get(component_id) else {
+                return false;
+            };
+            granted.retain(|permission| declared.contains(permission));
+            !granted.is_empty()
+        });
+
+        if candidate == *data {
+            return Ok(());
+        }
+
+        let component_count = candidate.requested.len();
+        self.audit.append(&AuditEvent::new(
+            "permission_registry_reconciled",
+            None,
+            "permission_reconcile",
+            "synchronized",
+            "local_core",
+            None,
+            format!(
+                "Synchronized permission declarations for {component_count} installed components and removed stale or undeclared grants"
+            ),
         )?)?;
         self.persist(&candidate)?;
         *data = candidate;
@@ -532,6 +602,67 @@ mod tests {
                 .allows(&Permission::Network)
         );
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn reconciliation_removes_permissions_for_uninstalled_components() {
+        let path = test_path();
+        let store = PermissionStore::open(&path).unwrap();
+        let component = manifest();
+        store.request(&component).unwrap();
+        store
+            .approve("demo-tool", Permission::Network)
+            .unwrap();
+
+        store.reconcile_components(&[]).unwrap();
+
+        assert!(
+            !store
+                .permission_set_for("demo-tool")
+                .unwrap()
+                .allows(&Permission::Network)
+        );
+        assert!(store.pending_requests().unwrap().is_empty());
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("audit.jsonl"));
+    }
+
+    #[test]
+    fn reconciliation_revokes_permissions_removed_from_manifest() {
+        let path = test_path();
+        let store = PermissionStore::open(&path).unwrap();
+        let component = manifest();
+        store.request(&component).unwrap();
+        store
+            .approve("demo-tool", Permission::Network)
+            .unwrap();
+
+        let mut updated = component;
+        updated.permissions = vec![Permission::ContainerManagement];
+        store.reconcile_components(&[updated]).unwrap();
+
+        let grants = store.permission_set_for("demo-tool").unwrap();
+        assert!(!grants.allows(&Permission::Network));
+        assert!(!grants.allows(&Permission::ContainerManagement));
+        assert_eq!(
+            store.pending_requests().unwrap()["demo-tool"],
+            vec![Permission::ContainerManagement]
+        );
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("audit.jsonl"));
+    }
+
+    #[test]
+    fn reconciliation_is_idempotent_for_an_unchanged_catalogue() {
+        let path = test_path();
+        let store = PermissionStore::open(&path).unwrap();
+        let component = manifest();
+        store.reconcile_components(std::slice::from_ref(&component)).unwrap();
+        let before = fs::read(&path).unwrap();
+        store.reconcile_components(&[component]).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("audit.jsonl"));
     }
 
     #[test]
