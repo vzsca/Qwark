@@ -29,7 +29,9 @@ jobs:
           toolchain: stable
       - name: Generate and commit Cargo.lock when dependencies changed
         run: |
-          cargo generate-lockfile
+          git checkout HEAD^ -- Cargo.lock
+          cargo check --workspace --all-targets
+          cargo check --workspace --all-targets --locked
           if git diff --quiet -- Cargo.lock; then
             echo "Cargo.lock is already up to date"
             exit 0
