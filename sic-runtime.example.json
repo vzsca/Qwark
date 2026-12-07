@@ -1,4 +1,0 @@
-{
-  "docker_executable": "/usr/bin/docker",
-  "podman_executable": "/usr/bin/podman"
-}
