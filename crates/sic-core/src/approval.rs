@@ -52,13 +52,13 @@ struct ApprovalRecord {
     expires_at: Instant,
 }
 
-pub struct ApprovalQueue {
+pub(crate) struct ApprovalQueue {
     pending: Mutex<BTreeMap<String, ApprovalRecord>>,
     audit: AuditLog,
 }
 
 impl ApprovalQueue {
-    pub fn new(audit: AuditLog) -> Self {
+    pub(crate) fn new(audit: AuditLog) -> Self {
         Self {
             pending: Mutex::new(BTreeMap::new()),
             audit,
@@ -67,7 +67,7 @@ impl ApprovalQueue {
 
     /// Creates an in-memory, expiring approval request. Requests are never auto-approved.
     /// Pending approvals are intentionally discarded when the core process exits.
-    pub fn request(
+    pub(crate) fn request(
         &self,
         component_id: &str,
         permission: Permission,
@@ -125,7 +125,7 @@ impl ApprovalQueue {
         Ok(approval)
     }
 
-    pub fn approve(&self, id: &str, actor: &str) -> Result<bool, ApprovalError> {
+    pub(crate) fn approve(&self, id: &str, actor: &str) -> Result<bool, ApprovalError> {
         if actor.trim().is_empty() || actor.len() > 128 {
             return Err(ApprovalError::InvalidRequest(
                 "invalid approval actor".into(),
@@ -168,7 +168,7 @@ impl ApprovalQueue {
         Ok(true)
     }
 
-    pub fn deny(&self, id: &str, actor: &str) -> Result<bool, ApprovalError> {
+    pub(crate) fn deny(&self, id: &str, actor: &str) -> Result<bool, ApprovalError> {
         if actor.trim().is_empty() || actor.len() > 128 {
             return Err(ApprovalError::InvalidRequest(
                 "invalid approval actor".into(),
@@ -198,7 +198,7 @@ impl ApprovalQueue {
     }
 
     /// Consumes an approved action exactly once. Expired or pending requests return None.
-    pub fn take_approved(&self, id: &str) -> Result<Option<ApprovedAction>, ApprovalError> {
+    pub(crate) fn take_approved(&self, id: &str) -> Result<Option<ApprovedAction>, ApprovalError> {
         let mut pending = self
             .pending
             .lock()
@@ -244,7 +244,7 @@ impl ApprovalQueue {
         }))
     }
 
-    pub fn list_pending(&self) -> Result<Vec<PendingApproval>, ApprovalError> {
+    pub(crate) fn list_pending(&self) -> Result<Vec<PendingApproval>, ApprovalError> {
         let pending = self
             .pending
             .lock()
