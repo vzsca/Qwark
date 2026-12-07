@@ -82,7 +82,23 @@ $("disconnect").addEventListener("click",async()=>{try{await api("/v1/session",{
 $("refresh-chats").addEventListener("click",()=>loadConversations().catch(e=>notice(e.message)));
 document.querySelectorAll("[data-view]").forEach(b=>b.addEventListener("click",()=>showView(b.dataset.view)));
 document.querySelectorAll("[data-prompt]").forEach(b=>b.addEventListener("click",()=>{$("message-input").value=b.dataset.prompt;$("message-input").focus()}));
-$("model-select").addEventListener("change",updateInferenceStatus);
+$("model-select").addEventListener("change",()=>{updateInferenceStatus();renderModels()});
+$("model-import-form").addEventListener("submit",importModel);
+$("refresh-models").addEventListener("click",()=>loadModels().catch(error=>notice(error.message)));
+$("approval-form").addEventListener("submit",async event=>{
+ event.preventDefault();
+ const pending=state.pendingAction;if(!pending)return;
+ const submit=$("approval-submit");submit.disabled=true;$("approval-error").textContent="";
+ try{
+  await api("/v1/approvals/"+encodeURIComponent(pending.approval.id)+"/approve",{method:"POST",body:JSON.stringify({confirmation_code:$("approval-code").value.trim()})});
+  await pending.execute();
+  $("approval-dialog").close();state.pendingAction=null;pending.resolve(true);
+ }catch(error){$("approval-error").textContent=error.message}
+ finally{submit.disabled=false}
+});
+$("approval-cancel").addEventListener("click",()=>{
+ $("approval-dialog").close();const pending=state.pendingAction;state.pendingAction=null;if(pending)pending.resolve(false);
+});
 $("account-menu").addEventListener("click",()=>notice("Qwark currently uses a local operator session. Persistent user accounts and cloud profiles are not implemented yet."));
 $("offer-button").addEventListener("click",()=>notice("Qwark offers and subscription features are not available in this development build."));
 async function start(){connected();try{await Promise.all([loadModels(),loadConversations(),loadSystem()]);if(state.conversations.length)await openConversation(state.conversations[0].id);state.healthTimer=setInterval(()=>loadSystem().catch(()=>{}),10000)}catch(e){notice(e.message)}}
