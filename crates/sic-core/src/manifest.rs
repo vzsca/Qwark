@@ -43,6 +43,84 @@ pub struct ComponentManifest {
     pub dependencies: Vec<String>,
 }
 
+/// Parses and validates a bounded component manifest. YAML anchors and aliases
+/// are intentionally rejected because component manifests do not need graph
+/// references and alias expansion can amplify small inputs.
+pub fn parse_manifest(input: &str) -> Result<ComponentManifest, String> {
+    if input.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err("manifest exceeds the 1 MiB size limit".into());
+    }
+    if contains_yaml_anchor_or_alias(input) {
+        return Err("YAML anchors and aliases are not supported in component manifests".into());
+    }
+    let manifest: ComponentManifest =
+        serde_yaml::from_str(input).map_err(|error| error.to_string())?;
+    manifest.validate()?;
+    Ok(manifest)
+}
+
+fn contains_yaml_anchor_or_alias(input: &str) -> bool {
+    let mut single_quoted = false;
+    let mut double_quoted = false;
+    let mut escaped = false;
+    let mut comment = false;
+    let mut previous = None;
+    let mut chars = input.chars().peekable();
+
+    while let Some(character) = chars.next() {
+        if comment {
+            if character == '\\n' {
+                comment = false;
+                previous = Some(character);
+            }
+            continue;
+        }
+        if double_quoted {
+            if escaped {
+                escaped = false;
+            } else if character == '\\\\' {
+                escaped = true;
+            } else if character == '"' {
+                double_quoted = false;
+            }
+            continue;
+        }
+        if single_quoted {
+            if character == '\'' && chars.peek() == Some(&'\'') {
+                chars.next();
+            } else if character == '\'' {
+                single_quoted = false;
+            }
+            continue;
+        }
+        if character == '"' {
+            double_quoted = true;
+            continue;
+        }
+        if character == '\'' {
+            single_quoted = true;
+            continue;
+        }
+        if character == '#' && previous.is_none_or(char::is_whitespace) {
+            comment = true;
+            continue;
+        }
+        let token_boundary = previous.is_none_or(|value: char| {
+            value.is_whitespace() || matches!(value, '[' | '{' | ':' | ',' | '-')
+        });
+        if token_boundary
+            && matches!(character, '&' | '*')
+            && chars.peek().is_some_and(|next| {
+                next.is_ascii_alphanumeric() || matches!(next, '_' | '-')
+            })
+        {
+            return true;
+        }
+        previous = Some(character);
+    }
+    false
+}
+
 impl ComponentManifest {
     pub fn validate(&self) -> Result<(), String> {
         if self.api_version != MANIFEST_API_VERSION {
@@ -120,6 +198,21 @@ mod tests {
             permissions: vec![Permission::Network],
             dependencies: vec![],
         }
+    }
+
+    #[test]
+    fn rejects_yaml_anchors_and_aliases() {
+        let input = "api_version: sic/v1\nid: sample-tool\nname: Sample\nversion: 0.1.0\ndescription: test\nkind: tool\nruntime: remote\npermissions: &perms [network]\ndependencies: *perms\n";
+        assert!(parse_manifest(input).unwrap_err().contains("anchors and aliases"));
+    }
+
+    #[test]
+    fn allows_anchor_characters_inside_quoted_text_and_comments() {
+        let mut value = sample();
+        value.description = "A * literal & description".into();
+        let yaml = serde_yaml::to_string(&value).unwrap();
+        assert!(parse_manifest(&yaml).is_ok());
+        assert!(!contains_yaml_anchor_or_alias("# &anchor and *alias are comments"));
     }
 
     #[test]
