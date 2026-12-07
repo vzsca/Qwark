@@ -581,6 +581,32 @@ mod tests {
     }
 
     #[test]
+    fn parses_backup_commands_and_rejects_extra_arguments() {
+        assert!(matches!(
+            parse_args(&args(&["backup", "list"])),
+            Ok(CliCommand::Backup(BackupCommand::List))
+        ));
+        assert!(matches!(
+            parse_args(&args(&["backup", "create"])),
+            Ok(CliCommand::Backup(BackupCommand::Create))
+        ));
+        assert!(matches!(
+            parse_args(&args(&["backup", "verify", "backup-123-abcd"])),
+            Ok(CliCommand::Backup(BackupCommand::Verify(_)))
+        ));
+        assert!(matches!(
+            parse_args(&args(&["backup", "restore", "backup-123-abcd"])),
+            Ok(CliCommand::Backup(BackupCommand::Restore(_)))
+        ));
+        assert!(matches!(
+            parse_args(&args(&["backup", "--help"])),
+            Ok(CliCommand::Backup(BackupCommand::Help))
+        ));
+        assert!(parse_args(&args(&["backup", "create", "extra"])).is_err());
+        assert!(parse_args(&args(&["backup", "verify"])).is_err());
+    }
+
+    #[test]
     fn parses_component_commands() {
         assert!(matches!(
             parse_args(&args(&["components", "list"])),
