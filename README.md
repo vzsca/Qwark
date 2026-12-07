@@ -120,7 +120,7 @@ Le logiciel doit s'appuyer sur une couche d'abstraction pour sélectionner le ru
 
 | Runtime | Utilisation envisagée |
 |---|---|
-| **Docker** | Runtime conteneur privilégié ; premier adaptateur Rust en cours d'intégration. |
+| **Docker** | Runtime conteneur privilégié ; premier adaptateur Rust disponible. |
 | **Podman** | Alternative compatible lorsque l'environnement le permet. |
 | **Processus natif** | Pour les composants qui nécessitent un accès local ou ne disposent pas d'une image adaptée ; soumis à des permissions plus strictes. |
 | **Machine virtuelle** | Pour les environnements nécessitant une isolation système renforcée ou un OS différent. |
@@ -188,7 +188,7 @@ L'utilisateur doit pouvoir fixer des limites et arrêter rapidement un modèle o
 
 ## État du projet
 
-Le dépôt est actuellement au stade de la conception. Les technologies et intégrations citées sont des pistes d'architecture, pas des fonctionnalités disponibles.
+Le dépôt contient désormais un premier socle technique. Les technologies et intégrations non marquées comme implémentées restent des pistes d'architecture, pas des fonctionnalités disponibles.
 
 | Élément | État |
 |---|---|
