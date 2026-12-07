@@ -6,7 +6,7 @@ use std::{
 
 use thiserror::Error;
 
-use crate::manifest::ComponentManifest;
+use crate::manifest::{ComponentManifest, MAX_MANIFEST_BYTES};
 
 #[derive(Debug, Clone)]
 pub struct LoadIssue {
@@ -77,12 +77,38 @@ impl Registry {
             let manifest_path = ["component.yaml", "component.yml"]
                 .iter()
                 .map(|name| directory.join(name))
-                .find(|path| path.is_file());
+                .find(|path| path.exists() || path.symlink_metadata().is_ok());
 
             let Some(manifest_path) = manifest_path else {
                 continue;
             };
 
+            let metadata = match fs::symlink_metadata(&manifest_path) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    issues.push(LoadIssue {
+                        path: manifest_path,
+                        message: error.to_string(),
+                    });
+                    continue;
+                }
+            };
+            if !metadata.file_type().is_file() {
+                issues.push(LoadIssue {
+                    path: manifest_path,
+                    message: "manifest must be a regular file; symbolic links are not allowed".into(),
+                });
+                continue;
+            }
+            if metadata.len() > MAX_MANIFEST_BYTES {
+                issues.push(LoadIssue {
+                    path: manifest_path,
+                    message: "manifest exceeds the 1 MiB size limit".into(),
+                });
+                continue;
+            }
+
+            let expected_id = entry.file_name().to_string_lossy().into_owned();
             let loaded = fs::read_to_string(&manifest_path)
                 .map_err(|error| LoadIssue {
                     path: manifest_path.clone(),
@@ -97,6 +123,15 @@ impl Registry {
                     })
                 })
                 .and_then(|manifest| {
+                    if manifest.id != expected_id {
+                        return Err(LoadIssue {
+                            path: manifest_path.clone(),
+                            message: format!(
+                                "manifest ID '{}' does not match component directory '{}'",
+                                manifest.id, expected_id
+                            ),
+                        });
+                    }
                     self.register(manifest).map_err(|error| LoadIssue {
                         path: manifest_path.clone(),
                         message: error.to_string(),
