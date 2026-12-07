@@ -39,7 +39,7 @@ impl ApiState {
         registry: Registry,
         host_resources: impl HostResourceProvider + 'static,
     ) -> Self {
-        Self::with_providers(registry, host_resources, DockerRuntime::default())
+        Self::with_providers(registry, host_resources, RuntimeManager::default())
     }
 
     fn with_providers(
