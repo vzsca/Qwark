@@ -112,6 +112,7 @@ export async function mount() {
       const response = await api("/v1/auth/2fa/enable", {method:"POST", body:JSON.stringify({password:$("two-factor-setup-password").value,code})});
       const result = await response.json();
       $("two-factor-recovery-codes").textContent = result.recovery_codes.join("\n");
+      $("two-factor-setup-password").value = "";
       $("two-factor-recovery").hidden = false;
       $("two-factor-setup-panel").hidden = true;
       $("two-factor-setup").hidden = true;
