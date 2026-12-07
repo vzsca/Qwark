@@ -870,8 +870,7 @@ impl DockerRuntime {
         let create_result = match self.run(&args).await {
             Ok(output) => {
                 let id = output.trim();
-                Self::validate_container_id(id)?;
-                id.to_owned()
+                Self::validate_container_id(id).map(|()| id.to_owned())
             }
             Err(RuntimeError::Timeout) => {
                 // A daemon may have completed create after the CLI timeout.
