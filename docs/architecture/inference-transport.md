@@ -25,7 +25,7 @@ The intended transport is:
 - The model directory remains a read-only bind mount.
 - The Core does not infer a port from image metadata, logs or an unverified API response.
 
-Docker documents that loopback-bound published ports are host-only, and that internal networks block traffic to and from other networks while still allowing host-to-container communication. Docker also documents a localhost-published-port exposure issue on Engine versions older than 28.0.0 for peers on the same layer-2 segment. The lifecycle implementation must therefore enforce Docker Engine 28.0.0 or newer before enabling this transport, rather than assuming loopback publication is equally safe on older daemons.
+Docker documents that loopback-bound published ports are host-only, and that internal networks block traffic to and from other networks while still allowing host-to-container communication. Docker also documents a localhost-published-port exposure issue on Engine versions older than 28.0.0 for peers on the same layer-2 segment. The lifecycle implementation must therefore enforce Docker Engine 28.3.3 or newer before enabling this transport, rather than assuming loopback publication is equally safe on older daemons.
 
 ## Implementation boundary
 
