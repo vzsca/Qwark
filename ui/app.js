@@ -11,69 +11,56 @@ async function pair(code){const response=await fetch("/v1/session",{method:"POST
 function bytes(n){if(!Number.isFinite(Number(n))||Number(n)<0)return "—";const units=["B","KB","MB","GB","TB"];let value=Number(n),i=0;while(value>=1024&&i<units.length-1){value/=1024;i++}return (i?value.toFixed(1):value.toFixed(0))+" "+units[i]}
 function addMessage(role,content){$("welcome").classList.add("hidden");const row=document.createElement("article");row.className="message "+role;const badge=document.createElement("div");badge.className="message-badge";badge.textContent=role==="user"?"YOU":"Q";const body=document.createElement("div");body.className="message-content";body.textContent=content;row.append(badge,body);$("messages").append(row);$("messages").scrollTop=$("messages").scrollHeight;return body}
 function renderConversations(){const root=$("conversation-list");root.replaceChildren();for(const c of state.conversations){const b=document.createElement("button");b.className="conversation-item"+(c.id===state.active?" active":"");b.textContent=c.title;b.title=c.title;b.addEventListener("click",()=>openConversation(c.id));root.append(b)}}
-function renderModels(){const select=$("model-select");select.replaceChildren();if(!state.models.length){const option=document.createElement("option");option.value="";option.textContent="No models imported";select.append(option)}else for(const model of state.models){const option=document.createElement("option");option.value=model.id;option.textContent=model.name+" · "+bytes(model.size_bytes);select.append(option)}updateInferenceStatus()}
-function updateInferenceStatus(){const active=state.containers.find(c=>/running|up/i.test(c.state+" "+c.status));const starting=state.containers.find(c=>/starting|created|restarting/i.test(c.state+" "+c.status));const selected=state.models.find(m=>m.id===$("model-select").value);let label="No model loaded",tone="idle",health="No model";if(active){label="Inference online";tone="";health="Running"}else if(starting){label="Model starting";tone="warn";health="Starting"}else if(selected){label="Model off · "+selected.name;health="Stopped"}$("model-status-label").textContent=label;$("model-status").querySelector(".status-dot").className="status-dot "+tone;$("inference-status").textContent=health}
-async function loadModels(){state.models=await(await api("/v1/models")).json();renderModels()}
-async function confirmApproval(approval,title,execute){
- return new Promise(resolve=>{
-  state.pendingAction={approval,execute,resolve};
-  $("approval-title").textContent=title;
-  $("approval-summary").textContent=approval.summary||"A protected local inference action was requested.";
-  $("approval-code").value="";
-  $("approval-error").textContent="";
-  $("approval-dialog").showModal();
-  $("approval-code").focus();
- });
+function renderModels(){
+ const select=$("model-select"),selected=select.value;
+ select.replaceChildren();
+ if(!state.models.length){const option=document.createElement("option");option.value="";option.textContent="No models imported";select.append(option)}
+ else for(const model of state.models){const option=document.createElement("option");option.value=model.id;option.textContent=model.name+" · "+bytes(model.size_bytes);select.append(option)}
+ if(state.models.some(model=>model.id===selected))select.value=selected;
+ const root=$("models-list");root.replaceChildren();
+ if(!state.models.length){const empty=document.createElement("div");empty.className="empty-state compact";const icon=document.createElement("div");icon.className="empty-icon";icon.textContent="◈";const h=document.createElement("h2");h.textContent="No models imported";const p=document.createElement("p");p.textContent="Import a GGUF file to make it available for local inference.";empty.append(icon,h,p);root.append(empty)}
+ for(const model of state.models){
+  const card=document.createElement("article");card.className="model-card";
+  const head=document.createElement("div");head.className="model-card-head";
+  const icon=document.createElement("div");icon.className="model-card-icon";icon.textContent="◈";
+  const title=document.createElement("div");title.className="model-card-title";
+  const name=document.createElement("strong");name.textContent=model.name;
+  const format=document.createElement("span");format.textContent=String(model.format||"GGUF").toUpperCase()+" · "+bytes(model.size_bytes);
+  title.append(name,format);head.append(icon,title);
+  const containerId=state.modelContainers[model.id],container=state.containers.find(item=>item.id===containerId);
+  const running=!!container&&/running|up/i.test(String(container.state)+" "+String(container.status));
+  const status=document.createElement("div");status.className="model-card-status";
+  const dot=document.createElement("span");dot.className="status-dot"+(running?"":" idle");
+  const label=document.createElement("span");label.textContent=running?"Inference running":container?"Container stopped":"Not loaded";
+  status.append(dot,label);
+  const meta=document.createElement("p");meta.className="model-card-meta";meta.textContent="SHA-256 "+(model.sha256?model.sha256.slice(0,16)+"…":"not available");
+  const actions=document.createElement("div");actions.className="model-card-actions";
+  const selectButton=document.createElement("button");selectButton.className="secondary-button";selectButton.textContent=select.value===model.id?"Selected":"Select";selectButton.disabled=select.value===model.id;selectButton.addEventListener("click",()=>{select.value=model.id;updateInferenceStatus();renderModels()});
+  const runButton=document.createElement("button");runButton.className=running?"secondary-button":"primary";runButton.textContent=running?"Stop model":container?"Start model":"Load model";runButton.addEventListener("click",()=>changeModelState(model,containerId,running?"stop":"start").catch(error=>notice(error.message)));
+  actions.append(selectButton,runButton);card.append(head,status,meta,actions);root.append(card);
+ }
+ updateInferenceStatus();
 }
-async function changeModelState(model,containerId,operation){
- if(!containerId){
-  const payload={model_id:model.id,preset:"balanced"};
-  const approval=await(await api("/v1/inference/requests",{method:"POST",body:JSON.stringify(payload)})).json();
-  await confirmApproval(approval,"Create inference container",async()=>{
-   const result=await(await api("/v1/inference/requests/"+encodeURIComponent(approval.id)+"/execute",{method:"POST",body:JSON.stringify(payload)})).json();
-   state.modelContainers[model.id]=result.container_id;
-   await loadModels();
-   await loadHealth();
-  });
-  return;
- }
- const requestPath="/v1/inference/containers/"+encodeURIComponent(containerId)+"/"+operation+"/requests";
- const approval=await(await api(requestPath,{method:"POST"})).json();
- await confirmApproval(approval,operation==="start"?"Start inference container":"Stop inference container",async()=>{
-  await api("/v1/inference/containers/"+encodeURIComponent(containerId)+"/"+operation+"/execute",{method:"POST",body:JSON.stringify({approval_id:approval.id})});
-  await loadHealth();
-  await loadModels();
- });
+function updateInferenceStatus(){
+ const selected=state.models.find(m=>m.id===$("model-select").value);
+ const containerId=selected?state.modelContainers[selected.id]:null;
+ const container=state.containers.find(c=>c.id===containerId);
+ let label="No model loaded",tone="idle",health="No model";
+ if(container&&/running|up/i.test(String(container.state)+" "+String(container.status))){label="Inference online · "+selected.name;tone="";health="Running"}
+ else if(container&&/starting|created|restarting/i.test(String(container.state)+" "+String(container.status))){label="Model starting · "+selected.name;tone="warn";health="Starting"}
+ else if(selected){label="Model off · "+selected.name;health=container?"Stopped":"Not loaded"}
+ $("model-status-label").textContent=label;
+ $("model-status").querySelector(".status-dot").className="status-dot "+tone;
+ $("inference-status").textContent=health;
 }
-async function importModel(event){
- event.preventDefault();
- const file=$("model-file").files[0];
- if(!file)return;
- if(!file.name.toLowerCase().endsWith(".gguf")){
-  $("model-import-status").textContent="Only GGUF files are supported.";
-  return;
- }
- const submit=$("model-import-submit");
- submit.disabled=true;
- submit.textContent="Importing…";
- $("model-import-status").textContent="Copying and verifying "+file.name+" ("+bytes(file.size)+"). Keep Qwark running.";
- try{
-  const form=new FormData();
-  form.append("file",file,file.name);
-  const response=await api("/v1/models/import",{method:"POST",body:form});
-  const model=await response.json();
-  $("model-import-status").textContent="Imported "+model.name+" successfully.";
-  $("model-file").value="";
-  await loadModels();
-  $("model-select").value=model.id;
-  updateInferenceStatus();
-  renderModels();
- }catch(error){
-  $("model-import-status").textContent=error.message;
- }finally{
-  submit.disabled=false;
-  submit.textContent="Import model";
- }
+async function loadModels(){
+ state.models=await(await api("/v1/models")).json();
+ const entries=await Promise.all(state.models.map(async model=>{
+  try{return [model.id,await(await api("/v1/models/"+encodeURIComponent(model.id)+"/container")).json()]}
+  catch{return [model.id,null]}
+ }));
+ state.modelContainers=Object.fromEntries(entries.filter(([,id])=>id));
+ renderModels();
 }
 async function loadConversations(){state.conversations=await(await api("/v1/conversations")).json();renderConversations()}
 async function loadComponents(){state.components=await(await api("/v1/components")).json();renderComponents()}
