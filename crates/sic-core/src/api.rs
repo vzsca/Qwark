@@ -1154,10 +1154,7 @@ mod tests {
                 Request::builder()
                     .uri("/v1/conversations")
                     .header(header::HOST, "127.0.0.1:4317")
-                    .header(
-                        header::AUTHORIZATION,
-                        format!("Bearer {token}"),
-                    )
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
                     .body(Body::empty())
                     .unwrap(),
             )
