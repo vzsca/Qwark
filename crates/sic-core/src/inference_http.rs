@@ -7,7 +7,7 @@ use std::{
 
 use async_trait::async_trait;
 use tokio::sync::mpsc;
-use futures_util::StreamExt;
+use tokio_stream::StreamExt;
 use reqwest::{Client, Url};
 use serde_json::{Value, json};
 
@@ -227,7 +227,7 @@ impl InferenceBackend for LocalOpenAiBackend {
                 let Some(data) = line.strip_prefix(b"data:") else {
                     continue;
                 };
-                let data = data.strip_ascii_whitespace();
+                let data = data.trim_ascii();
                 if data == b"[DONE]" {
                     finished = true;
                     break;
@@ -273,7 +273,7 @@ impl InferenceBackend for LocalOpenAiBackend {
 
         // Some compatible servers omit the final newline after [DONE].
         if !finished && pending.starts_with(b"data:") {
-            let data = pending[5..].strip_ascii_whitespace();
+            let data = pending[5..].trim_ascii();
             if data == b"[DONE]" {
                 finished = true;
             }
