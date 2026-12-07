@@ -759,8 +759,12 @@ impl DockerRuntime {
                 "invalid component or approval identifier".into(),
             ));
         }
-        let args =
-            Self::build_inference_workload_args(profile, model_directory, component_id, approval_id)?;
+        let args = Self::build_inference_workload_args(
+            profile,
+            model_directory,
+            component_id,
+            approval_id,
+        )?;
         let id = match self.run(&args).await {
             Ok(output) => {
                 let id = output.trim();
@@ -779,7 +783,11 @@ impl DockerRuntime {
                         format!("label=sic.approval={approval_id}"),
                     ])
                     .await?;
-                let ids: Vec<_> = output.lines().map(str::trim).filter(|id| !id.is_empty()).collect();
+                let ids: Vec<_> = output
+                    .lines()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .collect();
                 if ids.len() != 1 {
                     return Err(RuntimeError::Operation(
                         "timed-out inference creation could not be recovered uniquely".into(),
@@ -807,9 +815,7 @@ impl DockerRuntime {
         if let Err(error) = verification {
             // The container is still stopped. Remove it only through the
             // existing ownership-checked path; never force-remove it.
-            if let Err(cleanup_error) = self
-                .remove_container(&id, permissions, component_id)
-                .await
+            if let Err(cleanup_error) = self.remove_container(&id, permissions, component_id).await
             {
                 tracing::error!(
                     component = %component_id,
