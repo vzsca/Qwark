@@ -96,6 +96,7 @@ $("approval-form").addEventListener("submit",async event=>{
  }catch(error){$("approval-error").textContent=error.message}
  finally{submit.disabled=false}
 });
+$("approval-dialog").addEventListener("cancel",()=>{const pending=state.pendingAction;state.pendingAction=null;if(pending)pending.resolve(false)});
 $("approval-cancel").addEventListener("click",()=>{
  $("approval-dialog").close();const pending=state.pendingAction;state.pendingAction=null;if(pending)pending.resolve(false);
 });
