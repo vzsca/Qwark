@@ -285,10 +285,9 @@ fn validate_local_docker_endpoint(endpoint: &str) -> Result<(), RuntimeError> {
             let host = if authority.starts_with('[') {
                 authority
                     .split_once(']')
-                    .map(|(host, remainder)| {
+                    .and_then(|(host, remainder)| {
                         remainder.starts_with(':').then(|| &host[1..])
                     })
-                    .flatten()
             } else {
                 authority.rsplit_once(':').map(|(host, _)| host)
             };
