@@ -95,7 +95,7 @@ impl RuntimeManager {
             for current in &results {
                 if let Some(old) = previous.iter().find(|old| old.kind == current.kind) {
                     if old.health != current.health {
-                        match current.health {
+                        match &current.health {
                             RuntimeHealth::Available => tracing::info!(
                                 runtime = ?current.kind,
                                 previous = ?old.health,
@@ -228,6 +228,28 @@ mod tests {
         assert_eq!(podman_calls.load(Ordering::Relaxed), 1);
         manager.snapshot().await;
         assert_eq!(docker_calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn monitor_starts_once_and_publishes_initial_snapshot() {
+        let (docker, calls) = mock(RuntimeKind::Docker, RuntimeHealth::Available);
+        let manager = Arc::new(RuntimeManager::new(vec![docker]));
+        manager.start_monitor();
+        manager.start_monitor();
+
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if !manager.snapshot().await.is_empty() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("monitor should publish its initial probe");
+
+        assert_eq!(manager.snapshot().await[0].health, RuntimeHealth::Available);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 
     #[test]
