@@ -211,7 +211,7 @@ impl AuditLog {
             reader.seek(SeekFrom::Start(tail_start))?;
             let mut tail = String::with_capacity((metadata.len() - tail_start) as usize);
             reader.read_to_string(&mut tail)?;
-            if !tail.ends_with('\\n') {
+            if !tail.ends_with('\n') {
                 return Err(AuditError::InvalidLog("audit log ends with an incomplete JSONL record".into()));
             }
             let last_line = tail.lines().last().ok_or_else(|| AuditError::InvalidLog("log contains no complete JSONL record".into()))?;
@@ -283,7 +283,7 @@ fn resolve_file_path(path: PathBuf) -> Result<PathBuf, AuditError> {
 }
 
 fn verify_contents(contents: &str) -> Result<(u64, String), AuditError> {
-    if !contents.is_empty() && !contents.ends_with('\\n') {
+    if !contents.is_empty() && !contents.ends_with('\n') {
         return Err(AuditError::InvalidLog("audit log ends with an incomplete JSONL record".into()));
     }
     let mut expected_sequence = 1_u64;
