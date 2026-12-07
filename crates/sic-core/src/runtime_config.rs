@@ -103,7 +103,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
-        std::env::temp_dir().join(format!("sic-runtime-config-{nonce}-{name}.json"))
+        std::env::temp_dir().join(format!("qwark-runtime-config-{nonce}-{name}.json"))
     }
 
     #[test]
