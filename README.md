@@ -293,15 +293,19 @@ On Linux, use paths such as `/usr/bin/docker` and `/usr/bin/podman`. Omit either
 
 ## Roadmap
 
-1. Add runtime configuration reload and executable validation/diagnostics.
-2. Add Podman container lifecycle support only after matching Docker ownership, approval and resource controls.
-3. Persist runtime state and reconcile managed workloads and resource leases after restart.
-4. Design authenticated operator sessions and a protected management API.
-5. Add model adapters and the conversation interface.
-6. Implement controlled tool execution and skill resolution.
-7. Extend resource telemetry, scheduling, logs and confirmation flows.
-8. Extend runtime and integration support incrementally.
-9. Publish contributor examples, tests and documentation.
+The first product milestone is a usable local AI application. See [Local AI Platform — Phase 1 Architecture](docs/local-ai-platform.md) for its scope, architecture decisions, API proposal, security requirements and acceptance criteria.
+
+1. Establish persistent application state and a versioned SQLite schema.
+2. Add a managed local model catalogue and safe model import/download.
+3. Add a provider-neutral inference contract and the first llama.cpp/GGUF engine adapter.
+4. Add persistent conversations, streaming chat and generation cancellation.
+5. Build the local web interface for model management and chat.
+6. Add authenticated local operator sessions before exposing state-changing API routes.
+7. Add document workspaces and RAG after the core chat workflow is reliable.
+8. Add additional local and remote inference providers.
+9. Resume tool/skill execution and hybrid runtime orchestration (Docker, Podman, native processes and VMs) incrementally.
+
+Existing Docker/Podman foundations remain in the Core, but expanding container orchestration is not the next milestone.
 
 ## Contributing
 
