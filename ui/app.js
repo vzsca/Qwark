@@ -14,6 +14,67 @@ function renderConversations(){const root=$("conversation-list");root.replaceChi
 function renderModels(){const select=$("model-select");select.replaceChildren();if(!state.models.length){const option=document.createElement("option");option.value="";option.textContent="No models imported";select.append(option)}else for(const model of state.models){const option=document.createElement("option");option.value=model.id;option.textContent=model.name+" · "+bytes(model.size_bytes);select.append(option)}updateInferenceStatus()}
 function updateInferenceStatus(){const active=state.containers.find(c=>/running|up/i.test(c.state+" "+c.status));const starting=state.containers.find(c=>/starting|created|restarting/i.test(c.state+" "+c.status));const selected=state.models.find(m=>m.id===$("model-select").value);let label="No model loaded",tone="idle",health="No model";if(active){label="Inference online";tone="";health="Running"}else if(starting){label="Model starting";tone="warn";health="Starting"}else if(selected){label="Model off · "+selected.name;health="Stopped"}$("model-status-label").textContent=label;$("model-status").querySelector(".status-dot").className="status-dot "+tone;$("inference-status").textContent=health}
 async function loadModels(){state.models=await(await api("/v1/models")).json();renderModels()}
+async function confirmApproval(approval,title,execute){
+ return new Promise(resolve=>{
+  state.pendingAction={approval,execute,resolve};
+  $("approval-title").textContent=title;
+  $("approval-summary").textContent=approval.summary||"A protected local inference action was requested.";
+  $("approval-code").value="";
+  $("approval-error").textContent="";
+  $("approval-dialog").showModal();
+  $("approval-code").focus();
+ });
+}
+async function changeModelState(model,containerId,operation){
+ if(!containerId){
+  const payload={model_id:model.id,preset:"balanced"};
+  const approval=await(await api("/v1/inference/requests",{method:"POST",body:JSON.stringify(payload)})).json();
+  await confirmApproval(approval,"Create inference container",async()=>{
+   const result=await(await api("/v1/inference/requests/"+encodeURIComponent(approval.id)+"/execute",{method:"POST",body:JSON.stringify(payload)})).json();
+   state.modelContainers[model.id]=result.container_id;
+   await loadModels();
+   await loadHealth();
+  });
+  return;
+ }
+ const requestPath="/v1/inference/containers/"+encodeURIComponent(containerId)+"/"+operation+"/requests";
+ const approval=await(await api(requestPath,{method:"POST"})).json();
+ await confirmApproval(approval,operation==="start"?"Start inference container":"Stop inference container",async()=>{
+  await api("/v1/inference/containers/"+encodeURIComponent(containerId)+"/"+operation+"/execute",{method:"POST",body:JSON.stringify({approval_id:approval.id})});
+  await loadHealth();
+  await loadModels();
+ });
+}
+async function importModel(event){
+ event.preventDefault();
+ const file=$("model-file").files[0];
+ if(!file)return;
+ if(!file.name.toLowerCase().endsWith(".gguf")){
+  $("model-import-status").textContent="Only GGUF files are supported.";
+  return;
+ }
+ const submit=$("model-import-submit");
+ submit.disabled=true;
+ submit.textContent="Importing…";
+ $("model-import-status").textContent="Copying and verifying "+file.name+" ("+bytes(file.size)+"). Keep Qwark running.";
+ try{
+  const form=new FormData();
+  form.append("file",file,file.name);
+  const response=await api("/v1/models/import",{method:"POST",body:form});
+  const model=await response.json();
+  $("model-import-status").textContent="Imported "+model.name+" successfully.";
+  $("model-file").value="";
+  await loadModels();
+  $("model-select").value=model.id;
+  updateInferenceStatus();
+  renderModels();
+ }catch(error){
+  $("model-import-status").textContent=error.message;
+ }finally{
+  submit.disabled=false;
+  submit.textContent="Import model";
+ }
+}
 async function loadConversations(){state.conversations=await(await api("/v1/conversations")).json();renderConversations()}
 async function loadComponents(){state.components=await(await api("/v1/components")).json();renderComponents()}
 function renderComponents(){for(const [kind,id,title,description] of [["tool","tools-list","No tools installed","Install a component with kind tool to see it here."],["skill","skills-list","No skills installed","Install a component with kind skill to see it here."]]){const root=$(id);root.replaceChildren();const items=state.components.filter(c=>String(c.kind).toLowerCase()===kind);if(!items.length){const card=document.createElement("div");card.className="empty-state compact";const icon=document.createElement("div");icon.className="empty-icon";icon.textContent=kind==="tool"?"⌘":"✳";const h=document.createElement("h2");h.textContent=title;const p=document.createElement("p");p.textContent=description;card.append(icon,h,p);root.append(card);continue}for(const c of items){const card=document.createElement("article");card.className="component-card";const h=document.createElement("strong");h.textContent=c.name;const p=document.createElement("p");p.textContent=c.description||"No description provided.";const meta=document.createElement("div");meta.className="component-meta";const v=document.createElement("span");v.textContent="v"+c.version;const runtime=document.createElement("span");runtime.textContent=String(c.runtime||"").replaceAll("_"," ");meta.append(v,runtime);card.append(h,p,meta);root.append(card)}}}
