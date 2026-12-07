@@ -1037,6 +1037,138 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn router_enforces_pairing_bearer_auth_and_csrf_for_chat_routes() {
+        use tower::ServiceExt;
+
+        struct TestBackend;
+
+        #[async_trait::async_trait]
+        impl crate::chat::InferenceBackend for TestBackend {
+            async fn generate(
+                &self,
+                _model: &ModelRecord,
+                _context: &[crate::storage::Message],
+                _events: Option<tokio::sync::mpsc::Sender<ChatStreamEvent>>,
+            ) -> Result<String, String> {
+                Ok("test response".into())
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!(
+            "sic-api-session-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let chat = Arc::new(ChatService::new(storage.clone(), Arc::new(TestBackend)));
+        let (sessions, pairing_code) = OperatorSessions::new();
+        let mut state = ApiState::new(Registry::default())
+            .with_storage(storage)
+            .with_operator_sessions(Arc::new(sessions));
+        state.chat = Some(chat);
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        state
+            .active_chat_requests
+            .lock()
+            .unwrap()
+            .insert("request-test".into(), cancel_tx);
+        let app = router_with_state(state);
+
+        let unauthenticated = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/conversations")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+
+        let pairing = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/session")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({"pairing_code": pairing_code}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pairing.status(), StatusCode::CREATED);
+        let credentials: crate::operator_session::SessionCredentials =
+            serde_json::from_slice(
+                &axum::body::to_bytes(pairing.into_body(), 4096).await.unwrap(),
+            )
+            .unwrap();
+
+        let authenticated = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/conversations")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .header(
+                        header::AUTHORIZATION,
+                        format!("Bearer {}", credentials.token),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(authenticated.status(), StatusCode::OK);
+
+        let missing_csrf = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/v1/chat/requests/request-test")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .header(
+                        header::AUTHORIZATION,
+                        format!("Bearer {}", credentials.token),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_csrf.status(), StatusCode::UNAUTHORIZED);
+        assert!(!*cancel_rx.borrow());
+
+        let cancelled = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/v1/chat/requests/request-test")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .header(
+                        header::AUTHORIZATION,
+                        format!("Bearer {}", credentials.token),
+                    )
+                    .header("x-sic-csrf", &credentials.csrf_token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cancelled.status(), StatusCode::ACCEPTED);
+        assert!(*cancel_rx.borrow());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
     async fn health_endpoint_returns_service_status() {
         let response = health().await.0;
         assert_eq!(response["status"], "ok");
