@@ -154,7 +154,32 @@ impl PermissionStore {
                 "store exceeds the 1 MiB size limit".into(),
             ));
         }
-        Ok(Some(serde_json::from_slice(&bytes)?))
+        let data: StoreData = serde_json::from_slice(&bytes)?;
+        Self::validate_store(&data)?;
+        Ok(Some(data))
+    }
+
+    fn validate_store(data: &StoreData) -> Result<(), PermissionStoreError> {
+        for component_id in data.requested.keys().chain(data.granted.keys()) {
+            if !valid_id(component_id) {
+                return Err(PermissionStoreError::InvalidStore(
+                    "permission store contains an invalid component ID".into(),
+                ));
+            }
+        }
+        for (component_id, granted) in &data.granted {
+            let Some(requested) = data.requested.get(component_id) else {
+                return Err(PermissionStoreError::InvalidStore(
+                    "permission grants exist without a matching request record".into(),
+                ));
+            };
+            if !granted.is_subset(requested) {
+                return Err(PermissionStoreError::InvalidStore(
+                    "permission store contains a grant that was never requested".into(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn reload_locked(&self, data: &mut StoreData) -> Result<(), PermissionStoreError> {
@@ -167,6 +192,9 @@ impl PermissionStore {
         if !valid_id(&manifest.id) {
             return Err(PermissionStoreError::InvalidComponentId);
         }
+        manifest
+            .validate()
+            .map_err(PermissionStoreError::InvalidStore)?;
         let _file_lock = Self::acquire_file_lock(&self.path)?;
         let mut data = self
             .data
@@ -491,6 +519,38 @@ mod tests {
                 .allows(&Permission::Network)
         );
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn rejects_grants_that_were_never_requested() {
+        let path = test_path();
+        fs::write(
+            &path,
+            r#"{"requested":{"demo-tool":["network"]},"granted":{"demo-tool":["container_management"]}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            PermissionStore::open(&path),
+            Err(PermissionStoreError::InvalidStore(_))
+        ));
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("audit.jsonl"));
+    }
+
+    #[test]
+    fn rejects_permission_records_with_invalid_component_ids() {
+        let path = test_path();
+        fs::write(
+            &path,
+            r#"{"requested":{"../outside":["network"]},"granted":{}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            PermissionStore::open(&path),
+            Err(PermissionStoreError::InvalidStore(_))
+        ));
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("audit.jsonl"));
     }
 
     #[test]
