@@ -197,12 +197,12 @@ impl ApprovalQueue {
             actor, Some(id.to_owned()), "Operator approved a pending sensitive action",
         )
         .and_then(|event| event.with_payload(&payload))
-        .and_then(|event| self.audit.append(&event).map_err(Into::into));
+        .and_then(|event| self.audit.append(&event));
         if let Err(error) = audit_result {
             if let Ok(mut pending) = self.pending.lock() {
                 if let Some(record) = pending.get_mut(id) { record.processing = false; }
             }
-            return Err(error);
+            return Err(error.into());
         }
 
         let mut pending = self.pending.lock().map_err(|_| ApprovalError::LockPoisoned)?;
@@ -243,12 +243,12 @@ impl ApprovalQueue {
             actor, Some(id.to_owned()), "Operator denied a pending sensitive action",
         )
         .and_then(|event| event.with_payload(&payload))
-        .and_then(|event| self.audit.append(&event).map_err(Into::into));
+        .and_then(|event| self.audit.append(&event));
         if let Err(error) = audit_result {
             if let Ok(mut pending) = self.pending.lock() {
                 if let Some(record) = pending.get_mut(id) { record.processing = false; }
             }
-            return Err(error);
+            return Err(error.into());
         }
 
         let mut pending = self.pending.lock().map_err(|_| ApprovalError::LockPoisoned)?;
@@ -288,12 +288,12 @@ impl ApprovalQueue {
             &actor, Some(id.to_owned()), "Approved action ticket consumed once by the caller",
         )
         .and_then(|event| event.with_payload(&payload))
-        .and_then(|event| self.audit.append(&event).map_err(Into::into));
+        .and_then(|event| self.audit.append(&event));
         if let Err(error) = audit_result {
             if let Ok(mut pending) = self.pending.lock() {
                 if let Some(record) = pending.get_mut(id) { record.processing = false; }
             }
-            return Err(error);
+            return Err(error.into());
         }
 
         let mut pending = self.pending.lock().map_err(|_| ApprovalError::LockPoisoned)?;
