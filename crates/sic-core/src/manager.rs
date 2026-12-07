@@ -1,10 +1,12 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, io,
+    fs::{self, File, OpenOptions},
+    io,
     io::Read,
     path::{Path, PathBuf},
 };
 
+use fs2::FileExt;
 use thiserror::Error;
 
 use crate::{
@@ -73,6 +75,42 @@ impl ComponentManager {
         &self.root
     }
 
+    /// Serializes package installation and removal across SIC processes.
+    /// The lock file lives inside the canonical component root and is never
+    /// interpreted as an installed component.
+    fn acquire_root_lock(root: &Path) -> Result<File, ComponentManagerError> {
+        let lock_path = root.join(".sic-manager.lock");
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
+        }
+        let file = options.open(&lock_path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(ComponentManagerError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "component manager lock must be a regular file",
+            )));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o077 != 0 {
+                return Err(ComponentManagerError::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "component manager lock must be owner-only",
+                )));
+            }
+        }
+        FileExt::lock_exclusive(&file)?;
+        Ok(file)
+    }
+
     /// Installs a local package directory. The package is copied to a staging
     /// directory and atomically renamed only after validation and copy succeed.
     /// No component code is executed and no permission is granted.
@@ -84,6 +122,7 @@ impl ComponentManager {
 
         fs::create_dir_all(&self.root)?;
         let root = self.root.canonicalize()?;
+        let _root_lock = Self::acquire_root_lock(&root)?;
         if source.starts_with(&root) || root.starts_with(&source) {
             return Err(ComponentManagerError::InvalidSource);
         }
@@ -121,8 +160,10 @@ impl ComponentManager {
 
         let destination = root.join(&manifest.id);
         let staging = root.join(format!(".{}.installing", manifest.id));
-        if destination.exists() {
-            return Err(ComponentManagerError::AlreadyInstalled(manifest.id));
+        match fs::symlink_metadata(&destination) {
+            Ok(_) => return Err(ComponentManagerError::AlreadyInstalled(manifest.id)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
         match fs::symlink_metadata(&staging) {
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
@@ -299,8 +340,16 @@ impl ComponentManager {
         if !valid_id(id) {
             return Err(ComponentManagerError::NotInstalled(id.to_owned()));
         }
+        let root = self.root.canonicalize().map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                ComponentManagerError::NotInstalled(id.to_owned())
+            } else {
+                ComponentManagerError::Io(error)
+            }
+        })?;
+        let _root_lock = Self::acquire_root_lock(&root)?;
         let installed = self.list()?;
-        let target = self.root.join(id);
+        let target = root.join(id);
         let target_metadata = fs::symlink_metadata(&target).map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
                 ComponentManagerError::NotInstalled(id.to_owned())
