@@ -148,9 +148,14 @@ fn apply_windows_private_acl(path: &std::path::Path, sddl: &str) -> io::Result<(
         )
     };
     if extracted == 0 || dacl_present == 0 || dacl.is_null() {
+        let error = if extracted == 0 {
+            io::Error::last_os_error()
+        } else {
+            io::Error::new(io::ErrorKind::InvalidData, "security descriptor has no DACL")
+        };
         // SAFETY: descriptor was allocated by the conversion API.
         unsafe { LocalFree(descriptor); }
-        return Err(io::Error::last_os_error());
+        return Err(error);
     }
 
     // SetNamedSecurityInfoW explicitly supports PROTECTED_DACL_SECURITY_INFORMATION.
