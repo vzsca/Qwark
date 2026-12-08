@@ -2193,7 +2193,6 @@ mod tests {
                 &canonical,
                 "test-component",
                 "ap-0123456789abcdef0123456789abcdef",
-                "qwark-inf-ap-0123456789abcdef0123456789abcdef",
             )
             .is_err()
         );
