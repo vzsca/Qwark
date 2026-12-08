@@ -31,7 +31,7 @@ jobs:
   docker-integration:
     name: Docker integration (ubuntu-latest)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,6 +75,35 @@ jobs:
         env:
           QWARK_DOCKER_INTEGRATION: "1"
         run: cargo test --locked -p qwark-core docker_integration_runs_full_inference_lifecycle -- --nocapture
+      - name: Download the pinned tiny GGUF integration model
+        shell: bash
+        run: |
+          set -euo pipefail
+          model="$RUNNER_TEMP/tiny-llama.gguf"
+          revision="0e8b54c27132609f0815c59857fc9ad16af0ccd5"
+          curl --fail --location --retry 5 --retry-connrefused \
+            "https://huggingface.co/Mozilla/llama-test-model/resolve/$revision/tiny-llama.gguf" \
+            --output "$model"
+          test "$(stat --format=%s "$model")" -gt 24
+          test "$(head -c 4 "$model")" = "GGUF"
+          sha256sum "$model"
+          echo "QWARK_DOCKER_REFERENCE_MODEL=$model" >> "$GITHUB_ENV"
+      - name: Build and pin the llama.cpp CPU reference image
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="localhost:5000/qwark/llama-cpp-cpu:ci"
+          docker build --pull --file images/llama-cpp/Dockerfile --tag "$tag" .
+          docker push "$tag"
+          docker pull "$tag"
+          image_ref="$(docker image inspect --format='{{index .RepoDigests 0}}' "$tag")"
+          test -n "$image_ref"
+          docker pull "$image_ref"
+          echo "QWARK_DOCKER_REFERENCE_IMAGE=$image_ref" >> "$GITHUB_ENV"
+      - name: Exercise real GGUF inference with the pinned reference image
+        env:
+          QWARK_DOCKER_REFERENCE_INTEGRATION: "1"
+        run: cargo test --locked -p qwark-core docker_integration_runs_real_gguf_with_reference_image -- --nocapture
       - name: Stop temporary local OCI registry
         if: always()
         run: docker rm --force qwark-inference-fixture-registry || true
