@@ -15,7 +15,7 @@ A backup contains:
 - the `logs/` directory, including the audit log;
 - a versioned `manifest.json` with SHA-256 hashes and file sizes.
 
-The backup is verified after creation. Verification checks the manifest, exact file set, file sizes, SHA-256 hashes and SQLite `integrity_check`. Symbolic links and special files are rejected. The cache and existing backup directory are excluded.
+The backup is verified after creation. Verification checks the manifest, exact file set, file sizes, SHA-256 hashes and SQLite `integrity_check`. Symbolic links and special files are rejected. The cache and existing backup directory are excluded. A short-lived application data lock serializes backup snapshots with GGUF imports, model removals and restore operations. Incomplete multipart upload staging files are not included.
 
 The current backup scope does **not** include installed components, the external component permission file, the runtime configuration file or operating-system settings. Backups are uncompressed directory trees, not encrypted archives. They contain the local account database and must be treated as sensitive. Keep the backup directory private and copy it only to storage protected by appropriate access controls or full-disk encryption.
 
@@ -33,7 +33,7 @@ To restore, stop Qwark completely first, then run:
 qwark backup restore <backup-id>
 ```
 
-Restore verifies the backup before touching current data, stages replacement files, clears the cache, and preserves the previous database/models/logs/cache for rollback if installation fails. If rollback itself fails, Qwark leaves the recovery directory in place and reports its path. Do not start Qwark until you have resolved that recovery state.
+Restore verifies the backup before touching current data, stages replacement files, clears the cache, and preserves the previous database/models/logs/cache for rollback if installation fails. Model removal uses a same-directory recovery marker so startup can restore a model if the catalogue update was interrupted, or finish deleting it if the catalogue update already committed. If rollback itself fails, Qwark leaves the recovery directory in place and reports its path. Do not start Qwark until you have resolved that recovery state.
 
 Backups are currently manual. Automatic scheduling, retention policies, compression and encrypted export are not implemented yet.
 

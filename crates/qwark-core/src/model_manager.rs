@@ -9,7 +9,9 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::{
+    data_lock::{AppDataLock, AppDataLockError},
     file_security::{configure_no_follow, validate_regular_file},
+    process_lock::{AppProcessLock, ProcessLockError},
     storage::{AppPaths, AppStorage, ModelRecord, StorageError},
 };
 
@@ -26,6 +28,12 @@ pub enum ModelManagerError {
     InvalidInput(&'static str),
     #[error("model '{0}' was not found")]
     NotFound(String),
+    #[error(transparent)]
+    DataLock(#[from] AppDataLockError),
+    #[error(transparent)]
+    ProcessLock(#[from] ProcessLockError),
+    #[error("model removal could not restore its original file; recovery file remains at {0}")]
+    RecoveryFailed(String),
 }
 
 #[derive(Clone)]
@@ -49,6 +57,7 @@ impl ModelManager {
         display_name: &str,
         license: Option<&str>,
     ) -> Result<ModelRecord, ModelManagerError> {
+        let _data_lock = AppDataLock::acquire(&self.paths.root)?;
         let name = display_name.trim();
         if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
             return Err(ModelManagerError::InvalidInput(
@@ -167,6 +176,7 @@ impl ModelManager {
     /// Remove abandoned upload files left by an interrupted Core process.
     /// This runs during startup, before the API accepts new uploads.
     pub fn cleanup_staged_uploads(&self) -> Result<usize, ModelManagerError> {
+        let _data_lock = AppDataLock::acquire(&self.paths.root)?;
         let root = self.model_mount_path()?;
         let mut removed = 0;
         for entry in fs::read_dir(&root)? {
@@ -202,6 +212,7 @@ impl ModelManager {
         display_name: &str,
         license: Option<&str>,
     ) -> Result<ModelRecord, ModelManagerError> {
+        let _data_lock = AppDataLock::acquire(&self.paths.root)?;
         let name = display_name.trim();
         if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
             return Err(ModelManagerError::InvalidInput(
@@ -312,13 +323,20 @@ impl ModelManager {
     /// Remove a model only when its catalogue path is the expected managed
     /// filename and the opened object is a regular non-reparse file.
     pub fn remove(&self, id: &str) -> Result<(), ModelManagerError> {
+        // A running Core may have a container with this model bind-mounted.
+        // Require the Core to be stopped before removing the backing file.
+        let _process_lock = AppProcessLock::acquire(&self.paths.root)?;
+        let _data_lock = AppDataLock::acquire(&self.paths.root)?;
         let model = self
             .storage
             .list_models()?
             .into_iter()
             .find(|model| model.id == id)
             .ok_or_else(|| ModelManagerError::NotFound(id.to_owned()))?;
-        if model.format != "gguf" || model.relative_path != format!("{id}.gguf") {
+        if model.format != "gguf"
+            || model.relative_path != format!("{id}.gguf")
+            || Uuid::parse_str(&model.id).is_err()
+        {
             return Err(ModelManagerError::InvalidInput(
                 "catalogue path is not a managed GGUF filename",
             ));
@@ -363,9 +381,135 @@ impl ModelManager {
             ));
         }
         drop(file);
-        fs::remove_file(&path)?;
-        self.storage.delete_model(id)?;
-        Ok(())
+
+        // Rename first so the catalogue never points at a partially removed
+        // file. The recovery marker lets startup finish or roll back a crash
+        // between the filesystem rename and the SQLite delete.
+        let quarantine = root.join(format!(".delete-{id}-{}.tmp", Uuid::new_v4()));
+        fs::rename(&path, &quarantine)?;
+        match self.storage.delete_model(id) {
+            Ok(true) => {
+                if let Err(error) = fs::remove_file(&quarantine) {
+                    tracing::warn!(
+                        model_id = %id,
+                        recovery_file = %quarantine.display(),
+                        %error,
+                        "Model was removed from the catalogue; deferred deletion cleanup to startup"
+                    );
+                }
+                Ok(())
+            }
+            Ok(false) => {
+                fs::rename(&quarantine, &path).map_err(|_| {
+                    ModelManagerError::RecoveryFailed(quarantine.display().to_string())
+                })?;
+                Err(ModelManagerError::NotFound(id.to_owned()))
+            }
+            Err(error) => {
+                fs::rename(&quarantine, &path).map_err(|_| {
+                    ModelManagerError::RecoveryFailed(quarantine.display().to_string())
+                })?;
+                Err(error.into())
+            }
+        }
+    }
+
+    /// Recover interrupted model removals. A catalogue entry means the
+    /// original file must be restored; no catalogue entry means deletion
+    /// completed and the quarantined bytes can be discarded.
+    pub fn cleanup_stale_deletions(&self) -> Result<usize, ModelManagerError> {
+        let _data_lock = AppDataLock::acquire(&self.paths.root)?;
+        let root = self.model_mount_path()?;
+        let catalogued = self.storage.list_models()?;
+        let mut recovered = 0;
+
+        for entry in fs::read_dir(&root)? {
+            let entry = entry?;
+            let filename = entry.file_name();
+            let Some(filename) = filename.to_str() else {
+                continue;
+            };
+            let Some(body) = filename
+                .strip_prefix(".delete-")
+                .and_then(|value| value.strip_suffix(".tmp"))
+            else {
+                continue;
+            };
+            if body.len() != 73 || body.as_bytes()[36] != b'-' {
+                continue;
+            }
+            let model_id = &body[..36];
+            let operation_id = &body[37..];
+            if Uuid::parse_str(model_id).is_err() || Uuid::parse_str(operation_id).is_err() {
+                continue;
+            }
+
+            let path = entry.path();
+            let file_type = entry.file_type()?;
+            if !file_type.is_file() || file_type.is_symlink() {
+                continue;
+            }
+
+            let original = root.join(format!("{model_id}.gguf"));
+            if let Some(model) = catalogued.iter().find(|model| model.id == model_id) {
+                let restore_quarantine = match fs::symlink_metadata(&original) {
+                    Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+                        false
+                    }
+                    Ok(_) => {
+                        return Err(ModelManagerError::InvalidInput(
+                            "cannot recover model removal because the original path is not a regular file",
+                        ));
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+                    Err(error) => return Err(error.into()),
+                };
+                let candidate = if restore_quarantine { &path } else { &original };
+                let mut options = OpenOptions::new();
+                options.read(true);
+                configure_no_follow(&mut options);
+                let mut file = options.open(candidate)?;
+                let metadata = validate_regular_file(&file)?;
+                if metadata.len() != model.size_bytes {
+                    return Err(ModelManagerError::InvalidInput(
+                        "model removal recovery file size does not match its catalogue record",
+                    ));
+                }
+                let expected_hash =
+                    model
+                        .sha256
+                        .as_deref()
+                        .ok_or(ModelManagerError::InvalidInput(
+                            "model catalogue record has no SHA-256 digest",
+                        ))?;
+                let mut hasher = Sha256::new();
+                let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
+                loop {
+                    let read = file.read(&mut buffer)?;
+                    if read == 0 {
+                        break;
+                    }
+                    hasher.update(&buffer[..read]);
+                }
+                if format!("{:x}", hasher.finalize()) != expected_hash {
+                    return Err(ModelManagerError::InvalidInput(
+                        "model removal recovery file SHA-256 does not match its catalogue record",
+                    ));
+                }
+                drop(file);
+
+                if restore_quarantine {
+                    fs::rename(&path, &original)?;
+                    recovered += 1;
+                } else {
+                    fs::remove_file(&path)?;
+                }
+            } else {
+                fs::remove_file(&path)?;
+                recovered += 1;
+            }
+        }
+        Ok(recovered)
     }
 
     /// Resolve the Core-owned model directory for a future read-only
@@ -682,6 +826,185 @@ mod tests {
             assert!(manager.import_gguf(&link, "model", None).is_err());
         }
 
+        drop(manager);
+        drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn startup_recovers_a_model_file_quarantined_before_catalogue_deletion() {
+        let root = temp_root();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let manager = ModelManager::new(paths.clone(), storage.clone());
+        let source = root.join("tiny.gguf");
+        let mut fixture = Vec::from(&b"GGUF"[..]);
+        fixture.extend_from_slice(&3_u32.to_le_bytes());
+        fixture.extend_from_slice(&[0_u8; 16]);
+        fs::write(&source, fixture).unwrap();
+
+        let imported = manager.import_gguf(&source, "Tiny model", None).unwrap();
+        let original = paths.models.join(format!("{}.gguf", imported.id));
+        let quarantine =
+            paths
+                .models
+                .join(format!(".delete-{}-{}.tmp", imported.id, Uuid::new_v4()));
+        fs::rename(&original, &quarantine).unwrap();
+
+        assert_eq!(manager.cleanup_stale_deletions().unwrap(), 1);
+        assert!(original.is_file());
+        assert!(!quarantine.exists());
+        assert_eq!(manager.list().unwrap().len(), 1);
+
+        drop(manager);
+        drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn startup_finishes_removal_when_catalogue_entry_is_already_gone() {
+        let root = temp_root();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let manager = ModelManager::new(paths.clone(), storage.clone());
+        let source = root.join("tiny.gguf");
+        let mut fixture = Vec::from(&b"GGUF"[..]);
+        fixture.extend_from_slice(&3_u32.to_le_bytes());
+        fixture.extend_from_slice(&[0_u8; 16]);
+        fs::write(&source, fixture).unwrap();
+
+        let imported = manager.import_gguf(&source, "Tiny model", None).unwrap();
+        let original = paths.models.join(format!("{}.gguf", imported.id));
+        let quarantine =
+            paths
+                .models
+                .join(format!(".delete-{}-{}.tmp", imported.id, Uuid::new_v4()));
+        fs::rename(&original, &quarantine).unwrap();
+        assert!(storage.delete_model(&imported.id).unwrap());
+
+        assert_eq!(manager.cleanup_stale_deletions().unwrap(), 1);
+        assert!(!quarantine.exists());
+        assert!(manager.list().unwrap().is_empty());
+
+        drop(manager);
+        drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn startup_refuses_to_restore_a_corrupt_quarantined_model() {
+        let root = temp_root();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let manager = ModelManager::new(paths.clone(), storage.clone());
+        let source = root.join("tiny.gguf");
+        let mut fixture = Vec::from(&b"GGUF"[..]);
+        fixture.extend_from_slice(&3_u32.to_le_bytes());
+        fixture.extend_from_slice(&[0_u8; 16]);
+        fs::write(&source, fixture).unwrap();
+
+        let imported = manager.import_gguf(&source, "Tiny model", None).unwrap();
+        let original = paths.models.join(format!("{}.gguf", imported.id));
+        let quarantine =
+            paths
+                .models
+                .join(format!(".delete-{}-{}.tmp", imported.id, Uuid::new_v4()));
+        fs::rename(&original, &quarantine).unwrap();
+        fs::write(&quarantine, b"corrupt").unwrap();
+
+        assert!(manager.cleanup_stale_deletions().is_err());
+        assert!(!original.exists());
+        assert!(quarantine.is_file());
+        assert_eq!(manager.list().unwrap().len(), 1);
+
+        drop(manager);
+        drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn refuses_to_remove_a_model_while_core_owns_the_data_directory() {
+        let root = temp_root();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let manager = ModelManager::new(paths.clone(), storage.clone());
+        let source = root.join("tiny.gguf");
+        let mut fixture = Vec::from(&b"GGUF"[..]);
+        fixture.extend_from_slice(&3_u32.to_le_bytes());
+        fixture.extend_from_slice(&[0_u8; 16]);
+        fs::write(&source, fixture).unwrap();
+
+        let imported = manager.import_gguf(&source, "Tiny model", None).unwrap();
+        let _core_lock = AppProcessLock::acquire(&paths.root).unwrap();
+        assert!(matches!(
+            manager.remove(&imported.id),
+            Err(ModelManagerError::ProcessLock(
+                ProcessLockError::AlreadyRunning
+            ))
+        ));
+        assert!(paths.models.join(format!("{}.gguf", imported.id)).is_file());
+        assert_eq!(manager.list().unwrap().len(), 1);
+
+        drop(_core_lock);
+        drop(manager);
+        drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn removes_a_model_from_disk_and_catalogue_when_core_is_stopped() {
+        let root = temp_root();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let manager = ModelManager::new(paths.clone(), storage.clone());
+        let source = root.join("tiny.gguf");
+        let mut fixture = Vec::from(&b"GGUF"[..]);
+        fixture.extend_from_slice(&3_u32.to_le_bytes());
+        fixture.extend_from_slice(&[0_u8; 16]);
+        fs::write(&source, fixture).unwrap();
+
+        let imported = manager.import_gguf(&source, "Tiny model", None).unwrap();
+        let managed = paths.models.join(format!("{}.gguf", imported.id));
+        manager.remove(&imported.id).unwrap();
+
+        assert!(!managed.exists());
+        assert!(manager.list().unwrap().is_empty());
+        assert!(fs::read_dir(&paths.models).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".delete-")
+        }));
+
+        drop(manager);
+        drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn refuses_to_remove_a_model_while_core_owns_data_directory() {
+        let root = temp_root();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let manager = ModelManager::new(paths.clone(), storage.clone());
+        let source = root.join("tiny.gguf");
+        let mut fixture = Vec::from(&b"GGUF"[..]);
+        fixture.extend_from_slice(&3_u32.to_le_bytes());
+        fixture.extend_from_slice(&[0_u8; 16]);
+        fixture.extend_from_slice(b"fixture");
+        fs::write(&source, fixture).unwrap();
+
+        let imported = manager.import_gguf(&source, "Tiny model", None).unwrap();
+        let core_lock = AppProcessLock::acquire(&paths.root).unwrap();
+
+        assert!(matches!(
+            manager.remove(&imported.id),
+            Err(ModelManagerError::ProcessLock(
+                ProcessLockError::AlreadyRunning
+            ))
+        ));
+        assert!(manager.model_file_path(&imported.id).unwrap().is_file());
+
+        drop(core_lock);
         drop(manager);
         drop(storage);
         fs::remove_dir_all(root).unwrap();

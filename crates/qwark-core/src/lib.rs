@@ -4,6 +4,7 @@ pub mod audit;
 pub mod backup;
 pub mod chat;
 pub mod controller;
+pub mod data_lock;
 mod file_security;
 pub mod host_monitor;
 pub mod inference_http;

@@ -15,7 +15,9 @@ static HELD_LOCKS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 
 #[derive(Debug, Error)]
 pub enum ProcessLockError {
-    #[error("Qwark is already running with this data directory; stop it before restoring a backup")]
+    #[error(
+        "Qwark is already running or another exclusive data operation is active; stop it before continuing"
+    )]
     AlreadyRunning,
     #[error("application process lock failed: {0}")]
     Io(#[from] io::Error),
