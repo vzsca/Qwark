@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, VecDeque},
+    io::IsTerminal,
     sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -57,6 +58,20 @@ struct ApprovalRecord {
     confirmation_code: String,
     processing: bool,
     expires_at: Instant,
+}
+
+
+fn terminal_approval_notice(
+    stderr_is_terminal: bool,
+    approval_id: &str,
+    component_id: &str,
+    confirmation_code: &str,
+) -> Option<String> {
+    stderr_is_terminal.then(|| {
+        format!(
+            "OUT-OF-BAND APPROVAL REQUIRED — enter this code in the local Qwark operator interface\\nApproval: {approval_id}\\nComponent: {component_id}\\nConfirmation code: {confirmation_code}"
+        )
+    })
 }
 
 #[allow(dead_code)]
@@ -188,9 +203,14 @@ impl ApprovalQueue {
         if let Some(record) = pending.get_mut(&id) {
             record.processing = false;
         }
-        eprintln!(
-            "OUT-OF-BAND APPROVAL REQUIRED — enter this code in the local Qwark operator interface\nApproval: {id}\nComponent: {component_id}\nConfirmation code: {confirmation_code}"
-        );
+        if let Some(notice) = terminal_approval_notice(
+            std::io::stderr().is_terminal(),
+            &id,
+            component_id,
+            &confirmation_code,
+        ) {
+            eprintln!("{notice}");
+        }
         Ok(approval)
     }
 
