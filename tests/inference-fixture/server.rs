@@ -29,7 +29,7 @@ fn main() -> io::Result<()> {
         return Err(io::Error::other("model mount must be read-only"));
     }
 
-    let listener = TcpListener::bind("0.0.0.0:8080")?;
+    let listener = TcpListener::bind("127.0.0.1:8080")?;
     for incoming in listener.incoming() {
         match incoming {
             Ok(stream) => {
