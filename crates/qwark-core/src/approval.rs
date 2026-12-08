@@ -210,6 +210,11 @@ impl ApprovalQueue {
             &confirmation_code,
         ) {
             eprintln!("{notice}");
+        } else {
+            tracing::warn!(
+                approval_id = %id,
+                "Approval code withheld because Core stderr is not an interactive terminal"
+            );
         }
         Ok(approval)
     }
