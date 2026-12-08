@@ -2569,8 +2569,7 @@ mod tests {
             .unwrap();
         let recovered = runtime
             .find_container_by_approval(component_id, &approval_id)
-            .await
-            .unwrap();
+            .await;
 
         // Always remove the fixture before asserting so a failed lookup does
         // not leave an orphan in the CI Docker daemon.
@@ -2578,7 +2577,10 @@ mod tests {
             .remove_container(&container_id, &permissions, component_id)
             .await
             .unwrap();
-        assert_eq!(recovered.as_deref(), Some(container_id.as_str()));
+        assert_eq!(
+            recovered.unwrap().as_deref(),
+            Some(container_id.as_str())
+        );
     }
 
     #[tokio::test]
