@@ -659,7 +659,9 @@ fn auth_error_status(error: &AuthError) -> StatusCode {
     match error {
         AuthError::AlreadyConfigured | AuthError::NotConfigured => StatusCode::CONFLICT,
         AuthError::InvalidInput => StatusCode::BAD_REQUEST,
-        AuthError::InvalidCredentials | AuthError::InvalidBootstrapToken => StatusCode::UNAUTHORIZED,
+        AuthError::InvalidCredentials | AuthError::InvalidBootstrapToken => {
+            StatusCode::UNAUTHORIZED
+        },
         AuthError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
         AuthError::TwoFactorRequired | AuthError::InvalidTwoFactor => StatusCode::UNAUTHORIZED,
         AuthError::TwoFactorAlreadyEnabled => StatusCode::CONFLICT,
@@ -707,7 +709,11 @@ async fn auth_register(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let Some(bootstrap_token) = request.bootstrap_token.as_deref() else {
-        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "code": "invalid_bootstrap_token" }))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "code": "invalid_bootstrap_token" })),
+        )
+            .into_response();
     };
     match auth.register_with_bootstrap_token(
         bootstrap_token,
@@ -719,7 +725,8 @@ async fn auth_register(
         Err(AuthError::InvalidBootstrapToken) => (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "code": "invalid_bootstrap_token" })),
-        ).into_response(),
+        )
+        .into_response(),
         Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
     }
 }
