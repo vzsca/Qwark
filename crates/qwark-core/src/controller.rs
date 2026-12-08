@@ -270,6 +270,26 @@ impl RuntimeController {
                 );
             }
         }
+        drop(model_containers);
+
+        // Only the Docker adapter implements this operation. It removes
+        // networks after verifying Qwark ownership and an explicit empty
+        // attachment map; unavailable or unsupported runtimes fail closed.
+        match self.runtime.cleanup_orphaned_inference_networks().await {
+            Ok(removed) if removed > 0 => {
+                tracing::info!(
+                    count = removed,
+                    "Removed orphaned Qwark inference networks during startup reconciliation"
+                );
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    "Could not clean orphaned inference networks; leaving runtime resources untouched"
+                );
+            }
+        }
         Ok(())
     }
 
