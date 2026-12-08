@@ -93,7 +93,7 @@ impl ModelManager {
         input.seek(SeekFrom::Start(0))?;
         if expected_size == 0 || expected_size > MAX_MODEL_BYTES {
             return Err(ModelManagerError::InvalidInput(
-                "GGUF file is empty or exceeds the 512 GiB import limit",
+                "GGUF file is empty or exceeds the 64 GiB import limit",
             ));
         }
 
