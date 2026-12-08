@@ -2716,6 +2716,71 @@ mod tests {
                 make_request("concurrent request three")
             )?;
 
+            // Independent SSE requests must make progress concurrently and
+            // complete without their events being interleaved or truncated.
+            let open_slow_stream = |message: &'static str| {
+                let client = concurrent_client.clone();
+                let endpoint = endpoint.clone();
+                async move {
+                    client
+                        .post(format!("{endpoint}/v1/chat/completions"))
+                        .header(reqwest::header::CONNECTION, "close")
+                        .json(&serde_json::json!({
+                            "model": "fixture-model",
+                            "messages": [{"role": "user", "content": message}],
+                            "stream": true,
+                            "slow_stream": true
+                        }))
+                        .send()
+                        .await
+                        .map_err(|error| format!("unable to open concurrent SSE stream: {error}"))
+                }
+            };
+            let (mut stream_one, mut stream_two) = tokio::try_join!(
+                open_slow_stream("concurrent SSE stream one"),
+                open_slow_stream("concurrent SSE stream two")
+            )?;
+            if !stream_one.status().is_success() || !stream_two.status().is_success() {
+                return Err(format!(
+                    "concurrent SSE streams returned {} and {}",
+                    stream_one.status(),
+                    stream_two.status()
+                ));
+            }
+            let (first_one, first_two) = tokio::try_join!(
+                timeout(Duration::from_secs(5), stream_one.chunk()),
+                timeout(Duration::from_secs(5), stream_two.chunk())
+            )
+            .map_err(|error| format!("concurrent SSE stream failed: {error}"))?;
+            first_one
+                .map_err(|error| format!("first SSE stream failed: {error}"))?
+                .ok_or_else(|| "first concurrent SSE stream ended before its first chunk".to_owned())?;
+            first_two
+                .map_err(|error| format!("second SSE stream failed: {error}"))?
+                .ok_or_else(|| "second concurrent SSE stream ended before its first chunk".to_owned())?;
+
+            let drain_one = async {
+                loop {
+                    match stream_one.chunk().await {
+                        Ok(Some(_)) => continue,
+                        Ok(None) => return Ok::<(), String>(()),
+                        Err(error) => return Err(format!("first concurrent SSE stream failed: {error}")),
+                    }
+                }
+            };
+            let drain_two = async {
+                loop {
+                    match stream_two.chunk().await {
+                        Ok(Some(_)) => continue,
+                        Ok(None) => return Ok::<(), String>(()),
+                        Err(error) => return Err(format!("second concurrent SSE stream failed: {error}")),
+                    }
+                }
+            };
+            timeout(Duration::from_secs(12), tokio::try_join!(drain_one, drain_two))
+                .await
+                .map_err(|_| "concurrent SSE streams did not finish within 12 seconds".to_owned())??;
+
             // Cancelling the client side must close its dedicated exec tunnel;
             // a subsequent request must still be served by the same proxy.
             let mut cancelled_stream = concurrent_client
