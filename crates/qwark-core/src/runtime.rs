@@ -1083,8 +1083,8 @@ impl DockerRuntime {
     /// the profile's logical ModelArtifacts ID; it is never accepted from UI
     /// or model-generated input.
     ///
-    /// The workload is attached to a dedicated Core-owned internal bridge
-    /// network. Its only published service is bound to host loopback.
+    /// The workload has no network interface. Core reaches its loopback-only
+    /// inference server through a fixed Docker exec stdio tunnel.
     /// Memory workloads are intentionally rejected until encrypted-vault
     /// storage and key brokering are implemented.
     pub(crate) fn build_inference_workload_args(
@@ -1159,8 +1159,6 @@ impl DockerRuntime {
             ));
         }
 
-        let network_name = crate::inference_network::network_name(approval_id)
-            .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
         let cpu_limit = format!("{:.3}", profile.cpu_millis as f64 / 1_000.0);
         let args = vec![
             "create".into(),
@@ -1171,9 +1169,8 @@ impl DockerRuntime {
             format!("--label=qwark.approval={approval_id}"),
             "--label=qwark.workload=inference".into(),
             format!("--label=qwark.source={}", model_mount.source_id),
-            format!("--label=qwark.network={network_name}"),
-            format!("--network={network_name}"),
-            "--publish=127.0.0.1::8080/tcp".into(),
+            "--label=qwark.transport=exec-stdio".into(),
+            "--network=none".into(),
             "--read-only".into(),
             "--cap-drop=ALL".into(),
             "--security-opt=no-new-privileges:true".into(),
@@ -1220,9 +1217,6 @@ impl DockerRuntime {
         self.require_secure_inference_engine().await?;
         let args =
             Self::build_inference_workload_args(profile, model_file, component_id, approval_id)?;
-        let network_name = self
-            .ensure_inference_network(component_id, approval_id)
-            .await?;
         let create_result = match self.run(&args).await {
             Ok(output) => {
                 let id = output.trim();
@@ -1264,17 +1258,6 @@ impl DockerRuntime {
         let id = match create_result {
             Ok(id) => id,
             Err(error) => {
-                if let Err(cleanup_error) = self
-                    .remove_inference_network(component_id, approval_id)
-                    .await
-                {
-                    tracing::error!(
-                        component = %component_id,
-                        network = %network_name,
-                        error = %cleanup_error,
-                        "Failed to clean up inference network after container creation failure"
-                    );
-                }
                 return Err(error);
             }
         };
@@ -1289,7 +1272,6 @@ impl DockerRuntime {
                 model_file,
                 component_id,
                 approval_id,
-                &network_name,
             ),
             Err(error) => Err(error),
         };
@@ -1319,7 +1301,6 @@ impl DockerRuntime {
         model_file: &Path,
         component_id: &str,
         approval_id: &str,
-        network_name: &str,
     ) -> Result<(), RuntimeError> {
         profile.validate().map_err(|error| {
             RuntimeError::InvalidContainerSpec(format!("invalid workload profile: {error}"))
@@ -1385,28 +1366,22 @@ impl DockerRuntime {
             });
         let expected_nano_cpus = u64::from(profile.cpu_millis) * 1_000_000;
         let expected_memory_swap = profile.memory_bytes;
-        let port_binding_valid = host
+        let no_published_ports = host
             .get("PortBindings")
-            .and_then(serde_json::Value::as_object)
-            .is_some_and(|bindings| {
-                bindings.len() == 1
-                    && bindings
-                        .get("8080/tcp")
-                        .and_then(serde_json::Value::as_array)
-                        .is_some_and(|entries| {
-                            entries.len() == 1
-                                && entries[0].get("HostIp").and_then(serde_json::Value::as_str)
-                                    == Some("127.0.0.1")
-                                && entries[0]
-                                    .get("HostPort")
-                                    .and_then(serde_json::Value::as_str)
-                                    == Some("")
-                        })
+            .is_none_or(|bindings| {
+                bindings.is_null()
+                    || bindings
+                        .as_object()
+                        .is_some_and(|bindings| bindings.is_empty())
             });
-        let network_binding_valid = container
-            .pointer("/NetworkSettings/Networks")
-            .and_then(serde_json::Value::as_object)
-            .is_some_and(|networks| networks.len() == 1 && networks.contains_key(network_name));
+        let no_network_interfaces = host
+            .get("NetworkMode")
+            .and_then(serde_json::Value::as_str)
+            == Some("none")
+            && container
+                .pointer("/NetworkSettings/Networks")
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(|networks| networks.len() == 1 && networks.contains_key("none"));
         // Docker inspect exposes the effective tmpfs options separately from
         // Mounts. Verify every restriction instead of treating any writable
         // /tmp mount as equivalent to the approved bounded no-exec tmpfs.
@@ -1472,7 +1447,6 @@ impl DockerRuntime {
             && label_matches("qwark.network", network_name)
             && config.get("Image").and_then(serde_json::Value::as_str)
                 == Some(profile.image.as_str())
-            && host.get("NetworkMode").and_then(serde_json::Value::as_str) == Some(network_name)
             && host
                 .get("ReadonlyRootfs")
                 .and_then(serde_json::Value::as_bool)
@@ -1486,8 +1460,8 @@ impl DockerRuntime {
             && number_matches("MemorySwap", expected_memory_swap)
             && number_matches("NanoCpus", expected_nano_cpus)
             && config.get("User").and_then(serde_json::Value::as_str) == Some("65532:65532")
-            && port_binding_valid
-            && network_binding_valid
+            && no_published_ports
+            && no_network_interfaces
             && tmpfs_valid
             && nofile_limit_valid
             && restart_policy_valid
