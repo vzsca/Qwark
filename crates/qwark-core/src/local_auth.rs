@@ -164,7 +164,10 @@ impl LocalAuth {
         display_name: &str,
         password: &str,
     ) -> Result<AuthCredentials, AuthError> {
-        let mut token = self.bootstrap_token.lock().map_err(|_| AuthError::Unavailable)?;
+        let mut token = self
+            .bootstrap_token
+            .lock()
+            .map_err(|_| AuthError::Unavailable)?;
         let Some(expected_token) = token.as_deref() else {
             return Err(AuthError::InvalidBootstrapToken);
         };
