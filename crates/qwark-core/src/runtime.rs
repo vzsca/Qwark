@@ -2784,8 +2784,12 @@ mod tests {
                 .timeout(Duration::from_secs(60))
                 .build()
                 .map_err(|error| error.to_string())?;
+            // Each HTTP request gets its own Docker exec tunnel. Do not let
+            // reqwest reuse a keep-alive connection after llama-server or the
+            // stdio bridge has closed that tunnel.
             let response = match client
                 .post(format!("{endpoint}/v1/chat/completions"))
+                .header(reqwest::header::CONNECTION, "close")
                 .json(&serde_json::json!({
                     "model": "qwark-reference",
                     "messages": [{"role": "user", "content": "Reply with a short greeting."}],
@@ -2833,8 +2837,12 @@ mod tests {
                 ));
             }
 
+            // Each HTTP request gets its own Docker exec tunnel. Do not let
+            // reqwest reuse a keep-alive connection after llama-server or the
+            // stdio bridge has closed that tunnel.
             let response = match client
                 .post(format!("{endpoint}/v1/chat/completions"))
+                .header(reqwest::header::CONNECTION, "close")
                 .json(&serde_json::json!({
                     "model": "qwark-reference",
                     "messages": [{"role": "user", "content": "Continue briefly."}],
