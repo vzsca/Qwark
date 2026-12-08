@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::storage::AppPaths;
+use crate::{process_lock::{AppProcessLock, ProcessLockError}, storage::AppPaths};
 
 const BACKUP_FORMAT_VERSION: u32 = 1;
 
@@ -23,6 +23,8 @@ pub enum BackupError {
     Database(#[from] rusqlite::Error),
     #[error("backup manifest is invalid: {0}")]
     Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    ProcessLock(#[from] ProcessLockError),
     #[error("invalid backup: {0}")]
     Invalid(&'static str),
     #[error(
@@ -242,6 +244,9 @@ impl BackupManager {
     }
 
     pub fn restore(&self, id: &str) -> Result<(), BackupError> {
+        // Enforce the stop-first requirement at the library boundary so every
+        // caller, not only the CLI, is protected from replacing live data.
+        let _process_lock = AppProcessLock::acquire(&self.paths.root)?;
         let source = self.backup_path(id)?;
         self.verify(id)?;
         let stage = self.paths.root.join(format!(".restore-{}", Uuid::new_v4()));
