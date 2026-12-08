@@ -52,6 +52,7 @@ async function sendMessage(content) {
   if (!activeId) {
     const conversation = await postJson("/v1/conversations", { title: titleFrom(content) });
     activeId = conversation.id; setTitle(conversation.title);
+    $("page").dataset.conversationId = activeId;
     history.replaceState({}, "", "/chat/" + encodeURIComponent(activeId));
     emit("conversations-changed");
   }
