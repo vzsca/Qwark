@@ -378,6 +378,19 @@ pub async fn router_with_storage(
             tracing::warn!(%error, "GGUF staging cleanup task failed");
         }
     }
+    let deletion_cleanup_manager = Arc::clone(&model_manager);
+    match tokio::task::spawn_blocking(move || deletion_cleanup_manager.cleanup_stale_deletions()).await {
+        Ok(Ok(recovered)) if recovered > 0 => {
+            tracing::info!(recovered, "Recovered interrupted model removals");
+        }
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => {
+            tracing::error!(%error, "Could not recover interrupted model removals");
+        }
+        Err(error) => {
+            tracing::error!(%error, "Model removal recovery task failed");
+        }
+    }
     let chat = Arc::new(ChatService::with_managed_inference(
         storage.clone(),
         Arc::clone(&controller),
