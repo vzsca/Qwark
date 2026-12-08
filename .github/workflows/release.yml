@@ -129,6 +129,48 @@ jobs:
           Compress-Archive -Path dist/qwark/* -DestinationPath "dist/qwark-$version-windows-x86_64.zip"
           Remove-Item -Recurse -Force dist/qwark
 
+      - name: Smoke-test extracted Linux package
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t archives < <(find dist -maxdepth 1 -type f -name 'qwark-*-linux-x86_64.tar.gz')
+          test "${#archives[@]}" -eq 1
+          smoke_dir="$(mktemp -d)"
+          tar -tzf "${archives[0]}" | grep --fixed-strings --line-regexp 'qwark/qwark'
+          tar -xzf "${archives[0]}" -C "$smoke_dir"
+          test -x "$smoke_dir/qwark/qwark"
+          test -f "$smoke_dir/qwark/beta-quickstart.md"
+          "$smoke_dir/qwark/qwark" --help
+          "$smoke_dir/qwark/qwark" --version
+          bash scripts/smoke-installed-package.sh "$smoke_dir/qwark/qwark"
+          rm -rf "$smoke_dir"
+
+      - name: Smoke-test extracted Windows package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archives = @(Get-ChildItem dist -Filter 'qwark-*-windows-x86_64.zip' -File)
+          if ($archives.Count -ne 1) {
+            throw "Expected exactly one Windows package archive"
+          }
+          $smokeDir = Join-Path $env:RUNNER_TEMP ("qwark-package-smoke-" + [guid]::NewGuid())
+          Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $smokeDir
+          $binary = Join-Path $smokeDir "qwark.exe"
+          if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
+            throw "Extracted package does not contain qwark.exe"
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $smokeDir "beta-quickstart.md") -PathType Leaf)) {
+            throw "Extracted package is missing beta-quickstart.md"
+          }
+          & $binary --help
+          if ($LASTEXITCODE -ne 0) { throw "Packaged Windows --help failed" }
+          & $binary --version
+          if ($LASTEXITCODE -ne 0) { throw "Packaged Windows --version failed" }
+          & pwsh -NoProfile -File scripts/smoke-installed-package.ps1 -Binary $binary
+          if ($LASTEXITCODE -ne 0) { throw "Installed-package Windows smoke test failed" }
+          Remove-Item -Recurse -Force $smokeDir
+
       - name: Upload platform package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

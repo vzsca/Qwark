@@ -36,11 +36,11 @@ Compare the displayed hash with the matching line in `SHA256SUMS.txt`, extract t
 
 ## Start the local workspace
 
-Run `qwark` from the extracted directory. The Core listens on `http://127.0.0.1:4317` by default. It does not print an authentication secret in the terminal.
+Run `qwark` from the extracted directory. The Core listens on `http://127.0.0.1:4317` by default. On the first launch, it prints a one-time setup token in the terminal; enter that token on the sign-in page. Do not share the token.
 
 1. Keep the Core process running while using Qwark.
 2. Open [http://127.0.0.1:4317](http://127.0.0.1:4317) in your browser.
-3. On first launch, create the local owner account with a username, display name and password (minimum 12 characters).
+3. On first launch, copy the one-time setup token from the Core terminal into the sign-in page, then create the local owner account with a username, display name and password (minimum 12 characters).
 4. On later launches, sign in with the same username and password.
 5. Use the workspace to inspect the available local features.
 
