@@ -66,29 +66,53 @@ impl RuntimeManager {
 
     /// Probes every adapter independently and atomically publishes a fresh snapshot.
     pub(crate) async fn refresh(&self) -> Vec<RuntimeInfo> {
-        let mut results = Vec::with_capacity(self.adapters.len());
-        for adapter in &self.adapters {
-            let kind = adapter.kind();
-            let result = tokio::time::timeout(PROBE_TIMEOUT, adapter.health()).await;
-            let info = match result {
-                Ok(Ok(info)) => info,
-                Ok(Err(error)) => RuntimeInfo {
-                    kind,
-                    health: RuntimeHealth::Degraded,
-                    capabilities: adapter.capabilities(),
-                    detail: Some(error.to_string()),
-                    diagnostic: Some(runtime_diagnostic(&error).into()),
-                },
-                Err(_) => RuntimeInfo {
-                    kind,
-                    health: RuntimeHealth::Degraded,
-                    capabilities: adapter.capabilities(),
-                    detail: Some("runtime health probe exceeded 3 seconds".into()),
-                    diagnostic: Some("probe_timeout".into()),
-                },
-            };
-            results.push(info);
+        let mut probes = tokio::task::JoinSet::new();
+        for (index, adapter) in self.adapters.iter().cloned().enumerate() {
+            probes.spawn(async move {
+                let kind = adapter.kind();
+                let result = tokio::time::timeout(PROBE_TIMEOUT, adapter.health()).await;
+                let info = match result {
+                    Ok(Ok(info)) => info,
+                    Ok(Err(error)) => RuntimeInfo {
+                        kind,
+                        health: RuntimeHealth::Degraded,
+                        capabilities: adapter.capabilities(),
+                        detail: Some(error.to_string()),
+                        diagnostic: Some(runtime_diagnostic(&error).into()),
+                    },
+                    Err(_) => RuntimeInfo {
+                        kind,
+                        health: RuntimeHealth::Degraded,
+                        capabilities: adapter.capabilities(),
+                        detail: Some("runtime health probe exceeded 3 seconds".into()),
+                        diagnostic: Some("probe_timeout".into()),
+                    },
+                };
+                (index, info)
+            });
         }
+
+        // JoinSet yields tasks in completion order; restore registration order
+        // so runtime selection remains deterministic.
+        let mut ordered_results = vec![None; self.adapters.len()];
+        while let Some(joined) = probes.join_next().await {
+            if let Ok((index, info)) = joined {
+                ordered_results[index] = Some(info);
+            }
+        }
+        let results: Vec<RuntimeInfo> = ordered_results
+            .into_iter()
+            .enumerate()
+            .map(|(index, info)| {
+                info.unwrap_or_else(|| RuntimeInfo {
+                    kind: self.adapters[index].kind(),
+                    health: RuntimeHealth::Degraded,
+                    capabilities: self.adapters[index].capabilities(),
+                    detail: Some("runtime health probe task failed".into()),
+                    diagnostic: Some("probe_task_failed".into()),
+                })
+            })
+            .collect();
         {
             let mut previous = self.statuses.write().await;
             for current in &results {
@@ -172,6 +196,7 @@ mod tests {
         kind: RuntimeKind,
         health: RuntimeHealth,
         calls: Arc<AtomicUsize>,
+        delay: Duration,
     }
 
     #[async_trait]
@@ -194,6 +219,7 @@ mod tests {
         }
 
         async fn health(&self) -> Result<RuntimeInfo, RuntimeError> {
+            tokio::time::sleep(self.delay).await;
             self.calls.fetch_add(1, Ordering::Relaxed);
             Ok(RuntimeInfo {
                 kind: self.kind.clone(),
@@ -212,6 +238,7 @@ mod tests {
                 kind,
                 health,
                 calls: Arc::clone(&calls),
+                delay: Duration::ZERO,
             }),
             calls,
         )
@@ -233,6 +260,40 @@ mod tests {
         assert_eq!(podman_calls.load(Ordering::Relaxed), 1);
         manager.snapshot().await;
         assert_eq!(docker_calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn runtime_probes_run_concurrently_without_changing_registration_order() {
+        let docker_calls = Arc::new(AtomicUsize::new(0));
+        let podman_calls = Arc::new(AtomicUsize::new(0));
+        let docker: Arc<dyn RuntimeAdapter> = Arc::new(MockRuntime {
+            kind: RuntimeKind::Docker,
+            health: RuntimeHealth::Available,
+            calls: Arc::clone(&docker_calls),
+            delay: Duration::from_millis(400),
+        });
+        let podman: Arc<dyn RuntimeAdapter> = Arc::new(MockRuntime {
+            kind: RuntimeKind::Podman,
+            health: RuntimeHealth::Available,
+            calls: Arc::clone(&podman_calls),
+            delay: Duration::from_millis(400),
+        });
+        let manager = RuntimeManager::new(vec![docker, podman]);
+
+        let statuses = tokio::time::timeout(Duration::from_millis(700), manager.refresh())
+            .await
+            .expect("independent runtime probes should finish concurrently");
+
+        assert_eq!(statuses.len(), 2);
+        assert_eq!(statuses[0].kind, RuntimeKind::Docker);
+        assert_eq!(statuses[1].kind, RuntimeKind::Podman);
+        assert!(
+            statuses
+                .iter()
+                .all(|status| status.health == RuntimeHealth::Available)
+        );
+        assert_eq!(docker_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(podman_calls.load(Ordering::Relaxed), 1);
     }
 
     #[test]
