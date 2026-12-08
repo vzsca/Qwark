@@ -540,7 +540,12 @@ impl AppStorage {
                 component_id = excluded.component_id,
                 model_id = excluded.model_id,
                 resources_json = excluded.resources_json",
-            params![pending.approval_id, pending.component_id, pending.model_id, resources_json],
+            params![
+                pending.approval_id,
+                pending.component_id,
+                pending.model_id,
+                resources_json
+            ],
         )?;
         Ok(())
     }
@@ -926,7 +931,12 @@ mod tests {
                     },
                 )
                 .unwrap();
-            assert!(storage.list_pending_container_creations().unwrap().is_empty());
+            assert!(
+                storage
+                    .list_pending_container_creations()
+                    .unwrap()
+                    .is_empty()
+            );
             let managed = storage.list_managed_containers().unwrap();
             assert_eq!(managed.len(), 1);
             assert_eq!(managed[0].container_id, "a".repeat(64));
