@@ -475,11 +475,13 @@ impl ModelManager {
                         "model removal recovery file size does not match its catalogue record",
                     ));
                 }
-                let expected_hash = model.sha256.as_deref().ok_or(
-                    ModelManagerError::InvalidInput(
-                        "model catalogue record has no SHA-256 digest",
-                    ),
-                )?;
+                let expected_hash =
+                    model
+                        .sha256
+                        .as_deref()
+                        .ok_or(ModelManagerError::InvalidInput(
+                            "model catalogue record has no SHA-256 digest",
+                        ))?;
                 let mut hasher = Sha256::new();
                 let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
                 loop {
