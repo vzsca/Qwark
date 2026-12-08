@@ -74,7 +74,6 @@ jobs:
       - name: Exercise recovery lookup after interrupted Docker create
         env:
           QWARK_DOCKER_INTEGRATION: "1"
-          QWARK_DOCKER_INTEGRATION_IMAGE: ${{ env.QWARK_DOCKER_INTEGRATION_IMAGE }}
         run: cargo test --locked -p qwark-core docker_integration_recovers_container_by_durable_approval_label -- --nocapture
       - name: Exercise real Docker inference lifecycle and chat streaming
         env:
