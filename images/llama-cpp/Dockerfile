@@ -64,13 +64,15 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=llama-build /out/llama-server /usr/local/bin/llama-server
-COPY --from=proxy-build /qwark-stdio-proxy /usr/local/bin/qwark-stdio-proxy
+# DockerRuntime invokes this exact absolute path through docker exec.
+COPY --from=proxy-build /qwark-stdio-proxy /qwark-stdio-proxy
 COPY images/llama-cpp/entrypoint.sh /usr/local/bin/qwark-entrypoint
 
 RUN chmod 0555 \
         /usr/local/bin/llama-server \
-        /usr/local/bin/qwark-stdio-proxy \
-        /usr/local/bin/qwark-entrypoint
+        /qwark-stdio-proxy \
+        /usr/local/bin/qwark-entrypoint \
+    && test -x /qwark-stdio-proxy
 
 ENV QWARK_MODEL_PATH=/model.gguf
 
