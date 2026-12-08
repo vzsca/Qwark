@@ -2691,6 +2691,9 @@ mod tests {
                 .stop_container(&container_id, &permissions, component_id)
                 .await
                 .map_err(|error| error.to_string())?;
+            if reqwest::get(format!("{endpoint}/health")).await.is_ok() {
+                return Err("the local inference proxy remained reachable after stop".into());
+            }
 
             let restarted_endpoint = runtime
                 .start_container(&container_id, &permissions, component_id)
@@ -2704,6 +2707,12 @@ mod tests {
                 .stop_container(&container_id, &permissions, component_id)
                 .await
                 .map_err(|error| error.to_string())?;
+            if reqwest::get(format!("{restarted_endpoint}/health"))
+                .await
+                .is_ok()
+            {
+                return Err("the restarted inference proxy remained reachable after stop".into());
+            }
             Ok(())
         }
         .await;
@@ -2727,7 +2736,6 @@ mod tests {
                 .is_err(),
             "the inference container should have been removed"
         );
-
     }
 
     #[test]
