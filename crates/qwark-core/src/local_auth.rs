@@ -699,6 +699,53 @@ mod tests {
     }
 
     #[test]
+    fn first_owner_registration_requires_a_one_time_bootstrap_token() {
+        let path =
+            std::env::temp_dir().join(format!("qwark-auth-{}.sqlite3", random_hex(8).unwrap()));
+        let auth = LocalAuth::open(&path).unwrap();
+        let token = auth
+            .bootstrap_token_for_terminal()
+            .unwrap()
+            .expect("fresh installation must have a setup token");
+        assert_eq!(token.len(), TOKEN_BYTES * 2);
+        assert!(matches!(
+            auth.register_with_bootstrap_token(
+                "incorrect-token",
+                "owner",
+                "Owner",
+                "correct-horse-battery-staple"
+            ),
+            Err(AuthError::InvalidBootstrapToken)
+        ));
+        let credentials = auth
+            .register_with_bootstrap_token(
+                &token,
+                "owner",
+                "Owner",
+                "correct-horse-battery-staple",
+            )
+            .unwrap();
+        assert!(auth.validate(&credentials.token, None));
+        assert!(auth.bootstrap_token_for_terminal().unwrap().is_none());
+        assert!(matches!(
+            auth.register_with_bootstrap_token(
+                &token,
+                "another",
+                "Another",
+                "correct-horse-battery-staple"
+            ),
+            Err(AuthError::InvalidBootstrapToken)
+        ));
+        drop(auth);
+        let reopened = LocalAuth::open(&path).unwrap();
+        assert!(reopened.bootstrap_token_for_terminal().unwrap().is_none());
+        drop(reopened);
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
+        let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
+    }
+
+    #[test]
     fn login_checks_password_and_rate_limits() {
         let path =
             std::env::temp_dir().join(format!("qwark-auth-{}.sqlite3", random_hex(8).unwrap()));
