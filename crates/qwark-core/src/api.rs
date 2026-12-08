@@ -80,11 +80,13 @@ impl ApiState {
     }
 
     pub fn with_runtime_config(registry: Registry, config: RuntimeConfig) -> Self {
+        let inference_image = config.inference_image.clone();
         Self::with_providers(
             registry,
             SystemHostResourceProvider,
             RuntimeManager::from_config(config),
         )
+        .with_inference_image(inference_image)
     }
 
     pub fn with_runtime_config_and_component_root(
@@ -92,11 +94,7 @@ impl ApiState {
         config: RuntimeConfig,
         component_root: PathBuf,
     ) -> Self {
-        let mut state = Self::with_providers(
-            registry,
-            SystemHostResourceProvider,
-            RuntimeManager::from_config(config),
-        );
+        let mut state = Self::with_runtime_config(registry, config);
         state.registry_root = Some(component_root);
         state
     }
@@ -1820,6 +1818,28 @@ mod tests {
                 },
             }
         }
+    }
+
+    #[test]
+    fn runtime_config_inference_image_is_preserved_by_api_state_constructors() {
+        let image = format!("ghcr.io/vzsca/qwark/inference@sha256:{}", "a".repeat(64));
+        let config = RuntimeConfig {
+            inference_image: Some(image.clone()),
+            ..RuntimeConfig::default()
+        };
+        let state = ApiState::with_runtime_config(Registry::default(), config);
+        assert_eq!(state.inference_image.as_deref(), Some(image.as_str()));
+
+        let config = RuntimeConfig {
+            inference_image: Some(image.clone()),
+            ..RuntimeConfig::default()
+        };
+        let state = ApiState::with_runtime_config_and_component_root(
+            Registry::default(),
+            config,
+            PathBuf::from("components"),
+        );
+        assert_eq!(state.inference_image.as_deref(), Some(image.as_str()));
     }
 
     #[test]
