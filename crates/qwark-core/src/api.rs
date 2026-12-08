@@ -733,29 +733,31 @@ async fn auth_register(
     let Some(auth) = state.local_auth else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let Some(bootstrap_token) = request.bootstrap_token.as_deref() else {
+    let Some(bootstrap_token) = request.bootstrap_token else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "code": "invalid_bootstrap_token" })),
         )
             .into_response();
     };
-    match auth.register_with_bootstrap_token(
-        bootstrap_token,
-        &request.username,
-        &request.display_name,
-        &request.password,
-    ) {
-        Ok(credentials) => credentials_response(credentials, StatusCode::CREATED),
-        Err(AuthError::InvalidBootstrapToken) => (
+    let username = request.username;
+    let display_name = request.display_name;
+    let password = request.password;
+    match tokio::task::spawn_blocking(move || {
+        auth.register_with_bootstrap_token(&bootstrap_token, &username, &display_name, &password)
+    })
+    .await
+    {
+        Ok(Ok(credentials)) => credentials_response(credentials, StatusCode::CREATED),
+        Ok(Err(AuthError::InvalidBootstrapToken)) => (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "code": "invalid_bootstrap_token" })),
         )
             .into_response(),
-        Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
+        Ok(Err(error)) => (auth_error_status(&error), error.to_string()).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
-
 async fn auth_login(
     State(state): State<ApiState>,
     Json(request): Json<AccountRequest>,
@@ -763,23 +765,27 @@ async fn auth_login(
     let Some(auth) = state.local_auth else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    match auth.login(
-        &request.username,
-        &request.password,
-        request.two_factor_code.as_deref(),
-    ) {
-        Ok(credentials) => credentials_response(credentials, StatusCode::OK),
-        Err(AuthError::TwoFactorRequired) => (
+    let username = request.username;
+    let password = request.password;
+    let two_factor_code = request.two_factor_code;
+    match tokio::task::spawn_blocking(move || {
+        auth.login(&username, &password, two_factor_code.as_deref())
+    })
+    .await
+    {
+        Ok(Ok(credentials)) => credentials_response(credentials, StatusCode::OK),
+        Ok(Err(AuthError::TwoFactorRequired)) => (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "code": "two_factor_required" })),
         )
             .into_response(),
-        Err(AuthError::InvalidTwoFactor) => (
+        Ok(Err(AuthError::InvalidTwoFactor)) => (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "code": "invalid_two_factor" })),
         )
             .into_response(),
-        Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
+        Ok(Err(error)) => (auth_error_status(&error), error.to_string()).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
@@ -831,16 +837,17 @@ async fn auth_two_factor_setup(
     let Some(auth) = state.local_auth else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    match auth.begin_two_factor_setup(&request.password) {
-        Ok((secret, provisioning_uri)) => Json(TwoFactorSetupResponse {
+    let password = request.password;
+    match tokio::task::spawn_blocking(move || auth.begin_two_factor_setup(&password)).await {
+        Ok(Ok((secret, provisioning_uri))) => Json(TwoFactorSetupResponse {
             secret,
             provisioning_uri,
         })
         .into_response(),
-        Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
+        Ok(Err(error)) => (auth_error_status(&error), error.to_string()).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
-
 async fn auth_two_factor_enable(
     State(state): State<ApiState>,
     Json(request): Json<TwoFactorCodeRequest>,
@@ -848,12 +855,15 @@ async fn auth_two_factor_enable(
     let Some(auth) = state.local_auth else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    match auth.confirm_two_factor_setup(&request.password, &request.code) {
-        Ok(recovery_codes) => Json(RecoveryCodesResponse { recovery_codes }).into_response(),
-        Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
+    let password = request.password;
+    let code = request.code;
+    match tokio::task::spawn_blocking(move || auth.confirm_two_factor_setup(&password, &code)).await
+    {
+        Ok(Ok(recovery_codes)) => Json(RecoveryCodesResponse { recovery_codes }).into_response(),
+        Ok(Err(error)) => (auth_error_status(&error), error.to_string()).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
-
 async fn auth_two_factor_disable(
     State(state): State<ApiState>,
     Json(request): Json<TwoFactorDisableRequest>,
@@ -861,8 +871,10 @@ async fn auth_two_factor_disable(
     let Some(auth) = state.local_auth else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    match auth.disable_two_factor(&request.password, &request.code) {
-        Ok(()) => {
+    let password = request.password;
+    let code = request.code;
+    match tokio::task::spawn_blocking(move || auth.disable_two_factor(&password, &code)).await {
+        Ok(Ok(())) => {
             let mut response = StatusCode::NO_CONTENT.into_response();
             if let Ok(value) = HeaderValue::from_str(
                 "qwark_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
@@ -871,10 +883,10 @@ async fn auth_two_factor_disable(
             }
             response
         }
-        Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
+        Ok(Err(error)) => (auth_error_status(&error), error.to_string()).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
-
 async fn list_backups(State(state): State<ApiState>) -> Response {
     let Some(manager) = state.backup_manager else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
