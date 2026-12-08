@@ -2673,6 +2673,204 @@ mod tests {
                 return Err("non-streaming completion returned an unexpected response".into());
             }
 
+            // Multiple independent requests must be served concurrently by the
+            // per-container proxy without sharing or corrupting their streams.
+            let concurrent_client = reqwest::Client::new();
+            let make_request = |message: &'static str| {
+                let client = concurrent_client.clone();
+                let endpoint = endpoint.clone();
+                async move {
+                    let response = client
+                        .post(format!("{endpoint}/v1/chat/completions"))
+                        .json(&serde_json::json!({
+                            "model": "fixture-model",
+                            "messages": [{"role": "user", "content": message}],
+                            "stream": false
+                        }))
+                        .send()
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    if !response.status().is_success() {
+                        return Err(format!(
+                            "concurrent completion returned {}",
+                            response.status()
+                        ));
+                    }
+                    let body: serde_json::Value =
+                        response.json().await.map_err(|error| error.to_string())?;
+                    if body
+                        .pointer("/choices/0/message/content")
+                        .and_then(|value| value.as_str())
+                        != Some("Qwark fixture")
+                    {
+                        return Err(
+                            "concurrent completion returned an unexpected response".to_owned()
+                        );
+                    }
+                    Ok::<(), String>(())
+                }
+            };
+            tokio::try_join!(
+                make_request("concurrent request one"),
+                make_request("concurrent request two"),
+                make_request("concurrent request three")
+            )?;
+
+            // Independent SSE requests must make progress concurrently and
+            // complete without their events being interleaved or truncated.
+            let open_slow_stream = |message: &'static str| {
+                let client = concurrent_client.clone();
+                let endpoint = endpoint.clone();
+                async move {
+                    client
+                        .post(format!("{endpoint}/v1/chat/completions"))
+                        .header(reqwest::header::CONNECTION, "close")
+                        .json(&serde_json::json!({
+                            "model": "fixture-model",
+                            "messages": [{"role": "user", "content": message}],
+                            "stream": true,
+                            "slow_stream": true
+                        }))
+                        .send()
+                        .await
+                        .map_err(|error| format!("unable to open concurrent SSE stream: {error}"))
+                }
+            };
+            let (mut stream_one, mut stream_two) = tokio::try_join!(
+                open_slow_stream("concurrent SSE stream one"),
+                open_slow_stream("concurrent SSE stream two")
+            )?;
+            if !stream_one.status().is_success() || !stream_two.status().is_success() {
+                return Err(format!(
+                    "concurrent SSE streams returned {} and {}",
+                    stream_one.status(),
+                    stream_two.status()
+                ));
+            }
+            let (first_one, first_two) = tokio::try_join!(
+                timeout(Duration::from_secs(5), stream_one.chunk()),
+                timeout(Duration::from_secs(5), stream_two.chunk())
+            )
+            .map_err(|error| format!("concurrent SSE stream failed: {error}"))?;
+            let first_one = first_one
+                .map_err(|error| format!("first SSE stream failed: {error}"))?
+                .ok_or_else(|| {
+                    "first concurrent SSE stream ended before its first chunk".to_owned()
+                })?;
+            let first_two = first_two
+                .map_err(|error| format!("second SSE stream failed: {error}"))?
+                .ok_or_else(|| {
+                    "second concurrent SSE stream ended before its first chunk".to_owned()
+                })?;
+
+            let drain_one = async {
+                let mut body = first_one.to_vec();
+                loop {
+                    match stream_one.chunk().await {
+                        Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                        Ok(None) => return Ok::<Vec<u8>, String>(body),
+                        Err(error) => {
+                            return Err(format!("first concurrent SSE stream failed: {error}"));
+                        }
+                    }
+                }
+            };
+            let drain_two = async {
+                let mut body = first_two.to_vec();
+                loop {
+                    match stream_two.chunk().await {
+                        Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                        Ok(None) => return Ok::<Vec<u8>, String>(body),
+                        Err(error) => {
+                            return Err(format!("second concurrent SSE stream failed: {error}"));
+                        }
+                    }
+                }
+            };
+            let (body_one, body_two) = timeout(Duration::from_secs(12), async {
+                tokio::try_join!(drain_one, drain_two)
+            })
+            .await
+            .map_err(|_| "concurrent SSE streams did not finish within 12 seconds".to_owned())??;
+            for (name, body) in [("first", body_one), ("second", body_two)] {
+                let event_count = body
+                    .windows(b"data: ".len())
+                    .filter(|window| *window == b"data: ")
+                    .count();
+                if event_count != 40 {
+                    return Err(format!(
+                        "{name} concurrent SSE stream delivered {event_count} of 40 expected events"
+                    ));
+                }
+            }
+
+            // Cancelling the client side must close its dedicated exec tunnel;
+            // a subsequent request must still be served by the same proxy.
+            let mut cancelled_stream = concurrent_client
+                .post(format!("{endpoint}/v1/chat/completions"))
+                .json(&serde_json::json!({
+                    "model": "fixture-model",
+                    "messages": [{"role": "user", "content": "cancel this stream"}],
+                    "stream": true,
+                    "slow_stream": true
+                }))
+                .send()
+                .await
+                .map_err(|error| format!("unable to open client-cancellation stream: {error}"))?;
+            timeout(Duration::from_secs(5), cancelled_stream.chunk())
+                .await
+                .map_err(|_| {
+                    "client-cancellation stream did not produce its first chunk".to_owned()
+                })?
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| {
+                    "client-cancellation stream ended before its first chunk".to_owned()
+                })?;
+            drop(cancelled_stream);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let after_cancel = concurrent_client
+                .post(format!("{endpoint}/v1/chat/completions"))
+                .json(&serde_json::json!({
+                    "model": "fixture-model",
+                    "messages": [{"role": "user", "content": "request after cancellation"}],
+                    "stream": false
+                }))
+                .send()
+                .await
+                .map_err(|error| format!("proxy failed after client cancellation: {error}"))?;
+            if !after_cancel.status().is_success() {
+                return Err(format!(
+                    "request after client cancellation returned {}",
+                    after_cancel.status()
+                ));
+            }
+
+            // Keep a real streaming request open while stopping the container.
+            // The runtime must close the host proxy and terminate its dedicated
+            // docker exec tunnel rather than leaving the client hanging.
+            let mut slow_stream = reqwest::Client::new()
+                .post(format!("{endpoint}/v1/chat/completions"))
+                .json(&serde_json::json!({
+                    "model": "fixture-model",
+                    "messages": [{"role": "user", "content": "hold this stream open"}],
+                    "stream": true,
+                    "slow_stream": true
+                }))
+                .send()
+                .await
+                .map_err(|error| format!("unable to open cancellation test stream: {error}"))?;
+            if !slow_stream.status().is_success() {
+                return Err(format!(
+                    "cancellation stream returned {}",
+                    slow_stream.status()
+                ));
+            }
+            timeout(Duration::from_secs(5), slow_stream.chunk())
+                .await
+                .map_err(|_| "cancellation stream did not produce its first chunk".to_owned())?
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "cancellation stream ended before its first chunk".to_owned())?;
+
             runtime
                 .stop_container(&container_id, &permissions, component_id)
                 .await

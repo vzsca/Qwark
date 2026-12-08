@@ -94,7 +94,9 @@ fn handle(mut stream: TcpStream) -> io::Result<()> {
         }
         ("POST", "/v1/chat/completions") => {
             let request_body = String::from_utf8_lossy(&body);
-            if request_body.contains("\"stream\":true") {
+            if request_body.contains("\"slow_stream\":true") {
+                write_slow_streaming_response(&mut stream)
+            } else if request_body.contains("\"stream\":true") {
                 write_streaming_response(&mut stream)
             } else {
                 write_response(
@@ -140,6 +142,22 @@ fn write_streaming_response(stream: &mut TcpStream) -> io::Result<()> {
         stream.flush()?;
         // Deliberately separate SSE events to exercise incremental stream parsing.
         thread::sleep(Duration::from_millis(25));
+    }
+    Ok(())
+}
+
+fn write_slow_streaming_response(stream: &mut TcpStream) -> io::Result<()> {
+    const EVENT: &[u8] = b"data: {\"choices\":[{\"delta\":{\"content\":\"still working\"}}]}\n\n";
+    const EVENT_COUNT: usize = 40;
+    let content_length = EVENT.len() * EVENT_COUNT;
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nContent-Length: {content_length}\r\nConnection: close\r\n\r\n"
+    )?;
+    for _ in 0..EVENT_COUNT {
+        stream.write_all(EVENT)?;
+        stream.flush()?;
+        thread::sleep(Duration::from_millis(250));
     }
     Ok(())
 }
