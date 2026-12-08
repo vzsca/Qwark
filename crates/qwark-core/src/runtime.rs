@@ -2544,6 +2544,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn docker_integration_recovers_container_by_durable_approval_label() {
+        if std::env::var("QWARK_DOCKER_INTEGRATION").as_deref() != Ok("1") {
+            return;
+        }
+
+        let image = std::env::var("QWARK_DOCKER_INTEGRATION_IMAGE")
+            .expect("Docker integration image digest must be configured");
+        let runtime = DockerRuntime::default();
+        let mut permissions = PermissionSet::default();
+        permissions.grant(Permission::ContainerManagement);
+
+        let approval_id = format!("ap-{}", uuid::Uuid::new_v4().simple());
+        let component_id = "qwark-ci";
+        let mut create_spec = spec();
+        create_spec.name = format!("qwark-recovery-{}", uuid::Uuid::new_v4().simple());
+        create_spec.image = image;
+
+        // Simulate a Core crash after Docker created the container but before
+        // the managed-container record was committed to durable storage.
+        let container_id = runtime
+            .create_container(&create_spec, &permissions, component_id, &approval_id)
+            .await
+            .unwrap();
+        let recovered = runtime
+            .find_container_by_approval(component_id, &approval_id)
+            .await
+            .unwrap();
+
+        // Always remove the fixture before asserting so a failed lookup does
+        // not leave an orphan in the CI Docker daemon.
+        runtime
+            .remove_container(&container_id, &permissions, component_id)
+            .await
+            .unwrap();
+        assert_eq!(recovered.as_deref(), Some(container_id.as_str()));
+    }
+
+    #[tokio::test]
     async fn docker_integration_runs_full_inference_lifecycle() {
         if std::env::var("QWARK_DOCKER_INTEGRATION").as_deref() != Ok("1") {
             return;
