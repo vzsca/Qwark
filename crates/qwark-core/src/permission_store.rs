@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     audit::{AuditEvent, AuditLog},
-    file_security::{configure_no_follow, validate_regular_file},
+    file_security::{configure_no_follow, restrict_file_permissions, validate_regular_file},
     manifest::{ComponentManifest, Permission, valid_id},
     permission::PermissionSet,
 };
@@ -127,6 +127,8 @@ impl PermissionStore {
                 "store path must be a regular file, not a symlink".into(),
             ));
         }
+        // Correct inherited or pre-existing Windows permissions before reading secrets.
+        restrict_file_permissions(path)?;
         if metadata.len() > MAX_STORE_BYTES {
             return Err(PermissionStoreError::InvalidStore(
                 "store exceeds the 1 MiB size limit".into(),
@@ -490,6 +492,7 @@ impl PermissionStore {
             options.mode(0o600);
         }
         let mut file = options.open(&temporary)?;
+        restrict_file_permissions(&temporary)?;
         let write_result = (|| -> Result<(), std::io::Error> {
             file.write_all(&bytes)?;
             file.sync_all()?;
