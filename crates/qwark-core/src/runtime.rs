@@ -297,12 +297,9 @@ async fn tunnel_exec_connection(
         return;
     };
     let (mut client_read, mut client_write) = client.into_split();
-    let mut input = tokio::spawn(async move {
-        io::copy(&mut client_read, &mut child_stdin).await
-    });
-    let mut output = tokio::spawn(async move {
-        io::copy(&mut child_stdout, &mut client_write).await
-    });
+    let mut input = tokio::spawn(async move { io::copy(&mut client_read, &mut child_stdin).await });
+    let mut output =
+        tokio::spawn(async move { io::copy(&mut child_stdout, &mut client_write).await });
 
     tokio::select! {
         _ = shutdown.changed() => {
@@ -506,11 +503,9 @@ impl DockerRuntime {
         }
 
         let docker_endpoint = self.resolve_local_endpoint().await?;
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .map_err(|error| {
-                RuntimeError::Operation(format!("unable to bind local inference proxy: {error}"))
-            })?;
+        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|error| {
+            RuntimeError::Operation(format!("unable to bind local inference proxy: {error}"))
+        })?;
         let local_address = listener.local_addr().map_err(|error| {
             RuntimeError::Operation(format!("unable to inspect local inference proxy: {error}"))
         })?;
@@ -1344,17 +1339,13 @@ impl DockerRuntime {
             });
         let expected_nano_cpus = u64::from(profile.cpu_millis) * 1_000_000;
         let expected_memory_swap = profile.memory_bytes;
-        let no_published_ports = host
-            .get("PortBindings")
-            .is_none_or(|bindings| {
-                bindings.is_null()
-                    || bindings
-                        .as_object()
-                        .is_some_and(|bindings| bindings.is_empty())
-            });
-        let no_network_interfaces = host
-            .get("NetworkMode")
-            .and_then(serde_json::Value::as_str)
+        let no_published_ports = host.get("PortBindings").is_none_or(|bindings| {
+            bindings.is_null()
+                || bindings
+                    .as_object()
+                    .is_some_and(|bindings| bindings.is_empty())
+        });
+        let no_network_interfaces = host.get("NetworkMode").and_then(serde_json::Value::as_str)
             == Some("none")
             && container
                 .pointer("/NetworkSettings/Networks")
@@ -1641,10 +1632,7 @@ impl DockerRuntime {
         Self::require_container_permission(permissions)?;
         self.verify_owner(id, component_id).await?;
         let transport = self.inference_container_transport(id).await?;
-        if let Some(InferenceContainerTransport::LegacyNetwork {
-            approval_id,
-            ..
-        }) = &transport
+        if let Some(InferenceContainerTransport::LegacyNetwork { approval_id, .. }) = &transport
         {
             self.require_secure_inference_engine().await?;
             self.verify_inference_network(component_id, approval_id)
@@ -1677,11 +1665,9 @@ impl DockerRuntime {
                         return Err(error);
                     }
                 };
-                if let Err(error) = crate::inference_http::wait_until_ready(
-                    &endpoint,
-                    Duration::from_secs(300),
-                )
-                .await
+                if let Err(error) =
+                    crate::inference_http::wait_until_ready(&endpoint, Duration::from_secs(300))
+                        .await
                 {
                     let _ = self.stop_exec_proxy(id).await;
                     if let Err(stop_error) = self
@@ -1704,21 +1690,18 @@ impl DockerRuntime {
                 let inspect = self
                     .run(&["inspect".into(), "--type=container".into(), id.into()])
                     .await?;
-                let endpoint =
-                    crate::inference_transport::endpoint_from_inspect_json_for_network(
-                        &inspect,
-                        &network_name,
-                    )
-                    .map_err(|error| {
-                        RuntimeError::InvalidContainerSpec(format!(
-                            "legacy inference endpoint verification failed: {error}"
-                        ))
-                    })?;
-                if let Err(error) = crate::inference_http::wait_until_ready(
-                    &endpoint,
-                    Duration::from_secs(300),
+                let endpoint = crate::inference_transport::endpoint_from_inspect_json_for_network(
+                    &inspect,
+                    &network_name,
                 )
-                .await
+                .map_err(|error| {
+                    RuntimeError::InvalidContainerSpec(format!(
+                        "legacy inference endpoint verification failed: {error}"
+                    ))
+                })?;
+                if let Err(error) =
+                    crate::inference_http::wait_until_ready(&endpoint, Duration::from_secs(300))
+                        .await
                 {
                     let _ = self
                         .run(&["stop".into(), "--time".into(), "10".into(), id.into()])
@@ -2119,7 +2102,9 @@ mod tests {
         );
         assert_eq!(args.last().unwrap(), &inference_profile().image);
         assert!(
-            !args.iter().any(|argument| argument.starts_with("--publish"))
+            !args
+                .iter()
+                .any(|argument| argument.starts_with("--publish"))
         );
 
         std::fs::remove_file(model_path).unwrap();
