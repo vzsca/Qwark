@@ -192,6 +192,7 @@ impl AuditLog {
         // Lock files are security-sensitive coordination objects too: do not
         // accept a pre-created group/world-accessible empty file.
         Self::validate_metadata(&metadata)?;
+        restrict_file_permissions(&lock_path)?;
         file.lock()?;
         Ok(file)
     }
