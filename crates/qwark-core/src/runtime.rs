@@ -2941,13 +2941,45 @@ mod tests {
                     cancelled_response.status()
                 ));
             }
-            let first_chunk = timeout(Duration::from_secs(30), cancelled_response.chunk())
-                .await
-                .map_err(|_| "real GGUF cancellation stream produced no first chunk within 30 seconds".to_owned())?
-                .map_err(|error| format!("reading first real GGUF cancellation chunk failed: {error}"))?
-                .ok_or_else(|| "real GGUF cancellation stream ended before its first chunk".to_owned())?;
-            if first_chunk.is_empty() {
-                return Err("real GGUF cancellation stream returned an empty first chunk".into());
+            // HTTP body chunks are not guaranteed to align with SSE event
+            // boundaries. Buffer complete lines until an actual token event
+            // has been parsed; only then cancel the in-flight generation.
+            let mut sse_buffer = Vec::new();
+            let token_received = loop {
+                let chunk = timeout(Duration::from_secs(30), cancelled_response.chunk())
+                    .await
+                    .map_err(|_| "real GGUF cancellation stream produced no token event within 30 seconds".to_owned())?
+                    .map_err(|error| format!("reading real GGUF cancellation stream failed: {error}"))?
+                    .ok_or_else(|| "real GGUF cancellation stream ended before a token event".to_owned())?;
+                sse_buffer.extend_from_slice(&chunk);
+
+                let mut token_found = false;
+                while let Some(newline) = sse_buffer.iter().position(|byte| *byte == b'\\n') {
+                    let line = sse_buffer.drain(..=newline).collect::<Vec<_>>();
+                    let line = String::from_utf8_lossy(&line);
+                    let Some(data) = line.trim_end().strip_prefix("data: ") else {
+                        continue;
+                    };
+                    if data == "[DONE]" {
+                        return Err("real GGUF cancellation stream completed before a token event".into());
+                    }
+                    let event: serde_json::Value = serde_json::from_str(data)
+                        .map_err(|error| format!("invalid SSE event before cancellation: {error}"))?;
+                    if event
+                        .pointer("/choices/0/delta/content")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|content| !content.is_empty())
+                    {
+                        token_found = true;
+                        break;
+                    }
+                }
+                if token_found {
+                    break true;
+                }
+            };
+            if !token_received {
+                return Err("real GGUF cancellation stream did not deliver a token".into());
             }
             drop(cancelled_response);
             tokio::time::sleep(Duration::from_millis(250)).await;
