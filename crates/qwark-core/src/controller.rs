@@ -146,6 +146,14 @@ impl RuntimeController {
                 .await
             {
                 Ok(Some(container_id)) => {
+                    let record = ManagedContainerRecord {
+                        container_id: container_id.clone(),
+                        component_id: pending.component_id.clone(),
+                        model_id: pending.model_id.clone(),
+                        resources: pending.resources,
+                        created_at: String::new(),
+                    };
+                    storage.complete_pending_container_creation(&pending.approval_id, &record)?;
                     let pending_key = format!("pending:{}", pending.approval_id);
                     if let Some(lease_id) = self
                         .container_leases
@@ -155,14 +163,6 @@ impl RuntimeController {
                     {
                         self.resources.release(&lease_id)?;
                     }
-                    let record = ManagedContainerRecord {
-                        container_id: container_id.clone(),
-                        component_id: pending.component_id.clone(),
-                        model_id: pending.model_id.clone(),
-                        resources: pending.resources,
-                        created_at: String::new(),
-                    };
-                    storage.complete_pending_container_creation(&pending.approval_id, &record)?;
                     tracing::info!(
                         component = %pending.component_id,
                         container = %container_id,
