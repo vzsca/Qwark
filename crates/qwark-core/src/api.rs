@@ -2654,6 +2654,18 @@ mod tests {
         }));
     }
 
+    #[test]
+    fn model_import_uses_the_long_upload_timeout() {
+        assert_eq!(
+            request_timeout_for_path("/v1/models/import"),
+            Duration::from_secs(30 * 60)
+        );
+        assert_eq!(
+            request_timeout_for_path("/v1/models"),
+            Duration::from_secs(10)
+        );
+    }
+
     #[tokio::test]
     async fn host_resource_state_uses_the_injected_provider() {
         let state = ApiState::with_host_resources(Registry::default(), MockHostResourceProvider);
