@@ -70,7 +70,9 @@ async function sendMessage(content) {
         const block = buffer.slice(0, cut); buffer = buffer.slice(cut + 2);
         const data = block.split("\n").filter(x => x.startsWith("data:")).map(x => x.slice(5).trim()).join("\n");
         if (!data) continue;
-        const e = JSON.parse(data);
+        let e;
+        try { e = JSON.parse(data); }
+        catch { continue; }
         if (e.type === "token") output.textContent += e.content;
         if (e.type === "error") notice(e.message);
         if (e.type === "cancelled") notice("Generation stopped.");
