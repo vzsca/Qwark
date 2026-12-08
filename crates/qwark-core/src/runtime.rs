@@ -1,9 +1,23 @@
-use std::{net::IpAddr, path::Path, process::Stdio, time::Duration};
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    path::Path,
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::{io::AsyncReadExt, process::Command, time::timeout};
+use tokio::{
+    io::{self, AsyncReadExt},
+    net::{TcpListener, TcpStream},
+    process::Command,
+    sync::watch,
+    task::JoinHandle,
+    time::timeout,
+};
 
 use crate::{manifest::Permission, permission::PermissionSet, resource_manager::ResourceVector};
 
@@ -246,6 +260,65 @@ pub(crate) trait ContainerRuntimeAdapter: RuntimeAdapter {
     ) -> Result<(), RuntimeError>;
 }
 
+async fn tunnel_exec_connection(
+    client: TcpStream,
+    executable: String,
+    docker_endpoint: String,
+    container_id: String,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let mut command = Command::new(&executable);
+    command_environment(&mut command, &executable);
+    command
+        .arg(format!("--host={docker_endpoint}"))
+        .arg("exec")
+        .arg("--interactive")
+        .arg("--user=65532:65532")
+        .arg(&container_id)
+        .arg("/qwark-stdio-proxy")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            tracing::warn!(container = %container_id, error = %error, "Unable to start inference stdio tunnel");
+            return;
+        }
+    };
+    let Some(mut child_stdin) = child.stdin.take() else {
+        let _ = child.kill().await;
+        return;
+    };
+    let Some(mut child_stdout) = child.stdout.take() else {
+        let _ = child.kill().await;
+        return;
+    };
+    let (mut client_read, mut client_write) = client.into_split();
+    let mut input = tokio::spawn(async move { io::copy(&mut client_read, &mut child_stdin).await });
+    let mut output =
+        tokio::spawn(async move { io::copy(&mut child_stdout, &mut client_write).await });
+
+    tokio::select! {
+        _ = shutdown.changed() => {
+            let _ = child.kill().await;
+            input.abort();
+            output.abort();
+        }
+        _ = &mut input => {
+            // The local client disconnected; terminate its dedicated exec tunnel.
+            let _ = child.kill().await;
+            output.abort();
+        }
+        _ = &mut output => {
+            input.abort();
+            let _ = child.wait().await;
+        }
+    }
+}
+
 /// Preserve only the user's Docker configuration location and the
 /// platform variables needed to launch the CLI. DOCKER_HOST and
 /// DOCKER_CONTEXT are deliberately not inherited.
@@ -365,12 +438,29 @@ fn validate_local_docker_endpoint(endpoint: &str) -> Result<(), RuntimeError> {
     }
 }
 
+#[derive(Debug)]
+struct InferenceProxyHandle {
+    endpoint: String,
+    shutdown: watch::Sender<bool>,
+    task: JoinHandle<()>,
+}
+
+#[derive(Debug)]
+enum InferenceContainerTransport {
+    ExecStdio,
+    LegacyNetwork {
+        approval_id: String,
+        network_name: String,
+    },
+}
+
 /// Docker CLI adapter. It never invokes a shell and accepts only validated
 /// container IDs for lifecycle operations. New containers receive a fixed,
 /// restrictive security profile; callers cannot override it.
 #[derive(Debug, Clone)]
 pub struct DockerRuntime {
     executable: String,
+    inference_proxies: Arc<Mutex<HashMap<String, InferenceProxyHandle>>>,
 }
 
 impl Default for DockerRuntime {
@@ -394,36 +484,118 @@ impl DockerRuntime {
     pub fn new(executable: impl Into<String>) -> Self {
         Self {
             executable: executable.into(),
+            inference_proxies: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    async fn ensure_inference_network(
-        &self,
-        component_id: &str,
-        approval_id: &str,
-    ) -> Result<String, RuntimeError> {
-        let name = crate::inference_network::network_name(approval_id)
-            .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
-        let args = crate::inference_network::create_network_args(component_id, approval_id)
-            .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
-        let create_result = self.run(&args).await;
-        let inspect = self
-            .run(&["network".into(), "inspect".into(), name.clone()])
-            .await;
-        if let Err(create_error) = create_result
-            && inspect.is_err()
+    async fn start_exec_proxy(&self, container_id: &str) -> Result<String, RuntimeError> {
+        Self::validate_container_id(container_id)?;
         {
-            return Err(create_error);
+            let mut proxies = self.inference_proxies.lock().map_err(|_| {
+                RuntimeError::Operation("inference proxy registry lock is poisoned".into())
+            })?;
+            if let Some(proxy) = proxies.get(container_id)
+                && !proxy.task.is_finished()
+            {
+                return Ok(proxy.endpoint.clone());
+            }
+            proxies.remove(container_id);
         }
-        let inspect = inspect?;
-        crate::inference_network::validate_network_inspect_json(
-            &inspect,
-            &name,
-            component_id,
-            approval_id,
-        )
-        .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
-        Ok(name)
+
+        let docker_endpoint = self.resolve_local_endpoint().await?;
+        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|error| {
+            RuntimeError::Operation(format!("unable to bind local inference proxy: {error}"))
+        })?;
+        let local_address = listener.local_addr().map_err(|error| {
+            RuntimeError::Operation(format!("unable to inspect local inference proxy: {error}"))
+        })?;
+        let endpoint = format!("http://127.0.0.1:{}", local_address.port());
+        let executable = self.executable.clone();
+        let container_id = container_id.to_owned();
+        let task_container_id = container_id.clone();
+        let connection_slots = Arc::new(tokio::sync::Semaphore::new(8));
+        let (shutdown, mut shutdown_rx) = watch::channel(false);
+        let connection_shutdown_tx = shutdown.clone();
+
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    changed = shutdown_rx.changed() => {
+                        if changed.is_err() || *shutdown_rx.borrow() {
+                            break;
+                        }
+                    }
+                    accepted = listener.accept() => {
+                        match accepted {
+                            Ok((client, _)) => {
+                                let Ok(permit) = connection_slots.clone().try_acquire_owned() else {
+                                    drop(client);
+                                    continue;
+                                };
+                                let executable = executable.clone();
+                                let docker_endpoint = docker_endpoint.clone();
+                                let container_id = task_container_id.clone();
+                                let connection_shutdown = connection_shutdown_tx.subscribe();
+                                tokio::spawn(async move {
+                                    let _permit = permit;
+                                    tunnel_exec_connection(
+                                        client,
+                                        executable,
+                                        docker_endpoint,
+                                        container_id,
+                                        connection_shutdown,
+                                    )
+                                    .await;
+                                });
+                            }
+                            Err(error) => {
+                                tracing::warn!(error = %error, "Local inference proxy accept failed");
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        let mut proxies = self.inference_proxies.lock().map_err(|_| {
+            let _ = shutdown.send(true);
+            task.abort();
+            RuntimeError::Operation("inference proxy registry lock is poisoned".into())
+        })?;
+        if let Some(existing) = proxies.get(&container_id)
+            && !existing.task.is_finished()
+        {
+            let existing_endpoint = existing.endpoint.clone();
+            let _ = shutdown.send(true);
+            task.abort();
+            return Ok(existing_endpoint);
+        }
+        proxies.insert(
+            container_id,
+            InferenceProxyHandle {
+                endpoint: endpoint.clone(),
+                shutdown,
+                task,
+            },
+        );
+        Ok(endpoint)
+    }
+
+    async fn stop_exec_proxy(&self, container_id: &str) -> Result<(), RuntimeError> {
+        let proxy = self
+            .inference_proxies
+            .lock()
+            .map_err(|_| {
+                RuntimeError::Operation("inference proxy registry lock is poisoned".into())
+            })?
+            .remove(container_id);
+        if let Some(proxy) = proxy {
+            let _ = proxy.shutdown.send(true);
+            proxy.task.abort();
+            let _ = timeout(Duration::from_secs(2), proxy.task).await;
+        }
+        Ok(())
     }
 
     async fn remove_inference_network(
@@ -885,8 +1057,8 @@ impl DockerRuntime {
     /// the profile's logical ModelArtifacts ID; it is never accepted from UI
     /// or model-generated input.
     ///
-    /// The workload is attached to a dedicated Core-owned internal bridge
-    /// network. Its only published service is bound to host loopback.
+    /// The workload has no network interface. Core reaches its loopback-only
+    /// inference server through a fixed Docker exec stdio tunnel.
     /// Memory workloads are intentionally rejected until encrypted-vault
     /// storage and key brokering are implemented.
     pub(crate) fn build_inference_workload_args(
@@ -961,8 +1133,6 @@ impl DockerRuntime {
             ));
         }
 
-        let network_name = crate::inference_network::network_name(approval_id)
-            .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
         let cpu_limit = format!("{:.3}", profile.cpu_millis as f64 / 1_000.0);
         let args = vec![
             "create".into(),
@@ -973,9 +1143,8 @@ impl DockerRuntime {
             format!("--label=qwark.approval={approval_id}"),
             "--label=qwark.workload=inference".into(),
             format!("--label=qwark.source={}", model_mount.source_id),
-            format!("--label=qwark.network={network_name}"),
-            format!("--network={network_name}"),
-            "--publish=127.0.0.1::8080/tcp".into(),
+            "--label=qwark.transport=exec-stdio".into(),
+            "--network=none".into(),
             "--read-only".into(),
             "--cap-drop=ALL".into(),
             "--security-opt=no-new-privileges:true".into(),
@@ -1019,12 +1188,8 @@ impl DockerRuntime {
                 "invalid component or approval identifier".into(),
             ));
         }
-        self.require_secure_inference_engine().await?;
         let args =
             Self::build_inference_workload_args(profile, model_file, component_id, approval_id)?;
-        let network_name = self
-            .ensure_inference_network(component_id, approval_id)
-            .await?;
         let create_result = match self.run(&args).await {
             Ok(output) => {
                 let id = output.trim();
@@ -1066,17 +1231,6 @@ impl DockerRuntime {
         let id = match create_result {
             Ok(id) => id,
             Err(error) => {
-                if let Err(cleanup_error) = self
-                    .remove_inference_network(component_id, approval_id)
-                    .await
-                {
-                    tracing::error!(
-                        component = %component_id,
-                        network = %network_name,
-                        error = %cleanup_error,
-                        "Failed to clean up inference network after container creation failure"
-                    );
-                }
                 return Err(error);
             }
         };
@@ -1091,7 +1245,6 @@ impl DockerRuntime {
                 model_file,
                 component_id,
                 approval_id,
-                &network_name,
             ),
             Err(error) => Err(error),
         };
@@ -1121,7 +1274,6 @@ impl DockerRuntime {
         model_file: &Path,
         component_id: &str,
         approval_id: &str,
-        network_name: &str,
     ) -> Result<(), RuntimeError> {
         profile.validate().map_err(|error| {
             RuntimeError::InvalidContainerSpec(format!("invalid workload profile: {error}"))
@@ -1187,28 +1339,18 @@ impl DockerRuntime {
             });
         let expected_nano_cpus = u64::from(profile.cpu_millis) * 1_000_000;
         let expected_memory_swap = profile.memory_bytes;
-        let port_binding_valid = host
-            .get("PortBindings")
-            .and_then(serde_json::Value::as_object)
-            .is_some_and(|bindings| {
-                bindings.len() == 1
-                    && bindings
-                        .get("8080/tcp")
-                        .and_then(serde_json::Value::as_array)
-                        .is_some_and(|entries| {
-                            entries.len() == 1
-                                && entries[0].get("HostIp").and_then(serde_json::Value::as_str)
-                                    == Some("127.0.0.1")
-                                && entries[0]
-                                    .get("HostPort")
-                                    .and_then(serde_json::Value::as_str)
-                                    == Some("")
-                        })
-            });
-        let network_binding_valid = container
-            .pointer("/NetworkSettings/Networks")
-            .and_then(serde_json::Value::as_object)
-            .is_some_and(|networks| networks.len() == 1 && networks.contains_key(network_name));
+        let no_published_ports = host.get("PortBindings").is_none_or(|bindings| {
+            bindings.is_null()
+                || bindings
+                    .as_object()
+                    .is_some_and(|bindings| bindings.is_empty())
+        });
+        let no_network_interfaces = host.get("NetworkMode").and_then(serde_json::Value::as_str)
+            == Some("none")
+            && container
+                .pointer("/NetworkSettings/Networks")
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(|networks| networks.len() == 1 && networks.contains_key("none"));
         // Docker inspect exposes the effective tmpfs options separately from
         // Mounts. Verify every restriction instead of treating any writable
         // /tmp mount as equivalent to the approved bounded no-exec tmpfs.
@@ -1271,10 +1413,9 @@ impl DockerRuntime {
             && label_matches("qwark.approval", approval_id)
             && label_matches("qwark.workload", "inference")
             && label_matches("qwark.source", profile.mounts[0].source_id.as_str())
-            && label_matches("qwark.network", network_name)
+            && label_matches("qwark.transport", "exec-stdio")
             && config.get("Image").and_then(serde_json::Value::as_str)
                 == Some(profile.image.as_str())
-            && host.get("NetworkMode").and_then(serde_json::Value::as_str) == Some(network_name)
             && host
                 .get("ReadonlyRootfs")
                 .and_then(serde_json::Value::as_bool)
@@ -1288,8 +1429,8 @@ impl DockerRuntime {
             && number_matches("MemorySwap", expected_memory_swap)
             && number_matches("NanoCpus", expected_nano_cpus)
             && config.get("User").and_then(serde_json::Value::as_str) == Some("65532:65532")
-            && port_binding_valid
-            && network_binding_valid
+            && no_published_ports
+            && no_network_interfaces
             && tmpfs_valid
             && nofile_limit_valid
             && restart_policy_valid
@@ -1383,10 +1524,10 @@ impl DockerRuntime {
         Ok(())
     }
 
-    async fn inference_container_network(
+    async fn inference_container_transport(
         &self,
         id: &str,
-    ) -> Result<Option<(String, String)>, RuntimeError> {
+    ) -> Result<Option<InferenceContainerTransport>, RuntimeError> {
         let output = self
             .run(&["inspect".into(), "--type=container".into(), id.into()])
             .await?;
@@ -1400,7 +1541,8 @@ impl DockerRuntime {
                 "Docker inspect must return exactly one container".into(),
             ));
         }
-        let labels = documents[0].pointer("/Config/Labels");
+        let container = &documents[0];
+        let labels = container.pointer("/Config/Labels");
         let workload = labels
             .and_then(|value| value.get("qwark.workload"))
             .and_then(serde_json::Value::as_str);
@@ -1415,6 +1557,37 @@ impl DockerRuntime {
                     "inference container is missing its approval label".into(),
                 )
             })?;
+
+        let transport = labels
+            .and_then(|value| value.get("qwark.transport"))
+            .and_then(serde_json::Value::as_str);
+        if transport == Some("exec-stdio") {
+            let host = container.get("HostConfig").ok_or_else(|| {
+                RuntimeError::InvalidContainerSpec(
+                    "inference container is missing HostConfig".into(),
+                )
+            })?;
+            let no_published_ports = host.get("PortBindings").is_none_or(|bindings| {
+                bindings.is_null()
+                    || bindings
+                        .as_object()
+                        .is_some_and(|bindings| bindings.is_empty())
+            });
+            let no_network = host.get("NetworkMode").and_then(serde_json::Value::as_str)
+                == Some("none")
+                && container
+                    .pointer("/NetworkSettings/Networks")
+                    .and_then(serde_json::Value::as_object)
+                    .is_some_and(|networks| networks.len() == 1 && networks.contains_key("none"));
+            if !no_published_ports || !no_network {
+                return Err(RuntimeError::InvalidContainerSpec(
+                    "exec-stdio inference container must have no published ports and network mode none"
+                        .into(),
+                ));
+            }
+            return Ok(Some(InferenceContainerTransport::ExecStdio));
+        }
+
         let expected_name = crate::inference_network::network_name(approval_id)
             .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
         let network_label = labels
@@ -1422,10 +1595,13 @@ impl DockerRuntime {
             .and_then(serde_json::Value::as_str);
         if network_label != Some(expected_name.as_str()) {
             return Err(RuntimeError::InvalidContainerSpec(
-                "inference container network label does not match its approval".into(),
+                "inference container transport or network label is invalid".into(),
             ));
         }
-        Ok(Some((approval_id.to_owned(), expected_name)))
+        Ok(Some(InferenceContainerTransport::LegacyNetwork {
+            approval_id: approval_id.to_owned(),
+            network_name: expected_name,
+        }))
     }
 
     async fn require_secure_inference_engine(&self) -> Result<(), RuntimeError> {
@@ -1449,15 +1625,15 @@ impl DockerRuntime {
     ) -> Result<Option<String>, RuntimeError> {
         Self::require_container_permission(permissions)?;
         self.verify_owner(id, component_id).await?;
-        let inference_network = self.inference_container_network(id).await?;
-        if let Some((approval_id, _)) = &inference_network {
+        let transport = self.inference_container_transport(id).await?;
+        if let Some(InferenceContainerTransport::LegacyNetwork { approval_id, .. }) = &transport {
             self.require_secure_inference_engine().await?;
             self.verify_inference_network(component_id, approval_id)
                 .await?;
         }
 
         if let Err(start_error) = self.run(&["start".into(), id.into()]).await {
-            if inference_network.is_some()
+            if transport.is_some()
                 && let Err(stop_error) = self
                     .run(&["stop".into(), "--time".into(), "10".into(), id.into()])
                     .await
@@ -1470,49 +1646,23 @@ impl DockerRuntime {
             }
             return Err(start_error);
         }
-        let endpoint = if let Some((_, network_name)) = inference_network {
-            let verification = match self
-                .run(&["inspect".into(), "--type=container".into(), id.into()])
-                .await
-            {
-                Ok(inspect) => crate::inference_transport::endpoint_from_inspect_json_for_network(
-                    &inspect,
-                    &network_name,
-                )
-                .map(Some)
-                .map_err(|error| {
-                    RuntimeError::InvalidContainerSpec(format!(
-                        "started inference container failed endpoint verification: {error}"
-                    ))
-                }),
-                Err(error) => Err(error),
-            };
-            match verification {
-                Ok(endpoint) => {
-                    if let Some(endpoint) = &endpoint
-                        && let Err(error) = crate::inference_http::wait_until_ready(
-                            endpoint,
-                            Duration::from_secs(300),
-                        )
-                        .await
-                    {
-                        if let Err(stop_error) = self
+
+        match transport {
+            Some(InferenceContainerTransport::ExecStdio) => {
+                let endpoint = match self.start_exec_proxy(id).await {
+                    Ok(endpoint) => endpoint,
+                    Err(error) => {
+                        let _ = self
                             .run(&["stop".into(), "--time".into(), "10".into(), id.into()])
-                            .await
-                        {
-                            tracing::error!(
-                                container = %id,
-                                error = %stop_error,
-                                "Failed to stop inference container after readiness verification failed"
-                            );
-                        }
-                        return Err(RuntimeError::Operation(format!(
-                            "inference service did not become ready: {error}"
-                        )));
+                            .await;
+                        return Err(error);
                     }
-                    endpoint
-                }
-                Err(error) => {
+                };
+                if let Err(error) =
+                    crate::inference_http::wait_until_ready(&endpoint, Duration::from_secs(300))
+                        .await
+                {
+                    let _ = self.stop_exec_proxy(id).await;
                     if let Err(stop_error) = self
                         .run(&["stop".into(), "--time".into(), "10".into(), id.into()])
                         .await
@@ -1520,16 +1670,43 @@ impl DockerRuntime {
                         tracing::error!(
                             container = %id,
                             error = %stop_error,
-                            "Failed to stop inference container after endpoint verification failed"
+                            "Failed to stop inference container after readiness verification failed"
                         );
                     }
-                    return Err(error);
+                    return Err(RuntimeError::Operation(format!(
+                        "inference service did not become ready through the Docker exec tunnel: {error}"
+                    )));
                 }
+                Ok(Some(endpoint))
             }
-        } else {
-            None
-        };
-        Ok(endpoint)
+            Some(InferenceContainerTransport::LegacyNetwork { network_name, .. }) => {
+                let inspect = self
+                    .run(&["inspect".into(), "--type=container".into(), id.into()])
+                    .await?;
+                let endpoint = crate::inference_transport::endpoint_from_inspect_json_for_network(
+                    &inspect,
+                    &network_name,
+                )
+                .map_err(|error| {
+                    RuntimeError::InvalidContainerSpec(format!(
+                        "legacy inference endpoint verification failed: {error}"
+                    ))
+                })?;
+                if let Err(error) =
+                    crate::inference_http::wait_until_ready(&endpoint, Duration::from_secs(300))
+                        .await
+                {
+                    let _ = self
+                        .run(&["stop".into(), "--time".into(), "10".into(), id.into()])
+                        .await;
+                    return Err(RuntimeError::Operation(format!(
+                        "legacy inference service did not become ready: {error}"
+                    )));
+                }
+                Ok(Some(endpoint))
+            }
+            None => Ok(None),
+        }
     }
 
     pub(crate) async fn stop_container(
@@ -1540,6 +1717,7 @@ impl DockerRuntime {
     ) -> Result<(), RuntimeError> {
         Self::require_container_permission(permissions)?;
         self.verify_owner(id, component_id).await?;
+        self.stop_exec_proxy(id).await?;
         self.run(&["stop".into(), "--time".into(), "10".into(), id.into()])
             .await?;
         Ok(())
@@ -1553,11 +1731,15 @@ impl DockerRuntime {
     ) -> Result<(), RuntimeError> {
         Self::require_container_permission(permissions)?;
         self.verify_owner(id, component_id).await?;
-        let inference_network = self.inference_container_network(id).await?;
+        let transport = self.inference_container_transport(id).await?;
+        self.stop_exec_proxy(id).await?;
         // Deliberately omit --force and --volumes: removal must not silently
         // terminate a running workload or delete data stored in anonymous volumes.
         self.run(&["rm".into(), id.into()]).await?;
-        if let Some((approval_id, network_name)) = inference_network
+        if let Some(InferenceContainerTransport::LegacyNetwork {
+            approval_id,
+            network_name,
+        }) = transport
             && let Err(error) = self
                 .remove_inference_network(component_id, &approval_id)
                 .await
@@ -1566,7 +1748,7 @@ impl DockerRuntime {
                 component = %component_id,
                 network = %network_name,
                 error = %error,
-                "Inference container was removed but its dedicated network cleanup failed"
+                "Legacy inference container was removed but its network cleanup failed"
             );
         }
         Ok(())
@@ -1889,8 +2071,8 @@ mod tests {
 
         for expected in [
             "--name=qwark-inference-ap-0123456789abcdef0123456789abcdef",
-            "--network=qwark-inf-ap-0123456789abcdef0123456789abcdef",
-            "--publish=127.0.0.1::8080/tcp",
+            "--network=none",
+            "--label=qwark.transport=exec-stdio",
             "--read-only",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges:true",
@@ -1913,8 +2095,9 @@ mod tests {
         );
         assert_eq!(args.last().unwrap(), &inference_profile().image);
         assert!(
-            args.iter()
-                .any(|argument| argument == "--publish=127.0.0.1::8080/tcp")
+            !args
+                .iter()
+                .any(|argument| argument.starts_with("--publish"))
         );
 
         std::fs::remove_file(model_path).unwrap();
@@ -1944,11 +2127,11 @@ mod tests {
                     "qwark.approval": "ap-0123456789abcdef0123456789abcdef",
                     "qwark.workload": "inference",
                     "qwark.source": "managed-models",
-                    "qwark.network": "qwark-inf-ap-0123456789abcdef0123456789abcdef"
+                    "qwark.transport": "exec-stdio"
                 }
             },
             "HostConfig": {
-                "NetworkMode": "qwark-inf-ap-0123456789abcdef0123456789abcdef",
+                "NetworkMode": "none",
                 "ReadonlyRootfs": true,
                 "Privileged": false,
                 "CapDrop": ["ALL"],
@@ -1964,13 +2147,11 @@ mod tests {
                     "Type": "json-file",
                     "Config": {"max-size": "10m", "max-file": "3"}
                 },
-                "PortBindings": {
-                    "8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": ""}]
-                }
+                "PortBindings": {}
             },
             "NetworkSettings": {
                 "Networks": {
-                    "qwark-inf-ap-0123456789abcdef0123456789abcdef": {}
+                    "none": {}
                 }
             },
             "Mounts": [
@@ -1986,7 +2167,6 @@ mod tests {
                 &canonical,
                 "test-component",
                 "ap-0123456789abcdef0123456789abcdef",
-                "qwark-inf-ap-0123456789abcdef0123456789abcdef",
             )
             .is_ok()
         );
@@ -1999,7 +2179,6 @@ mod tests {
                 &canonical,
                 "test-component",
                 "ap-0123456789abcdef0123456789abcdef",
-                "qwark-inf-ap-0123456789abcdef0123456789abcdef",
             )
             .is_err()
         );
@@ -2037,7 +2216,6 @@ mod tests {
                     &canonical,
                     "test-component",
                     "ap-0123456789abcdef0123456789abcdef",
-                    "qwark-inf-ap-0123456789abcdef0123456789abcdef",
                 )
                 .is_err(),
                 "weakened {weakened_setting} must be rejected"
@@ -2350,10 +2528,9 @@ mod tests {
 
         let approval_id = format!("ap-{}", uuid::Uuid::new_v4().simple());
         let network_name = crate::inference_network::network_name(&approval_id).unwrap();
-        runtime
-            .ensure_inference_network("qwark-ci", &approval_id)
-            .await
-            .unwrap();
+        let network_args =
+            crate::inference_network::create_network_args("qwark-ci", &approval_id).unwrap();
+        runtime.run(&network_args).await.unwrap();
 
         let removed = runtime.cleanup_orphaned_inference_networks().await.unwrap();
         assert!(removed >= 1, "expected the test network to be removed");
@@ -2363,6 +2540,187 @@ mod tests {
                 .await
                 .is_err(),
             "the orphaned network should no longer exist"
+        );
+    }
+
+    #[tokio::test]
+    async fn docker_integration_runs_full_inference_lifecycle() {
+        if std::env::var("QWARK_DOCKER_INTEGRATION").as_deref() != Ok("1") {
+            return;
+        }
+
+        use crate::{
+            chat::{ChatStreamEvent, InferenceBackend},
+            manifest::Permission,
+            permission::PermissionSet,
+            storage::{Message, ModelRecord},
+        };
+
+        let image = std::env::var("QWARK_DOCKER_INTEGRATION_IMAGE")
+            .expect("Docker integration image digest must be configured");
+        let runtime = DockerRuntime::default();
+        let mut permissions = PermissionSet::default();
+        permissions.grant(Permission::ContainerManagement);
+
+        let mut profile = inference_profile();
+        profile.image = image;
+        let approval_id = format!("ap-{}", uuid::Uuid::new_v4().simple());
+        let component_id = "qwark-ci";
+        let directory = std::env::temp_dir().join(format!(
+            "qwark-docker-e2e-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+
+        let model_file = directory.join("fixture.gguf");
+        let mut model_bytes = vec![0_u8; 24];
+        model_bytes[..4].copy_from_slice(b"GGUF");
+        model_bytes[4..8].copy_from_slice(&3_u32.to_le_bytes());
+        std::fs::write(&model_file, model_bytes).unwrap();
+        let model_file = std::fs::canonicalize(model_file).unwrap();
+
+        let container_id = runtime
+            .create_inference_container(
+                &profile,
+                &model_file,
+                &permissions,
+                component_id,
+                &approval_id,
+            )
+            .await
+            .unwrap();
+
+        let exercise: Result<(), String> = async {
+            let endpoint = match runtime
+                .start_container(&container_id, &permissions, component_id)
+                .await
+            {
+                Ok(Some(endpoint)) => endpoint,
+                Ok(None) => return Err("inference start returned no endpoint".into()),
+                Err(error) => {
+                    let logs = runtime
+                        .run(&["logs".into(), container_id.clone()])
+                        .await
+                        .unwrap_or_default();
+                    return Err(format!("{error}; fixture container logs: {logs}"));
+                }
+            };
+            if !endpoint.starts_with("http://127.0.0.1:") {
+                return Err("inference endpoint was not bound to host loopback".into());
+            }
+
+            let backend = crate::inference_http::LocalOpenAiBackend::with_timeout(
+                &endpoint,
+                Duration::from_secs(15),
+            )?;
+            let model = ModelRecord {
+                id: "fixture-model".into(),
+                name: "Docker integration fixture".into(),
+                format: "gguf".into(),
+                relative_path: "fixture.gguf".into(),
+                size_bytes: 24,
+                sha256: None,
+                license: None,
+                created_at: String::new(),
+            };
+            let context = vec![Message {
+                id: "fixture-message".into(),
+                conversation_id: "fixture-conversation".into(),
+                sequence: 1,
+                role: "user".into(),
+                content: "Return a short fixture response".into(),
+                created_at: String::new(),
+            }];
+            let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(16);
+            let generated = backend.generate(&model, &context, Some(events_tx)).await?;
+            if generated != "Qwark fixture" {
+                return Err(format!("unexpected streamed completion: {generated}"));
+            }
+            let mut streamed_tokens = String::new();
+            while let Some(event) = events_rx.recv().await {
+                if let ChatStreamEvent::Token { content } = event {
+                    streamed_tokens.push_str(&content);
+                }
+            }
+            if streamed_tokens != generated {
+                return Err("streamed token events did not match the completion".into());
+            }
+
+            let response = reqwest::Client::new()
+                .post(format!("{endpoint}/v1/chat/completions"))
+                .json(&serde_json::json!({
+                    "model": "fixture-model",
+                    "messages": [{"role": "user", "content": "hello"}],
+                    "stream": false
+                }))
+                .send()
+                .await
+                .map_err(|error| error.to_string())?;
+            if !response.status().is_success() {
+                return Err(format!(
+                    "non-streaming completion returned {}",
+                    response.status()
+                ));
+            }
+            let response: serde_json::Value =
+                response.json().await.map_err(|error| error.to_string())?;
+            if response
+                .pointer("/choices/0/message/content")
+                .and_then(|value| value.as_str())
+                != Some("Qwark fixture")
+            {
+                return Err("non-streaming completion returned an unexpected response".into());
+            }
+
+            runtime
+                .stop_container(&container_id, &permissions, component_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            if reqwest::get(format!("{endpoint}/health")).await.is_ok() {
+                return Err("the local inference proxy remained reachable after stop".into());
+            }
+
+            let restarted_endpoint = runtime
+                .start_container(&container_id, &permissions, component_id)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "restarted inference container returned no endpoint".to_owned())?;
+            if !restarted_endpoint.starts_with("http://127.0.0.1:") {
+                return Err("restarted inference endpoint was not bound to host loopback".into());
+            }
+            runtime
+                .stop_container(&container_id, &permissions, component_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            if reqwest::get(format!("{restarted_endpoint}/health"))
+                .await
+                .is_ok()
+            {
+                return Err("the restarted inference proxy remained reachable after stop".into());
+            }
+            Ok(())
+        }
+        .await;
+
+        // Always attempt a graceful stop before the ownership-checked removal,
+        // including when a chat or readiness assertion fails.
+        let _ = runtime
+            .stop_container(&container_id, &permissions, component_id)
+            .await;
+        let cleanup = runtime
+            .remove_container(&container_id, &permissions, component_id)
+            .await;
+        let _ = std::fs::remove_dir_all(&directory);
+
+        assert!(exercise.is_ok(), "inference lifecycle failed: {exercise:?}");
+        assert!(cleanup.is_ok(), "inference cleanup failed: {cleanup:?}");
+        assert!(
+            runtime
+                .run(&["inspect".into(), "--type=container".into(), container_id])
+                .await
+                .is_err(),
+            "the inference container should have been removed"
         );
     }
 
