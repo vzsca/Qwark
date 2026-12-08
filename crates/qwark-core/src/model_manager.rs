@@ -964,11 +964,13 @@ mod tests {
 
         assert!(!managed.exists());
         assert!(manager.list().unwrap().is_empty());
-        assert!(
-            fs::read_dir(&paths.models)
+        assert!(fs::read_dir(&paths.models).unwrap().all(|entry| {
+            !entry
                 .unwrap()
-                .all(|entry| !entry.unwrap().file_name().to_string_lossy().starts_with(".delete-"))
-        );
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".delete-")
+        }));
 
         drop(manager);
         drop(storage);
