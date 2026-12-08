@@ -2,7 +2,7 @@
 
 > A local-first, modular platform for orchestrating AI models, tools, skills and execution environments.
 
-**Project status:** Qwark is an early Rust-core foundation, not yet a finished end-user application. The authenticated loopback API now exposes conversation CRUD, token-streaming chat with explicit cancellation, and an approval-controlled Docker inference lifecycle (create, start, stop and remove). GGUF import, persistent storage, a single local owner account, persistent revocable sessions, optional TOTP two-factor authentication with recovery codes, verified local backups, permission grants, audit logging and internal inference networking are implemented. The local web workspace includes first-run account creation, sign-in, chat, component lists and health/model status. RAG/Memory, multi-user account management, plugin management, a maintained reference inference image, real-model runtime validation and measured performance benchmarks remain outstanding. A real-Docker CI fixture now covers the managed inference container lifecycle and OpenAI-compatible streaming without claiming to be a production inference engine.
+**Project status:** Qwark is an early Rust-core foundation, not yet a finished end-user application. The authenticated loopback API now exposes conversation CRUD, token-streaming chat with explicit cancellation, and an approval-controlled Docker inference lifecycle (create, start, stop and remove). GGUF import, persistent storage, a single local owner account, persistent revocable sessions, optional TOTP two-factor authentication with recovery codes, verified local backups, permission grants, audit logging and networkless inference isolation and a Docker exec stdio tunnel are implemented. The local web workspace includes first-run account creation, sign-in, chat, component lists and health/model status. RAG/Memory, multi-user account management, plugin management, a maintained reference inference image, real-model runtime validation and measured performance benchmarks remain outstanding. A real-Docker CI fixture now covers the managed inference container lifecycle and OpenAI-compatible streaming over a `docker exec` stdio tunnel without claiming to be a production inference engine.
 
 ## Vision
 
@@ -10,7 +10,7 @@ Qwark aims to provide one application and control plane where users can build th
 
 Qwark must not mandate a specific AI provider, model, tool catalogue or runtime. It should work as a personal local setup and remain extensible enough for other users and community integrations.
 
-The core and user interface should remain available while models, tools and execution environments are started only when needed. The local inference runtime and document-memory service are separate Docker workloads by default. The Core is the only control plane and communication gateway between them. Other tools and integrations may use Docker, Podman, native processes or VMs when their requirements justify it.
+The core and user interface should remain available while models, tools and execution environments are started only when needed. The local inference runtime and document-memory service are separate Docker workloads by default. Inference runs with Docker network mode `none`; the Core is the only control plane and uses a fixed stdio tunnel to reach the server's container-local loopback interface. Other tools and integrations may use Docker, Podman, native processes or VMs when their requirements justify it.
 
 ## Goals
 
@@ -85,7 +85,7 @@ Examples of possible integrations, not mandatory dependencies:
 
 A common adapter layer should hide API differences where practical. Specific capabilities (vision, tool calling, embeddings, context size and streaming) must be declared and checked rather than assumed.
 
-A local model is loaded by an inference engine running in its own Docker container. Model files remain in managed host storage and are mounted read-only into that container. The Core starts/stops the container, enforces resource limits and proxies all inference traffic. Imported documents, their extracted text and indexes belong to a separate memory container and isolated data store; inference containers never mount the document store. A remote model does not require a local container.
+A local model is loaded by an inference engine running in its own Docker container. Model files remain in managed host storage and are mounted read-only into that container. The Core starts/stops the container, enforces resource limits and proxies all inference traffic through a loopback-only host listener and a fixed Docker exec helper. The inference container has no network interface or published ports. Imported documents, their extracted text and indexes belong to a separate memory container and isolated data store; inference containers never mount the document store. A remote model does not require a local container.
 
 ### 4. Tools, skills and plugins
 
