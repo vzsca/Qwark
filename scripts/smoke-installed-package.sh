@@ -61,6 +61,8 @@ stop_core() {
 }
 
 start_core
+curl --silent --show-error --fail "$base/signin" | grep --fixed-strings --quiet 'auth-bootstrap-token'
+curl --silent --show-error --fail "$base/pages-assets/js/signin.js" | grep --fixed-strings --quiet 'bootstrap_token'
 setup_token="$(awk '/Qwark first-run setup token/{getline; print; exit}' "$stdout" | tr -d '\r')"
 [[ "$setup_token" =~ ^[[:xdigit:]]{64}$ ]]
 
