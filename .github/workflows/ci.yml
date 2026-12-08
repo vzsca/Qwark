@@ -204,3 +204,50 @@ jobs:
           cargo run --locked -p qwark-core -- components install ./examples/hello-skill
           cargo run --locked -p qwark-core -- components order
           cargo run --locked -p qwark-core -- components uninstall hello-skill
+
+  package-smoke:
+    name: Installed package smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: Build release executable
+        run: cargo build --locked --release --package qwark-core
+      - name: Package and smoke-test Linux archive
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/qwark
+          install -m 0755 target/release/qwark dist/qwark/qwark
+          cp README.md LICENSE SECURITY.md qwark-runtime.example.json docs/beta-quickstart.md docs/inference-image-contract.md dist/qwark/
+          tar -C dist -czf "$RUNNER_TEMP/qwark-smoke-linux.tar.gz" qwark
+          smoke_dir="$(mktemp -d)"
+          tar -xzf "$RUNNER_TEMP/qwark-smoke-linux.tar.gz" -C "$smoke_dir"
+          bash scripts/smoke-installed-package.sh "$smoke_dir/qwark/qwark"
+          rm -rf "$smoke_dir"
+      - name: Package and smoke-test Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/qwark | Out-Null
+          Copy-Item target/release/qwark.exe dist/qwark/qwark.exe
+          Copy-Item README.md, LICENSE, SECURITY.md, qwark-runtime.example.json, docs/beta-quickstart.md, docs/inference-image-contract.md dist/qwark/
+          $archive = Join-Path $env:RUNNER_TEMP "qwark-smoke-windows.zip"
+          Compress-Archive -Path dist/qwark/* -DestinationPath $archive
+          $smokeDir = Join-Path $env:RUNNER_TEMP ("qwark-smoke-extract-" + [guid]::NewGuid())
+          Expand-Archive -LiteralPath $archive -DestinationPath $smokeDir
+          $binary = Join-Path $smokeDir "qwark.exe"
+          if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Windows archive is missing qwark.exe" }
+          & pwsh -NoProfile -File scripts/smoke-installed-package.ps1 -Binary $binary
+          if ($LASTEXITCODE -ne 0) { throw "Installed-package smoke test failed" }
