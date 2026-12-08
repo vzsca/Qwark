@@ -151,10 +151,15 @@ fn apply_windows_private_acl(path: &std::path::Path, sddl: &str) -> io::Result<(
         let error = if extracted == 0 {
             io::Error::last_os_error()
         } else {
-            io::Error::new(io::ErrorKind::InvalidData, "security descriptor has no DACL")
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "security descriptor has no DACL",
+            )
         };
         // SAFETY: descriptor was allocated by the conversion API.
-        unsafe { LocalFree(descriptor); }
+        unsafe {
+            LocalFree(descriptor);
+        }
         return Err(error);
     }
 
@@ -258,7 +263,10 @@ mod windows_acl_tests {
                 &mut required,
             );
         }
-        assert!(required > 0, "Windows must report a security descriptor size");
+        assert!(
+            required > 0,
+            "Windows must report a security descriptor size"
+        );
         let mut descriptor = vec![0_u64; required.div_ceil(8) as usize];
         // SAFETY: the allocated, suitably aligned buffer is at least the reported size.
         let read = unsafe {
