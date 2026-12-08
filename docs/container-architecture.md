@@ -18,7 +18,7 @@ also present in `qwark_core::workload`:
 - logical data-source identifiers rather than caller-controlled host paths;
 - strict image-digest and resource-limit validation;
 - mandatory read-only root filesystem and no-new-privileges policy;
-- rejection of privileged mode, host networking and caller-selected published ports; the Core may add only its fixed ephemeral loopback binding for the inference transport;
+- rejection of privileged mode, host networking and all published container ports; inference uses a Core-owned host-loopback proxy carried through the fixed Docker exec stdio helper;
 - role-specific data boundaries: Inference can only mount model artifacts
   read-only; Memory can only mount its vault read-write.
 
