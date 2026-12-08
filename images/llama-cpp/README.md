@@ -36,7 +36,7 @@ The final image must be addressed by its immutable registry digest in Qwark's tr
 
 ## Real-model CI smoke test
 
-Docker CI uses [Mozilla/llama-test-model](https://huggingface.co/Mozilla/llama-test-model), file `tiny-llama.gguf`, pinned to revision `0e8b54c27132609f0815c59857fc9ad16af0ccd5`. The model card identifies the file as Apache-2.0 licensed and the file is a 27.5 kB minimal test model. It is suitable for validating that a real GGUF can be loaded and served, not for measuring useful language quality or performance.
+Docker CI uses `SmolLM2-135M-Instruct-Q4_K_M.gguf` from [unsloth/SmolLM2-135M-Instruct-GGUF](https://huggingface.co/unsloth/SmolLM2-135M-Instruct-GGUF), pinned to revision `9e6855bc4be717fca1ef21360a1db4b29d5c559a`. The workflow verifies the downloaded file's GGUF magic, minimum size and SHA-256 before mounting it. This small instruction-tuned model is used only to validate real GGUF loading and the OpenAI-compatible API, not useful response quality or performance.
 
 ## Validation status
 
