@@ -2,7 +2,7 @@ name: Rust CI
 
 on:
   push:
-    branches: [main, "fix/main-review-findings", "feature/qwark-desktop-workspace", "feature/local-account-auth"]
+    branches: [main, "fix/main-review-findings", "feature/qwark-desktop-workspace", "feature/local-account-auth", "feature/docker-inference-e2e"]
   pull_request:
     branches: [main, "feature/qwark-desktop-workspace", "review/main-audit-2026-12-07"]
 
