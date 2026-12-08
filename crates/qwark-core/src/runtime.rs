@@ -2895,8 +2895,25 @@ mod tests {
                     ));
                 }
             };
-            if !status.is_success() || !stream.contains("[DONE]") {
+            if !status.is_success() || !stream.contains("data: [DONE]") {
                 return Err(format!("real GGUF streaming failed ({status}): {stream}"));
+            }
+            let streamed_content = stream
+                .lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .filter(|data| *data != "[DONE]")
+                .filter_map(|data| serde_json::from_str::<serde_json::Value>(data).ok())
+                .filter_map(|event| {
+                    event
+                        .pointer("/choices/0/delta/content")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                })
+                .collect::<String>();
+            if streamed_content.trim().is_empty() {
+                return Err(format!(
+                    "real GGUF streaming completed without any token content: {stream}"
+                ));
             }
 
             runtime
