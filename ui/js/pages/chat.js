@@ -67,7 +67,7 @@ async function sendMessage(content) {
       const part = await reader.read(); if (part.done) break;
       buffer += decoder.decode(part.value, { stream: true });
       let boundary;
-      while ((boundary = /\\r?\\n\\r?\\n/.exec(buffer)) !== null) {
+      while ((boundary = /\r?\n\r?\n/.exec(buffer)) !== null) {
         const block = buffer.slice(0, boundary.index);
         buffer = buffer.slice(boundary.index + boundary[0].length);
         const data = block.split("\n").filter(x => x.startsWith("data:")).map(x => x.slice(5).trim()).join("\n");
