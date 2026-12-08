@@ -188,7 +188,9 @@ impl ApprovalQueue {
         if let Some(record) = pending.get_mut(&id) {
             record.processing = false;
         }
-        tracing::warn!(approval_id = %id, component = %component_id, confirmation_code = %confirmation_code, "OUT-OF-BAND APPROVAL REQUIRED — enter this code in the local Qwark operator interface");
+        eprintln!(
+            "OUT-OF-BAND APPROVAL REQUIRED — enter this code in the local Qwark operator interface\nApproval: {id}\nComponent: {component_id}\nConfirmation code: {confirmation_code}"
+        );
         Ok(approval)
     }
 
