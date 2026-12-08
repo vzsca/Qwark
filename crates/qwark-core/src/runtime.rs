@@ -1756,7 +1756,7 @@ impl DockerRuntime {
         Self::require_container_permission(permissions)?;
         self.verify_owner(id, component_id).await?;
         let transport = self.inference_container_transport(id).await?;
-        self.stop_exec_proxy(id)?;
+        self.stop_exec_proxy(id).await?;
         // Deliberately omit --force and --volumes: removal must not silently
         // terminate a running workload or delete data stored in anonymous volumes.
         self.run(&["rm".into(), id.into()]).await?;
