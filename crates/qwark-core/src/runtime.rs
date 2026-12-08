@@ -2673,10 +2673,46 @@ mod tests {
                 return Err("non-streaming completion returned an unexpected response".into());
             }
 
+            // Keep a real streaming request open while stopping the container.
+            // The runtime must close the host proxy and terminate its dedicated
+            // docker exec tunnel rather than leaving the client hanging.
+            let mut slow_stream = client
+                .post(format!("{endpoint}/v1/chat/completions"))
+                .json(&serde_json::json!({
+                    "model": "fixture-model",
+                    "messages": [{"role": "user", "content": "hold this stream open"}],
+                    "stream": true,
+                    "slow_stream": true
+                }))
+                .send()
+                .await
+                .map_err(|error| format!("unable to open cancellation test stream: {error}"))?;
+            if !slow_stream.status().is_success() {
+                return Err(format!("cancellation stream returned {}", slow_stream.status()));
+            }
+            timeout(Duration::from_secs(5), slow_stream.chunk())
+                .await
+                .map_err(|_| "cancellation stream did not produce its first chunk".to_owned())?
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "cancellation stream ended before its first chunk".to_owned())?;
+
             runtime
                 .stop_container(&container_id, &permissions, component_id)
                 .await
                 .map_err(|error| error.to_string())?;
+
+            let stream_termination = timeout(Duration::from_secs(3), async {
+                loop {
+                    match slow_stream.chunk().await {
+                        Ok(Some(_)) => continue,
+                        Ok(None) | Err(_) => return,
+                    }
+                }
+            })
+            .await;
+            if stream_termination.is_err() {
+                return Err("in-flight streaming request remained open after container stop".into());
+            }
             if reqwest::get(format!("{endpoint}/health")).await.is_ok() {
                 return Err("the local inference proxy remained reachable after stop".into());
             }
