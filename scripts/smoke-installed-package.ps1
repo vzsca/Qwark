@@ -59,6 +59,11 @@ try {
 
     Start-Core
 
+    $signinPage = Invoke-WebRequest -Uri "$base/signin"
+    if ($signinPage.Content -notmatch 'auth-bootstrap-token') { throw "Sign-in page is missing first-run setup UI" }
+    $signinScript = Invoke-WebRequest -Uri "$base/pages-assets/js/signin.js"
+    if ($signinScript.Content -notmatch 'bootstrap_token') { throw "Sign-in JavaScript is missing bootstrap-token handling" }
+
     $startupOutput = Get-Content -LiteralPath $stdout -Raw
     $tokenMatch = [regex]::Match($startupOutput, 'Qwark first-run setup token[^\r\n]*:\s*([0-9a-f]{64})')
     if (-not $tokenMatch.Success) { throw "First-run setup token was not found in Core startup output" }
