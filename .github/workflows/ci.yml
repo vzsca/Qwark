@@ -154,6 +154,8 @@ jobs:
         run: cargo metadata --locked --format-version 1
       - name: Validate workspace JavaScript
         run: node scripts/check-ui-js.mjs
+      - name: Run UI navigation tests
+        run: node --test tests/ui/navigation-state.test.mjs
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy

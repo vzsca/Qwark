@@ -3,6 +3,7 @@
 import { $, state, api, on, notice } from "./core.js";
 import { containerOf, isRunning, modelState, selectedModel } from "./model-control.js";
 import { modelActions } from "./system.js";
+import { isNavigationItemActive } from "./navigation-state.mjs";
 
 const pageRoot = $("page");
 const activePage = pageRoot?.dataset.page || "chat";
@@ -27,7 +28,12 @@ export function renderConversations() {
 function renderNav() {
   document.querySelectorAll("a.nav-item[data-link]").forEach(a => {
     const isNew = a.id === "new-chat";
-    a.classList.toggle("active", a.dataset.link === activePage && (activePage !== "chat" || (isNew && !activeChat())));
+    a.classList.toggle("active", isNavigationItemActive({
+      link: a.dataset.link,
+      page: activePage,
+      isNewChat: isNew,
+      conversationId: activeChat(),
+    }));
   });
 }
 
