@@ -206,6 +206,11 @@ pub(crate) trait ContainerRuntimeAdapter: RuntimeAdapter {
         let _ = (component_id, approval_id);
         Err(RuntimeError::NotImplemented(self.kind()))
     }
+    /// Remove only empty, correctly labelled Qwark inference networks.
+    /// Unsupported runtimes must not guess at ownership or cleanup.
+    async fn cleanup_orphaned_inference_networks(&self) -> Result<usize, RuntimeError> {
+        Err(RuntimeError::NotImplemented(self.kind()))
+    }
     async fn create_container(
         &self,
         spec: &ContainerCreateSpec,
@@ -648,6 +653,104 @@ impl DockerRuntime {
             }
         }
         Ok(None)
+    }
+
+    /// Remove empty Qwark inference networks left behind by interrupted
+    /// creates. Every candidate is re-inspected and validated before removal;
+    /// Docker itself remains the final authority if a container attaches in
+    /// the interval between inspection and removal.
+    pub(crate) async fn cleanup_orphaned_inference_networks(
+        &self,
+    ) -> Result<usize, RuntimeError> {
+        let output = self
+            .run(&[
+                "network".into(),
+                "ls".into(),
+                "-q".into(),
+                "--filter".into(),
+                "label=qwark.managed=true".into(),
+                "--filter".into(),
+                "label=qwark.workload=inference".into(),
+            ])
+            .await?;
+        let mut removed = 0usize;
+
+        for network_id in output.lines().map(str::trim).filter(|id| !id.is_empty()) {
+            if let Err(error) = Self::validate_container_id(network_id) {
+                tracing::warn!(network = %network_id, error = %error, "Skipping malformed Docker network ID during orphan cleanup");
+                continue;
+            }
+
+            let inspect = match self
+                .run(&["network".into(), "inspect".into(), network_id.into()])
+                .await
+            {
+                Ok(inspect) => inspect,
+                Err(error) => {
+                    tracing::warn!(network = %network_id, error = %error, "Could not inspect candidate inference network; leaving it untouched");
+                    continue;
+                }
+            };
+            let documents: Vec<serde_json::Value> = match serde_json::from_str(&inspect) {
+                Ok(documents) if documents.len() == 1 => documents,
+                Ok(_) => {
+                    tracing::warn!(network = %network_id, "Unexpected Docker network inspect result; leaving network untouched");
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(network = %network_id, error = %error, "Invalid Docker network inspect JSON; leaving network untouched");
+                    continue;
+                }
+            };
+            let network = &documents[0];
+            let labels = network.get("Labels");
+            let component_id = labels
+                .and_then(|value| value.get("qwark.component"))
+                .and_then(serde_json::Value::as_str);
+            let approval_id = labels
+                .and_then(|value| value.get("qwark.approval"))
+                .and_then(serde_json::Value::as_str);
+            let (Some(component_id), Some(approval_id)) = (component_id, approval_id) else {
+                tracing::warn!(network = %network_id, "Inference network is missing ownership labels; leaving it untouched");
+                continue;
+            };
+            let expected_name = match crate::inference_network::network_name(approval_id) {
+                Ok(name) => name,
+                Err(error) => {
+                    tracing::warn!(network = %network_id, error = %error, "Inference network has an invalid approval label; leaving it untouched");
+                    continue;
+                }
+            };
+            if network.get("Name").and_then(serde_json::Value::as_str) != Some(expected_name.as_str()) {
+                tracing::warn!(network = %network_id, "Inference network name does not match its approval label; leaving it untouched");
+                continue;
+            }
+            let orphaned = match crate::inference_network::is_orphaned_network_inspect_json(
+                &inspect,
+                &expected_name,
+                component_id,
+                approval_id,
+            ) {
+                Ok(orphaned) => orphaned,
+                Err(error) => {
+                    tracing::warn!(network = %network_id, error = %error, "Inference network failed ownership or attachment validation; leaving it untouched");
+                    continue;
+                }
+            };
+            if !orphaned {
+                continue;
+            }
+            match self
+                .run(&["network".into(), "rm".into(), network_id.into()])
+                .await
+            {
+                Ok(_) => removed += 1,
+                Err(error) => {
+                    tracing::warn!(network = %network_id, error = %error, "Could not remove orphaned inference network; Docker may have observed a concurrent attachment");
+                }
+            }
+        }
+        Ok(removed)
     }
 
     pub(crate) async fn create_container(
@@ -1502,6 +1605,10 @@ impl ContainerRuntimeAdapter for DockerRuntime {
         approval_id: &str,
     ) -> Result<Option<String>, RuntimeError> {
         DockerRuntime::find_container_by_approval(self, component_id, approval_id).await
+    }
+
+    async fn cleanup_orphaned_inference_networks(&self) -> Result<usize, RuntimeError> {
+        DockerRuntime::cleanup_orphaned_inference_networks(self).await
     }
 
     async fn create_container(
