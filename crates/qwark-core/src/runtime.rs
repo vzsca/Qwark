@@ -1444,7 +1444,7 @@ impl DockerRuntime {
             && label_matches("qwark.approval", approval_id)
             && label_matches("qwark.workload", "inference")
             && label_matches("qwark.source", profile.mounts[0].source_id.as_str())
-            && label_matches("qwark.network", network_name)
+            && label_matches("qwark.transport", "exec-stdio")
             && config.get("Image").and_then(serde_json::Value::as_str)
                 == Some(profile.image.as_str())
             && host
@@ -1555,10 +1555,10 @@ impl DockerRuntime {
         Ok(())
     }
 
-    async fn inference_container_network(
+    async fn inference_container_transport(
         &self,
         id: &str,
-    ) -> Result<Option<(String, String)>, RuntimeError> {
+    ) -> Result<Option<InferenceContainerTransport>, RuntimeError> {
         let output = self
             .run(&["inspect".into(), "--type=container".into(), id.into()])
             .await?;
@@ -1572,7 +1572,8 @@ impl DockerRuntime {
                 "Docker inspect must return exactly one container".into(),
             ));
         }
-        let labels = documents[0].pointer("/Config/Labels");
+        let container = &documents[0];
+        let labels = container.pointer("/Config/Labels");
         let workload = labels
             .and_then(|value| value.get("qwark.workload"))
             .and_then(serde_json::Value::as_str);
@@ -1587,6 +1588,43 @@ impl DockerRuntime {
                     "inference container is missing its approval label".into(),
                 )
             })?;
+
+        let transport = labels
+            .and_then(|value| value.get("qwark.transport"))
+            .and_then(serde_json::Value::as_str);
+        if transport == Some("exec-stdio") {
+            let host = container.get("HostConfig").ok_or_else(|| {
+                RuntimeError::InvalidContainerSpec(
+                    "inference container is missing HostConfig".into(),
+                )
+            })?;
+            let no_published_ports = host
+                .get("PortBindings")
+                .is_none_or(|bindings| {
+                    bindings.is_null()
+                        || bindings
+                            .as_object()
+                            .is_some_and(|bindings| bindings.is_empty())
+                });
+            let no_network = host
+                .get("NetworkMode")
+                .and_then(serde_json::Value::as_str)
+                == Some("none")
+                && container
+                    .pointer("/NetworkSettings/Networks")
+                    .and_then(serde_json::Value::as_object)
+                    .is_some_and(|networks| {
+                        networks.len() == 1 && networks.contains_key("none")
+                    });
+            if !no_published_ports || !no_network {
+                return Err(RuntimeError::InvalidContainerSpec(
+                    "exec-stdio inference container must have no published ports and network mode none"
+                        .into(),
+                ));
+            }
+            return Ok(Some(InferenceContainerTransport::ExecStdio));
+        }
+
         let expected_name = crate::inference_network::network_name(approval_id)
             .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
         let network_label = labels
@@ -1594,10 +1632,13 @@ impl DockerRuntime {
             .and_then(serde_json::Value::as_str);
         if network_label != Some(expected_name.as_str()) {
             return Err(RuntimeError::InvalidContainerSpec(
-                "inference container network label does not match its approval".into(),
+                "inference container transport or network label is invalid".into(),
             ));
         }
-        Ok(Some((approval_id.to_owned(), expected_name)))
+        Ok(Some(InferenceContainerTransport::LegacyNetwork {
+            approval_id: approval_id.to_owned(),
+            network_name: expected_name,
+        }))
     }
 
     async fn require_secure_inference_engine(&self) -> Result<(), RuntimeError> {
@@ -1621,15 +1662,19 @@ impl DockerRuntime {
     ) -> Result<Option<String>, RuntimeError> {
         Self::require_container_permission(permissions)?;
         self.verify_owner(id, component_id).await?;
-        let inference_network = self.inference_container_network(id).await?;
-        if let Some((approval_id, _)) = &inference_network {
+        let transport = self.inference_container_transport(id).await?;
+        if let Some(InferenceContainerTransport::LegacyNetwork {
+            approval_id,
+            ..
+        }) = &transport
+        {
             self.require_secure_inference_engine().await?;
             self.verify_inference_network(component_id, approval_id)
                 .await?;
         }
 
         if let Err(start_error) = self.run(&["start".into(), id.into()]).await {
-            if inference_network.is_some()
+            if transport.is_some()
                 && let Err(stop_error) = self
                     .run(&["stop".into(), "--time".into(), "10".into(), id.into()])
                     .await
@@ -1642,75 +1687,25 @@ impl DockerRuntime {
             }
             return Err(start_error);
         }
-        let endpoint = if let Some((_, network_name)) = inference_network {
-            let verification = match self
-                .run(&["inspect".into(), "--type=container".into(), id.into()])
-                .await
-            {
-                Ok(inspect) => crate::inference_transport::endpoint_from_inspect_json_for_network(
-                    &inspect,
-                    &network_name,
-                )
-                .map(Some)
-                .map_err(|error| {
-                    let port_details = serde_json::from_str::<serde_json::Value>(&inspect)
-                        .ok()
-                        .and_then(|documents| {
-                            documents.as_array()?.first().map(|container| {
-                                let host = container
-                                    .pointer("/HostConfig/PortBindings")
-                                    .cloned()
-                                    .unwrap_or(serde_json::Value::Null);
-                                let effective = container
-                                    .pointer("/NetworkSettings/Ports")
-                                    .cloned()
-                                    .unwrap_or(serde_json::Value::Null);
-                                let state = container
-                                    .pointer("/State")
-                                    .cloned()
-                                    .unwrap_or(serde_json::Value::Null);
-                                let exposed = container
-                                    .pointer("/Config/ExposedPorts")
-                                    .cloned()
-                                    .unwrap_or(serde_json::Value::Null);
-                                format!(
-                                    " (HostConfig.PortBindings={host}, NetworkSettings.Ports={effective}, State={state}, Config.ExposedPorts={exposed})"
-                                )
-                            })
-                        })
-                        .unwrap_or_default();
-                    RuntimeError::InvalidContainerSpec(format!(
-                        "started inference container failed endpoint verification: {error}{port_details}"
-                    ))
-                }),
-                Err(error) => Err(error),
-            };
-            match verification {
-                Ok(endpoint) => {
-                    if let Some(endpoint) = &endpoint
-                        && let Err(error) = crate::inference_http::wait_until_ready(
-                            endpoint,
-                            Duration::from_secs(300),
-                        )
-                        .await
-                    {
-                        if let Err(stop_error) = self
+
+        match transport {
+            Some(InferenceContainerTransport::ExecStdio) => {
+                let endpoint = match self.start_exec_proxy(id).await {
+                    Ok(endpoint) => endpoint,
+                    Err(error) => {
+                        let _ = self
                             .run(&["stop".into(), "--time".into(), "10".into(), id.into()])
-                            .await
-                        {
-                            tracing::error!(
-                                container = %id,
-                                error = %stop_error,
-                                "Failed to stop inference container after readiness verification failed"
-                            );
-                        }
-                        return Err(RuntimeError::Operation(format!(
-                            "inference service did not become ready: {error}"
-                        )));
+                            .await;
+                        return Err(error);
                     }
-                    endpoint
-                }
-                Err(error) => {
+                };
+                if let Err(error) = crate::inference_http::wait_until_ready(
+                    &endpoint,
+                    Duration::from_secs(300),
+                )
+                .await
+                {
+                    let _ = self.stop_exec_proxy(id);
                     if let Err(stop_error) = self
                         .run(&["stop".into(), "--time".into(), "10".into(), id.into()])
                         .await
@@ -1718,16 +1713,46 @@ impl DockerRuntime {
                         tracing::error!(
                             container = %id,
                             error = %stop_error,
-                            "Failed to stop inference container after endpoint verification failed"
+                            "Failed to stop inference container after readiness verification failed"
                         );
                     }
-                    return Err(error);
+                    return Err(RuntimeError::Operation(format!(
+                        "inference service did not become ready through the Docker exec tunnel: {error}"
+                    )));
                 }
+                Ok(Some(endpoint))
             }
-        } else {
-            None
-        };
-        Ok(endpoint)
+            Some(InferenceContainerTransport::LegacyNetwork { network_name, .. }) => {
+                let inspect = self
+                    .run(&["inspect".into(), "--type=container".into(), id.into()])
+                    .await?;
+                let endpoint =
+                    crate::inference_transport::endpoint_from_inspect_json_for_network(
+                        &inspect,
+                        &network_name,
+                    )
+                    .map_err(|error| {
+                        RuntimeError::InvalidContainerSpec(format!(
+                            "legacy inference endpoint verification failed: {error}"
+                        ))
+                    })?;
+                if let Err(error) = crate::inference_http::wait_until_ready(
+                    &endpoint,
+                    Duration::from_secs(300),
+                )
+                .await
+                {
+                    let _ = self
+                        .run(&["stop".into(), "--time".into(), "10".into(), id.into()])
+                        .await;
+                    return Err(RuntimeError::Operation(format!(
+                        "legacy inference service did not become ready: {error}"
+                    )));
+                }
+                Ok(Some(endpoint))
+            }
+            None => Ok(None),
+        }
     }
 
     pub(crate) async fn stop_container(
