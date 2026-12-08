@@ -619,6 +619,8 @@ struct AccountRequest {
     password: String,
     #[serde(default)]
     two_factor_code: Option<String>,
+    #[serde(default)]
+    bootstrap_token: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -657,7 +659,9 @@ fn auth_error_status(error: &AuthError) -> StatusCode {
     match error {
         AuthError::AlreadyConfigured | AuthError::NotConfigured => StatusCode::CONFLICT,
         AuthError::InvalidInput => StatusCode::BAD_REQUEST,
-        AuthError::InvalidCredentials => StatusCode::UNAUTHORIZED,
+        AuthError::InvalidCredentials | AuthError::InvalidBootstrapToken => {
+            StatusCode::UNAUTHORIZED
+        }
         AuthError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
         AuthError::TwoFactorRequired | AuthError::InvalidTwoFactor => StatusCode::UNAUTHORIZED,
         AuthError::TwoFactorAlreadyEnabled => StatusCode::CONFLICT,
@@ -704,8 +708,25 @@ async fn auth_register(
     let Some(auth) = state.local_auth else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    match auth.register(&request.username, &request.display_name, &request.password) {
+    let Some(bootstrap_token) = request.bootstrap_token.as_deref() else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "code": "invalid_bootstrap_token" })),
+        )
+            .into_response();
+    };
+    match auth.register_with_bootstrap_token(
+        bootstrap_token,
+        &request.username,
+        &request.display_name,
+        &request.password,
+    ) {
         Ok(credentials) => credentials_response(credentials, StatusCode::CREATED),
+        Err(AuthError::InvalidBootstrapToken) => (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "code": "invalid_bootstrap_token" })),
+        )
+            .into_response(),
         Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
     }
 }
@@ -1969,7 +1990,8 @@ mod tests {
         let status_json: serde_json::Value = serde_json::from_slice(&status_body).unwrap();
         assert!(status_json["setup_required"].as_bool().unwrap());
 
-        let registration = app
+        let bootstrap_token = auth.bootstrap_token_for_terminal().unwrap().unwrap();
+        let missing_token = app
             .clone()
             .oneshot(
                 Request::builder()
@@ -1982,6 +2004,29 @@ mod tests {
                             "username": "test-owner",
                             "display_name": "Test Owner",
                             "password": "correct-horse-battery-staple"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_token.status(), StatusCode::UNAUTHORIZED);
+
+        let registration = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/register")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "username": "test-owner",
+                            "display_name": "Test Owner",
+                            "password": "correct-horse-battery-staple",
+                            "bootstrap_token": bootstrap_token
                         })
                         .to_string(),
                     ))

@@ -33,6 +33,8 @@ pub enum AuthError {
     Crypto,
     #[error("local account has already been created")]
     AlreadyConfigured,
+    #[error("invalid first-run setup token")]
+    InvalidBootstrapToken,
     #[error("local account is not configured")]
     NotConfigured,
     #[error("invalid username, display name or password")]
@@ -71,6 +73,7 @@ pub struct AuthIdentity {
 pub struct LocalAuth {
     connection: Arc<Mutex<Connection>>,
     failures: Arc<Mutex<VecDeque<Instant>>>,
+    bootstrap_token: Arc<Mutex<Option<String>>>,
 }
 
 impl LocalAuth {
@@ -108,9 +111,18 @@ impl LocalAuth {
                 created_at INTEGER NOT NULL
              );",
         )?;
+        let setup_required: bool = connection.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM local_account WHERE singleton=1)",
+            [],
+            |row| row.get(0),
+        )?;
+        let bootstrap_token = setup_required
+            .then(|| random_hex(TOKEN_BYTES))
+            .transpose()?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
             failures: Arc::new(Mutex::new(VecDeque::new())),
+            bootstrap_token: Arc::new(Mutex::new(bootstrap_token)),
         })
     }
 
@@ -138,7 +150,38 @@ impl LocalAuth {
         Ok(!exists)
     }
 
-    pub fn register(
+    /// Returns the one-time setup token for display by the local CLI only.
+    pub fn bootstrap_token_for_terminal(&self) -> Result<Option<String>, AuthError> {
+        self.bootstrap_token
+            .lock()
+            .map(|token| token.clone())
+            .map_err(|_| AuthError::Unavailable)
+    }
+
+    /// Creates the first owner account only when the process-local bootstrap token matches.
+    pub fn register_with_bootstrap_token(
+        &self,
+        supplied_token: &str,
+        username: &str,
+        display_name: &str,
+        password: &str,
+    ) -> Result<AuthCredentials, AuthError> {
+        let mut token = self
+            .bootstrap_token
+            .lock()
+            .map_err(|_| AuthError::Unavailable)?;
+        let Some(expected_token) = token.as_deref() else {
+            return Err(AuthError::InvalidBootstrapToken);
+        };
+        if !constant_time_eq(supplied_token.as_bytes(), expected_token.as_bytes()) {
+            return Err(AuthError::InvalidBootstrapToken);
+        }
+        let credentials = self.register(username, display_name, password)?;
+        *token = None;
+        Ok(credentials)
+    }
+
+    pub(crate) fn register(
         &self,
         username: &str,
         display_name: &str,
@@ -654,6 +697,48 @@ mod tests {
         assert!(reopened.validate(&credentials.token, None));
         assert!(reopened.revoke(&credentials.token));
         assert!(!reopened.validate(&credentials.token, None));
+        drop(reopened);
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
+        let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
+    }
+
+    #[test]
+    fn first_owner_registration_requires_a_one_time_bootstrap_token() {
+        let path =
+            std::env::temp_dir().join(format!("qwark-auth-{}.sqlite3", random_hex(8).unwrap()));
+        let auth = LocalAuth::open(&path).unwrap();
+        let token = auth
+            .bootstrap_token_for_terminal()
+            .unwrap()
+            .expect("fresh installation must have a setup token");
+        assert_eq!(token.len(), TOKEN_BYTES * 2);
+        assert!(matches!(
+            auth.register_with_bootstrap_token(
+                "incorrect-token",
+                "owner",
+                "Owner",
+                "correct-horse-battery-staple"
+            ),
+            Err(AuthError::InvalidBootstrapToken)
+        ));
+        let credentials = auth
+            .register_with_bootstrap_token(&token, "owner", "Owner", "correct-horse-battery-staple")
+            .unwrap();
+        assert!(auth.validate(&credentials.token, None));
+        assert!(auth.bootstrap_token_for_terminal().unwrap().is_none());
+        assert!(matches!(
+            auth.register_with_bootstrap_token(
+                &token,
+                "another",
+                "Another",
+                "correct-horse-battery-staple"
+            ),
+            Err(AuthError::InvalidBootstrapToken)
+        ));
+        drop(auth);
+        let reopened = LocalAuth::open(&path).unwrap();
+        assert!(reopened.bootstrap_token_for_terminal().unwrap().is_none());
         drop(reopened);
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
