@@ -1493,8 +1493,16 @@ impl DockerRuntime {
                                     .pointer("/NetworkSettings/Ports")
                                     .cloned()
                                     .unwrap_or(serde_json::Value::Null);
+                                let state = container
+                                    .pointer("/State")
+                                    .cloned()
+                                    .unwrap_or(serde_json::Value::Null);
+                                let exposed = container
+                                    .pointer("/Config/ExposedPorts")
+                                    .cloned()
+                                    .unwrap_or(serde_json::Value::Null);
                                 format!(
-                                    " (HostConfig.PortBindings={host}, NetworkSettings.Ports={effective})"
+                                    " (HostConfig.PortBindings={host}, NetworkSettings.Ports={effective}, State={state}, Config.ExposedPorts={exposed})"
                                 )
                             })
                         })
@@ -2435,11 +2443,20 @@ mod tests {
             .unwrap();
 
         let exercise: Result<(), String> = async {
-            let endpoint = runtime
+            let endpoint = match runtime
                 .start_container(&container_id, &permissions, component_id)
                 .await
-                .map_err(|error| error.to_string())?
-                .ok_or_else(|| "inference start returned no endpoint".to_owned())?;
+            {
+                Ok(Some(endpoint)) => endpoint,
+                Ok(None) => return Err("inference start returned no endpoint".into()),
+                Err(error) => {
+                    let logs = runtime
+                        .run(&["logs".into(), container_id.clone()])
+                        .await
+                        .unwrap_or_default();
+                    return Err(format!("{error}; fixture container logs: {logs}"));
+                }
+            };
             if !endpoint.starts_with("http://127.0.0.1:") {
                 return Err("inference endpoint was not bound to host loopback".into());
             }
