@@ -14,7 +14,7 @@ use crate::{
     runtime::{
         ContainerCreateSpec, ContainerRuntimeAdapter, ContainerSummary, DockerRuntime, RuntimeError,
     },
-    storage::{AppStorage, ManagedContainerRecord, StorageError},
+    storage::{AppStorage, ManagedContainerRecord, PendingContainerCreation, StorageError},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -136,6 +136,44 @@ impl RuntimeController {
         let Some(storage) = &self.storage else {
             return Ok(());
         };
+        // Recover creates that reached Docker but were interrupted before
+        // their container IDs could be committed to the managed registry.
+        // An unavailable or unsupported runtime leaves the intent intact.
+        for pending in storage.list_pending_container_creations()? {
+            match self
+                .runtime
+                .find_container_by_approval(&pending.component_id, &pending.approval_id)
+                .await
+            {
+                Ok(Some(container_id)) => {
+                    let record = ManagedContainerRecord {
+                        container_id: container_id.clone(),
+                        component_id: pending.component_id.clone(),
+                        model_id: pending.model_id.clone(),
+                        resources: pending.resources,
+                        created_at: String::new(),
+                    };
+                    storage.complete_pending_container_creation(&pending.approval_id, &record)?;
+                    tracing::info!(
+                        component = %pending.component_id,
+                        container = %container_id,
+                        "Recovered a container from its durable create intent"
+                    );
+                }
+                Ok(None) => {
+                    storage.delete_pending_container_creation(&pending.approval_id)?;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        component = %pending.component_id,
+                        approval = %pending.approval_id,
+                        error = %error,
+                        "Could not reconcile a pending container creation; retaining its durable intent"
+                    );
+                }
+            }
+        }
+
         let records = storage.list_managed_containers()?;
         let mut containers_by_component = BTreeMap::new();
         for record in &records {
@@ -416,6 +454,18 @@ impl RuntimeController {
             }
             return Err(error);
         }
+        if let Err(error) = self.persist_pending_container_creation(
+            &approved.approval.id,
+            component_id,
+            None,
+            spec.resources,
+        ) {
+            if let Err(release_error) = self.resources.release(&lease.id) {
+                tracing::error!(component = %component_id, error = %release_error, "Failed to release resource reservation after pending-create persistence failure");
+            }
+            let _ = self.audit_execution_result(&approved, "create_container", "failure").await;
+            return Err(error);
+        }
 
         match self
             .runtime
@@ -445,6 +495,7 @@ impl RuntimeController {
                     }
                 }
                 let persistence_warning = self.persist_managed_container(
+                    &approved.approval.id,
                     &container_id,
                     component_id,
                     None,
@@ -525,6 +576,25 @@ impl RuntimeController {
                     "Failed to release inference resource reservation after audit-start failure"
                 );
             }
+            return Err(error);
+        }
+        let inference_resources = crate::resource_manager::ResourceVector {
+            cpu_millis: u64::from(profile.cpu_millis),
+            memory_bytes: profile.memory_bytes,
+            storage_bytes: 0,
+            pids: u64::from(profile.pids_limit),
+            gpu_memory_bytes: 0,
+        };
+        if let Err(error) = self.persist_pending_container_creation(
+            &approved.approval.id,
+            component_id,
+            Some(model_id),
+            inference_resources,
+        ) {
+            if let Err(release_error) = self.resources.release(&lease.id) {
+                tracing::error!(component = %component_id, error = %release_error, "Failed to release inference resource reservation after pending-create persistence failure");
+            }
+            let _ = self.audit_execution_result(&approved, "create_inference_container", "failure").await;
             return Err(error);
         }
 
@@ -816,8 +886,27 @@ impl RuntimeController {
         }
     }
 
+    fn persist_pending_container_creation(
+        &self,
+        approval_id: &str,
+        component_id: &str,
+        model_id: Option<&str>,
+        resources: crate::resource_manager::ResourceVector,
+    ) -> Result<(), ControllerError> {
+        if let Some(storage) = &self.storage {
+            storage.upsert_pending_container_creation(&PendingContainerCreation {
+                approval_id: approval_id.to_owned(),
+                component_id: component_id.to_owned(),
+                model_id: model_id.map(str::to_owned),
+                resources,
+            })?;
+        }
+        Ok(())
+    }
+
     fn persist_managed_container(
         &self,
+        approval_id: &str,
         container_id: &str,
         component_id: &str,
         model_id: Option<&str>,
@@ -831,7 +920,7 @@ impl RuntimeController {
             resources,
             created_at: String::new(),
         };
-        storage.upsert_managed_container(&record).err().map(|error| {
+        storage.complete_pending_container_creation(approval_id, &record).err().map(|error| {
             format!(
                 "container was created but its ownership and resource reservation could not be persisted: {error}"
             )
