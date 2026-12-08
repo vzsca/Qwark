@@ -726,7 +726,7 @@ async fn auth_register(
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "code": "invalid_bootstrap_token" })),
         )
-        .into_response(),
+            .into_response(),
         Err(error) => (auth_error_status(&error), error.to_string()).into_response(),
     }
 }
