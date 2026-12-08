@@ -638,16 +638,11 @@ impl RuntimeController {
                     ),
                 };
                 let persistence_warning = self.persist_managed_container(
+                    &approved.approval.id,
                     &container_id,
                     component_id,
                     Some(model_id),
-                    crate::resource_manager::ResourceVector {
-                        cpu_millis: u64::from(profile.cpu_millis),
-                        memory_bytes: profile.memory_bytes,
-                        storage_bytes: 0,
-                        pids: u64::from(profile.pids_limit),
-                        gpu_memory_bytes: 0,
-                    },
+                    inference_resources,
                 );
                 let audit_warning = self
                     .audit_execution_result(&approved, "create_inference_container", "success")
