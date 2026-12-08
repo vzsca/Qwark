@@ -60,6 +60,6 @@ If these checks are not complete, the release must be described as a UI/Core pre
 - No maintained reference inference image is published.
 - The current inference image contract has not been validated end to end against a published image.
 - Managed container ownership, model associations and resource reservations are persisted and reconciled against Docker at Core startup. Existing reservations are restored even if current host capacity has fallen; this blocks new allocations until capacity is available. If Docker is temporarily unavailable at Core startup, Qwark keeps the durable records and reservations and still starts the UI. A running inference endpoint is deliberately not reused after restart; it must be re-verified through an approved start operation before chat can use it.
-- There is still a crash window between Docker container creation and writing its durable registry record; orphan discovery/cleanup needs real Docker integration coverage.
+- The real-Docker CI suite now exercises recovery by durable approval label after an interrupted CLI create. A process-kill/restart scenario that verifies orphan reconciliation across a full Core restart remains a separate release-hardening check.
 - The committed lockfile is now validated with `cargo metadata --locked`; release packaging still needs to build with `--locked` on the exact tag.
 - RAG/document memory, multi-user account management, account recovery and plugin management are outside the first beta scope.
