@@ -519,6 +519,7 @@ impl DockerRuntime {
         let container_id = container_id.to_owned();
         let task_container_id = container_id.clone();
         let (shutdown, mut shutdown_rx) = watch::channel(false);
+        let connection_shutdown_tx = shutdown.clone();
 
         let task = tokio::spawn(async move {
             loop {
@@ -534,7 +535,7 @@ impl DockerRuntime {
                                 let executable = executable.clone();
                                 let docker_endpoint = docker_endpoint.clone();
                                 let container_id = task_container_id.clone();
-                                let connection_shutdown = shutdown_rx.clone();
+                                let connection_shutdown = connection_shutdown_tx.subscribe();
                                 tokio::spawn(async move {
                                     tunnel_exec_connection(
                                         client,
