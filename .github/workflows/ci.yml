@@ -2,7 +2,7 @@ name: Rust CI
 
 on:
   push:
-    branches: [main, "fix/main-review-findings", "feature/qwark-desktop-workspace", "feature/local-account-auth", "feature/docker-inference-e2e"]
+    branches: [main, "fix/main-review-findings", "feature/qwark-desktop-workspace", "feature/local-account-auth"]
   pull_request:
     branches: [main, "feature/qwark-desktop-workspace", "review/main-audit-2026-12-07"]
 
@@ -62,6 +62,7 @@ jobs:
           tag="localhost:5000/qwark/inference-fixture:ci"
           docker build --file tests/inference-fixture/Dockerfile --tag "$tag" tests/inference-fixture
           docker push "$tag"
+          docker pull "$tag"
           image_ref="$(docker image inspect --format='{{index .RepoDigests 0}}' "$tag")"
           test -n "$image_ref"
           docker pull "$image_ref"
