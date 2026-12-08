@@ -1,0 +1,98 @@
+name: Publish inference image
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: inference-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build and publish CPU inference image
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify release tag points to main
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]]; then
+            echo "Unsupported release tag: $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+            echo "Refusing to publish an image from a commit outside main." >&2
+            exit 1
+          }
+
+      - name: Initialize Buildx
+        run: |
+          docker buildx create --name qwark-release-builder --driver docker-container --use
+          docker buildx inspect --bootstrap
+
+      - name: Authenticate to GitHub Container Registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io \
+            --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and publish immutable release tags
+        id: publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/qwark-llama-cpp-cpu"
+          version_tag="$GITHUB_REF_NAME"
+          source_tag="sha-${GITHUB_SHA:0:12}"
+          metadata="$RUNNER_TEMP/qwark-image-metadata.json"
+
+          docker buildx build \
+            --pull \
+            --platform linux/amd64 \
+            --file images/llama-cpp/Dockerfile \
+            --tag "$image:$version_tag" \
+            --tag "$image:$source_tag" \
+            --provenance=true \
+            --sbom=true \
+            --metadata-file "$metadata" \
+            --push .
+
+          digest="$(jq -r '."containerimage.digest" // empty' "$metadata")"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Buildx did not return a valid image digest." >&2
+            cat "$metadata" >&2
+            exit 1
+          fi
+
+          docker buildx imagetools inspect "$image@$digest"
+          {
+            echo "## Published Qwark inference image"
+            echo
+            echo "- Image: `$image`"
+            echo "- Version tag: `$version_tag`"
+            echo "- Source commit tag: `$source_tag`"
+            echo "- Immutable reference: `$image@$digest`"
+            echo
+            echo "Use the immutable reference in trusted runtime configuration; do not use a mutable tag."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Log out from GitHub Container Registry
+        if: always()
+        run: docker logout ghcr.io || true
