@@ -43,3 +43,146 @@ pub(crate) fn validate_regular_file(file: &File) -> io::Result<std::fs::Metadata
     }
     Ok(metadata)
 }
+
+
+/// Restrict a directory to its owner and the Windows recovery principals.
+/// Child files and directories inherit the same protected DACL.
+#[cfg(windows)]
+pub(crate) fn restrict_directory_permissions(path: &std::path::Path) -> io::Result<()> {
+    apply_windows_private_acl(path, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)")
+}
+
+/// Restrict a file to its owner and the Windows recovery principals.
+#[cfg(windows)]
+pub(crate) fn restrict_file_permissions(path: &std::path::Path) -> io::Result<()> {
+    apply_windows_private_acl(path, "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)")
+}
+
+#[cfg(unix)]
+pub(crate) fn restrict_directory_permissions(path: &std::path::Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(unix)]
+pub(crate) fn restrict_file_permissions(path: &std::path::Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn restrict_directory_permissions(_path: &std::path::Path) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn restrict_file_permissions(_path: &std::path::Path) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(windows)]
+fn apply_windows_private_acl(path: &std::path::Path, sddl: &str) -> io::Result<()> {
+    use std::{ffi::c_void, os::windows::ffi::OsStrExt, ptr};
+
+    const SDDL_REVISION_1: u32 = 1;
+    const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
+    const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            string_security_descriptor: *const u16,
+            revision: u32,
+            security_descriptor: *mut *mut c_void,
+            security_descriptor_size: *mut u32,
+        ) -> i32;
+        fn SetFileSecurityW(
+            file_name: *const u16,
+            security_information: u32,
+            security_descriptor: *mut c_void,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LocalFree(memory: *mut c_void) -> *mut c_void;
+    }
+
+    let path_wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let sddl_wide: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
+    let mut descriptor = ptr::null_mut();
+    let mut descriptor_size = 0_u32;
+
+    // SAFETY: both UTF-16 inputs are NUL-terminated and the output pointer is valid.
+    let converted = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl_wide.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            &mut descriptor_size,
+        )
+    };
+    if converted == 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    // SAFETY: the descriptor was allocated by the Windows conversion API and
+    // remains alive until SetFileSecurityW returns.
+    let applied = unsafe {
+        SetFileSecurityW(
+            path_wide.as_ptr(),
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            descriptor,
+        )
+    };
+    let result = if applied == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    };
+
+    // SAFETY: LocalFree releases the descriptor returned by the conversion API.
+    unsafe {
+        LocalFree(descriptor);
+    }
+    result
+}
+
+#[cfg(all(test, windows))]
+mod windows_acl_tests {
+    use super::*;
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+    fn test_path() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "qwark-private-acl-{}-{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    #[test]
+    fn applies_protected_private_acls_to_files_and_directories() {
+        let root = test_path();
+        fs::create_dir(&root).unwrap();
+        let file = root.join("private.json");
+        fs::write(&file, b"private").unwrap();
+
+        restrict_directory_permissions(&root).unwrap();
+        restrict_file_permissions(&file).unwrap();
+
+        assert_eq!(fs::read(&file).unwrap(), b"private");
+        let child = root.join("child");
+        fs::create_dir(&child).unwrap();
+        fs::write(child.join("inherited.txt"), b"inherited").unwrap();
+        assert_eq!(fs::read(child.join("inherited.txt")).unwrap(), b"inherited");
+
+        fs::remove_dir_all(root).unwrap();
+    }
+}
