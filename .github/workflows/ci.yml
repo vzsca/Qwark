@@ -79,14 +79,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          model="$RUNNER_TEMP/tiny-llama.gguf"
-          revision="0e8b54c27132609f0815c59857fc9ad16af0ccd5"
+          model="$RUNNER_TEMP/smollm2-135m-instruct-q4_k_m.gguf"
+          revision="9e6855bc4be717fca1ef21360a1db4b29d5c559a"
+          expected_sha256="ed5fa30c487b282ec156c29062f1222e5c20875a944ac98289dbd242e947f747"
           curl --fail --location --retry 5 --retry-connrefused \
-            "https://huggingface.co/Mozilla/llama-test-model/resolve/$revision/tiny-llama.gguf" \
+            "https://huggingface.co/unsloth/SmolLM2-135M-Instruct-GGUF/resolve/$revision/SmolLM2-135M-Instruct-Q4_K_M.gguf" \
             --output "$model"
-          test "$(stat --format=%s "$model")" -gt 24
+          test "$(stat --format=%s "$model")" -gt 100000000
           test "$(head -c 4 "$model")" = "GGUF"
-          sha256sum "$model"
+          echo "$expected_sha256  $model" | sha256sum --check --status
           echo "QWARK_DOCKER_REFERENCE_MODEL=$model" >> "$GITHUB_ENV"
       - name: Build and pin the llama.cpp CPU reference image
         shell: bash
