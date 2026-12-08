@@ -14,6 +14,7 @@ use qwark_core::{
     manager::ComponentManager,
     model_manager::ModelManager,
     permission_store::PermissionStore,
+    process_lock::AppProcessLock,
     registry::Registry,
     runtime_config::RuntimeConfig,
     storage::{AppPaths, AppStorage},
@@ -294,7 +295,7 @@ fn run_backup(command: BackupCommand) -> Result<(), Box<dyn Error>> {
     }
 
     let paths = AppPaths::resolve()?;
-    let manager = BackupManager::new(paths);
+    let manager = BackupManager::new(paths.clone());
     match command {
         BackupCommand::Help => unreachable!(),
         BackupCommand::List => {
@@ -324,6 +325,7 @@ fn run_backup(command: BackupCommand) -> Result<(), Box<dyn Error>> {
             );
         }
         BackupCommand::Restore(id) => {
+            let _process_lock = AppProcessLock::acquire(&paths.root)?;
             manager.restore(&id)?;
             println!("Restored backup {id}. Start Qwark again.");
         }
@@ -485,6 +487,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
             );
 
             let app_paths = AppPaths::resolve()?;
+            let _process_lock = AppProcessLock::acquire(&app_paths.root)?;
             let app_storage = AppStorage::open(&app_paths)?;
             tracing::info!(
                 database = %app_paths.database.display(),
