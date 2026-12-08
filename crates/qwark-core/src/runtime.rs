@@ -659,9 +659,7 @@ impl DockerRuntime {
     /// creates. Every candidate is re-inspected and validated before removal;
     /// Docker itself remains the final authority if a container attaches in
     /// the interval between inspection and removal.
-    pub(crate) async fn cleanup_orphaned_inference_networks(
-        &self,
-    ) -> Result<usize, RuntimeError> {
+    pub(crate) async fn cleanup_orphaned_inference_networks(&self) -> Result<usize, RuntimeError> {
         let output = self
             .run(&[
                 "network".into(),
@@ -721,7 +719,9 @@ impl DockerRuntime {
                     continue;
                 }
             };
-            if network.get("Name").and_then(serde_json::Value::as_str) != Some(expected_name.as_str()) {
+            if network.get("Name").and_then(serde_json::Value::as_str)
+                != Some(expected_name.as_str())
+            {
                 tracing::warn!(network = %network_id, "Inference network name does not match its approval label; leaving it untouched");
                 continue;
             }
