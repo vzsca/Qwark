@@ -340,6 +340,7 @@ fn run_models(command: ModelsCommand) -> Result<(), Box<dyn Error>> {
   qwark models import <file.gguf> <display-name> [--license <license>]
   qwark models remove <model-id>
 
+Model removal requires the Core server to be fully stopped first.
 Run 'qwark --help' for global options."
         ),
         ModelsCommand::List => {
