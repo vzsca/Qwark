@@ -196,6 +196,7 @@ mod tests {
         kind: RuntimeKind,
         health: RuntimeHealth,
         calls: Arc<AtomicUsize>,
+        delay: Duration,
     }
 
     #[async_trait]
@@ -218,6 +219,7 @@ mod tests {
         }
 
         async fn health(&self) -> Result<RuntimeInfo, RuntimeError> {
+            tokio::time::sleep(self.delay).await;
             self.calls.fetch_add(1, Ordering::Relaxed);
             Ok(RuntimeInfo {
                 kind: self.kind.clone(),
@@ -236,6 +238,7 @@ mod tests {
                 kind,
                 health,
                 calls: Arc::clone(&calls),
+                delay: Duration::ZERO,
             }),
             calls,
         )
@@ -257,6 +260,36 @@ mod tests {
         assert_eq!(podman_calls.load(Ordering::Relaxed), 1);
         manager.snapshot().await;
         assert_eq!(docker_calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn runtime_probes_run_concurrently_without_changing_registration_order() {
+        let docker_calls = Arc::new(AtomicUsize::new(0));
+        let podman_calls = Arc::new(AtomicUsize::new(0));
+        let docker: Arc<dyn RuntimeAdapter> = Arc::new(MockRuntime {
+            kind: RuntimeKind::Docker,
+            health: RuntimeHealth::Available,
+            calls: Arc::clone(&docker_calls),
+            delay: Duration::from_millis(400),
+        });
+        let podman: Arc<dyn RuntimeAdapter> = Arc::new(MockRuntime {
+            kind: RuntimeKind::Podman,
+            health: RuntimeHealth::Available,
+            calls: Arc::clone(&podman_calls),
+            delay: Duration::from_millis(400),
+        });
+        let manager = RuntimeManager::new(vec![docker, podman]);
+
+        let statuses = tokio::time::timeout(Duration::from_millis(700), manager.refresh())
+            .await
+            .expect("independent runtime probes should finish concurrently");
+
+        assert_eq!(statuses.len(), 2);
+        assert_eq!(statuses[0].kind, RuntimeKind::Docker);
+        assert_eq!(statuses[1].kind, RuntimeKind::Podman);
+        assert!(statuses.iter().all(|status| status.health == RuntimeHealth::Available));
+        assert_eq!(docker_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(podman_calls.load(Ordering::Relaxed), 1);
     }
 
     #[test]
