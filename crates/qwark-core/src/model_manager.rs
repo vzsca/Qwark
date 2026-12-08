@@ -157,6 +157,125 @@ impl ModelManager {
             ))
     }
 
+    /// Allocate a unique staging path inside the managed model directory.
+    /// Uploading here avoids a second full-size copy when the import is committed.
+    pub fn staging_path(&self) -> Result<PathBuf, ModelManagerError> {
+        let root = self.model_mount_path()?;
+        Ok(root.join(format!(".upload-{}.tmp", Uuid::new_v4())))
+    }
+
+    /// Validate and atomically adopt an uploaded staging file. The staging
+    /// file must be a direct child of the private model directory.
+    pub fn import_staged_gguf(
+        &self,
+        staged: &Path,
+        display_name: &str,
+        license: Option<&str>,
+    ) -> Result<ModelRecord, ModelManagerError> {
+        let name = display_name.trim();
+        if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
+            return Err(ModelManagerError::InvalidInput(
+                "model name must be 1-256 printable bytes",
+            ));
+        }
+        if let Some(value) = license
+            && (value.len() > 256 || value.chars().any(char::is_control))
+        {
+            return Err(ModelManagerError::InvalidInput(
+                "license must be at most 256 printable bytes",
+            ));
+        }
+
+        let root = self.model_mount_path()?;
+        if staged.parent() != Some(root.as_path()) {
+            return Err(ModelManagerError::InvalidInput(
+                "staged upload must be inside the managed model directory",
+            ));
+        }
+        let filename = staged.file_name().and_then(|value| value.to_str()).unwrap_or("");
+        if !filename.starts_with(".upload-") || !filename.ends_with(".tmp") {
+            return Err(ModelManagerError::InvalidInput(
+                "staged upload has an invalid filename",
+            ));
+        }
+
+        let mut options = OpenOptions::new();
+        options.read(true).write(true);
+        configure_no_follow(&mut options);
+        let mut input = options.open(staged)?;
+        let metadata = validate_regular_file(&input)?;
+        let expected_size = metadata.len();
+        if expected_size < 24 || expected_size > MAX_MODEL_BYTES {
+            return Err(ModelManagerError::InvalidInput(
+                "staged GGUF has an invalid size",
+            ));
+        }
+        let mut header = [0_u8; 8];
+        input.read_exact(&mut header)?;
+        let version = u32::from_le_bytes(header[4..8].try_into().expect("fixed-size GGUF header"));
+        if &header[..4] != b"GGUF" || !matches!(version, 2 | 3) {
+            return Err(ModelManagerError::InvalidInput(
+                "file does not have a supported GGUF v2/v3 header",
+            ));
+        }
+        input.seek(SeekFrom::Start(0))?;
+
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
+        let mut hashed = 0_u64;
+        loop {
+            let read = input.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            hashed = hashed
+                .checked_add(read as u64)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "model size overflow"))?;
+            if hashed > expected_size || hashed > MAX_MODEL_BYTES {
+                return Err(ModelManagerError::InvalidInput(
+                    "staged upload changed or exceeds the model size limit",
+                ));
+            }
+            hasher.update(&buffer[..read]);
+        }
+        if hashed != expected_size {
+            return Err(ModelManagerError::InvalidInput(
+                "staged upload size changed during validation",
+            ));
+        }
+        input.sync_all()?;
+        drop(input);
+
+        let id = Uuid::new_v4().to_string();
+        let final_name = format!("{id}.gguf");
+        let destination = root.join(&final_name);
+        fs::rename(staged, &destination)?;
+        let record = ModelRecord {
+            id: id.clone(),
+            name: name.to_owned(),
+            format: "gguf".into(),
+            relative_path: final_name,
+            size_bytes: hashed,
+            sha256: Some(format!("{:x}", hasher.finalize())),
+            license: license
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned),
+            created_at: String::new(),
+        };
+        if let Err(error) = self.storage.upsert_model(&record) {
+            let _ = fs::remove_file(&destination);
+            return Err(error.into());
+        }
+        self.storage
+            .list_models()?
+            .into_iter()
+            .find(|model| model.id == id)
+            .ok_or(ModelManagerError::InvalidInput(
+                "imported model was not found in the catalogue",
+            ))
+    }
+
     /// Remove a model only when its catalogue path is the expected managed
     /// filename and the opened object is a regular non-reparse file.
     pub fn remove(&self, id: &str) -> Result<(), ModelManagerError> {
@@ -359,6 +478,34 @@ mod tests {
         manager.remove(&imported.id).unwrap();
         assert!(manager.list().unwrap().is_empty());
         assert!(!paths.models.join(&imported.relative_path).exists());
+
+        drop(manager);
+        drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn imports_staged_gguf_by_atomic_rename_without_a_second_copy() {
+        let root = temp_root();
+        fs::create_dir_all(&root).unwrap();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let manager = ModelManager::new(paths.clone(), storage.clone());
+        let staged = manager.staging_path().unwrap();
+        let mut fixture = Vec::from(&b"GGUF"[..]);
+        fixture.extend_from_slice(&3_u32.to_le_bytes());
+        fixture.extend_from_slice(&[0_u8; 16]);
+        fixture.extend_from_slice(b"staged-fixture");
+        fs::write(&staged, &fixture).unwrap();
+
+        let imported = manager
+            .import_staged_gguf(&staged, "Staged model", Some("test"))
+            .unwrap();
+        let destination = paths.models.join(&imported.relative_path);
+        assert!(!staged.exists());
+        assert_eq!(fs::read(&destination).unwrap(), fixture);
+        assert_eq!(imported.size_bytes, fixture.len() as u64);
+        assert!(imported.sha256.is_some());
 
         drop(manager);
         drop(storage);
