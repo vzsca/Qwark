@@ -501,6 +501,11 @@ async fn run() -> Result<(), Box<dyn Error>> {
             let local_auth = Arc::new(qwark_core::local_auth::LocalAuth::open(
                 &app_paths.database,
             )?);
+            if let Some(token) = local_auth.bootstrap_token_for_terminal()? {
+                println!(
+                    "\nQwark first-run setup token (enter it in the browser; do not share it):\n{token}\n"
+                );
+            }
             tracing::info!(
                 "Local account authentication initialized; first-run setup is available in the browser"
             );
