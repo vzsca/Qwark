@@ -3114,6 +3114,70 @@ mod tests {
                 ));
             }
 
+            // Two independent streams must be able to make progress at the same time.
+            // Each request receives its own Docker exec tunnel; this exercises the
+            // real llama.cpp server and proxy rather than only the HTTP test fixture.
+            let first_concurrent = client
+                .post(format!("{endpoint}/v1/chat/completions"))
+                .header(reqwest::header::CONNECTION, "close")
+                .json(&serde_json::json!({
+                    "model": "qwark-reference",
+                    "messages": [{"role": "user", "content": "Give one brief fact about filesystems."}],
+                    "max_tokens": 12,
+                    "temperature": 0.0,
+                    "stream": true
+                }))
+                .send();
+            let second_concurrent = client
+                .post(format!("{endpoint}/v1/chat/completions"))
+                .header(reqwest::header::CONNECTION, "close")
+                .json(&serde_json::json!({
+                    "model": "qwark-reference",
+                    "messages": [{"role": "user", "content": "Give one brief fact about networking."}],
+                    "max_tokens": 12,
+                    "temperature": 0.0,
+                    "stream": true
+                }))
+                .send();
+            let (first_concurrent, second_concurrent) =
+                tokio::join!(first_concurrent, second_concurrent);
+            let first_concurrent = first_concurrent
+                .map_err(|error| format!("first concurrent GGUF stream failed: {error}"))?;
+            let second_concurrent = second_concurrent
+                .map_err(|error| format!("second concurrent GGUF stream failed: {error}"))?;
+            if !first_concurrent.status().is_success() || !second_concurrent.status().is_success() {
+                return Err(format!(
+                    "concurrent GGUF streams returned {} and {}",
+                    first_concurrent.status(),
+                    second_concurrent.status()
+                ));
+            }
+            let (first_body, second_body) =
+                tokio::join!(first_concurrent.text(), second_concurrent.text());
+            let first_body = first_body
+                .map_err(|error| format!("reading first concurrent GGUF stream failed: {error}"))?;
+            let second_body = second_body
+                .map_err(|error| format!("reading second concurrent GGUF stream failed: {error}"))?;
+            for (name, body) in [("first", first_body), ("second", second_body)] {
+                if !body.contains("data: [DONE]") {
+                    return Err(format!("{name} concurrent GGUF stream did not complete: {body}"));
+                }
+                let has_content = body
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("data: "))
+                    .filter(|data| *data != "[DONE]")
+                    .filter_map(|data| serde_json::from_str::<serde_json::Value>(data).ok())
+                    .any(|event| {
+                        event
+                            .pointer("/choices/0/delta/content")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|content| !content.is_empty())
+                    });
+                if !has_content {
+                    return Err(format!("{name} concurrent GGUF stream returned no token content: {body}"));
+                }
+            }
+
             // Exercise client-side cancellation against the real llama.cpp
             // server. A long generation is opened, one SSE chunk is consumed,
             // then the response is dropped to close its dedicated exec tunnel.
