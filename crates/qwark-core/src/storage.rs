@@ -886,6 +886,55 @@ mod tests {
     }
 
     #[test]
+    fn pending_container_creations_survive_reopen_and_finalize_atomically() {
+        let paths = test_paths();
+        let approval_id = "ap-0123456789abcdef0123456789abcdef";
+        let resources = ResourceVector {
+            cpu_millis: 1_000,
+            memory_bytes: 512 * 1024 * 1024,
+            storage_bytes: 0,
+            pids: 128,
+            gpu_memory_bytes: 0,
+        };
+        {
+            let storage = AppStorage::open(&paths).unwrap();
+            storage
+                .upsert_pending_container_creation(&PendingContainerCreation {
+                    approval_id: approval_id.into(),
+                    component_id: "inference".into(),
+                    model_id: Some("model-1".into()),
+                    resources,
+                })
+                .unwrap();
+        }
+        {
+            let storage = AppStorage::open(&paths).unwrap();
+            let pending = storage.list_pending_container_creations().unwrap();
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].approval_id, approval_id);
+            assert_eq!(pending[0].model_id.as_deref(), Some("model-1"));
+
+            storage
+                .complete_pending_container_creation(
+                    approval_id,
+                    &ManagedContainerRecord {
+                        container_id: "a".repeat(64),
+                        component_id: "inference".into(),
+                        model_id: Some("model-1".into()),
+                        resources,
+                        created_at: String::new(),
+                    },
+                )
+                .unwrap();
+            assert!(storage.list_pending_container_creations().unwrap().is_empty());
+            let managed = storage.list_managed_containers().unwrap();
+            assert_eq!(managed.len(), 1);
+            assert_eq!(managed[0].container_id, "a".repeat(64));
+        }
+        fs::remove_dir_all(paths.root).unwrap();
+    }
+
+    #[test]
     fn persists_conversations_and_messages_across_reopen() {
         let paths = test_paths();
         let conversation_id;
