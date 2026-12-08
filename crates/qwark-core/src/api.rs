@@ -447,7 +447,6 @@ fn router_with_state(state: ApiState) -> Router {
         .route("/assets/{*path}", get(ui_asset))
         .merge(ui_pages::router())
         .route("/healthz", get(health))
-        .route("/health", get(health))
         .route("/v1/auth/status", get(auth_status))
         .route("/v1/auth/register", post(auth_register))
         .route("/v1/auth/login", post(auth_login))
@@ -568,7 +567,7 @@ async fn protect_local_api(
 
     let path = request.uri().path();
     let is_public_asset = is_ui_path(path);
-    let is_health = matches!(path, "/healthz" | "/health");
+    let is_health = path == "/healthz";
     let is_public_auth = matches!(
         path,
         "/v1/auth/status" | "/v1/auth/register" | "/v1/auth/login"
@@ -2264,24 +2263,38 @@ mod tests {
         use tower::ServiceExt;
 
         let app = router(Registry::default());
-        for path in ["/health", "/healthz"] {
-            let response = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .uri(path)
-                        .header(header::HOST, "127.0.0.1:4317")
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::OK, "path: {path}");
-            let body = axum::body::to_bytes(response.into_body(), 4096)
-                .await
-                .unwrap();
-            assert!(String::from_utf8_lossy(&body).contains("\"status\":\"ok\""));
-        }
+        let health_api = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/healthz")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(health_api.status(), StatusCode::OK);
+        let health_body = axum::body::to_bytes(health_api.into_body(), 4096)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&health_body).contains("\"status\":\"ok\""));
+
+        let health_page = app
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(health_page.status(), StatusCode::OK);
+        let page_body = axum::body::to_bytes(health_page.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&page_body).contains("Qwark Health"));
     }
 
     #[tokio::test]
