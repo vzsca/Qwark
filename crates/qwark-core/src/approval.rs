@@ -60,7 +60,6 @@ struct ApprovalRecord {
     expires_at: Instant,
 }
 
-
 fn terminal_approval_notice(
     stderr_is_terminal: bool,
     approval_id: &str,
