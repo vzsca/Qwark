@@ -661,7 +661,7 @@ fn auth_error_status(error: &AuthError) -> StatusCode {
         AuthError::InvalidInput => StatusCode::BAD_REQUEST,
         AuthError::InvalidCredentials | AuthError::InvalidBootstrapToken => {
             StatusCode::UNAUTHORIZED
-        },
+        }
         AuthError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
         AuthError::TwoFactorRequired | AuthError::InvalidTwoFactor => StatusCode::UNAUTHORIZED,
         AuthError::TwoFactorAlreadyEnabled => StatusCode::CONFLICT,
