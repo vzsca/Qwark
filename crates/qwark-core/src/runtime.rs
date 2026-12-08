@@ -2808,7 +2808,9 @@ mod tests {
                 .and_then(serde_json::Value::as_str)
                 .is_none()
             {
-                return Err(format!("real GGUF chat response omitted message content: {body}"));
+                return Err(format!(
+                    "real GGUF chat response omitted message content: {body}"
+                ));
             }
 
             let response = client
