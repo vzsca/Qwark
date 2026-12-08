@@ -256,21 +256,22 @@ impl RuntimeController {
             }
         }
 
-        let mut model_containers = self
-            .model_containers
-            .lock()
-            .map_err(|_| ControllerError::InferenceEndpointLockPoisoned)?;
-        for (model_id, candidate) in model_candidates {
-            if let Some(container_id) = candidate {
-                model_containers.insert(model_id, container_id);
-            } else {
-                tracing::warn!(
-                    model = %model_id,
-                    "Multiple managed containers claim the same model; leaving model unavailable until ownership is repaired"
-                );
+        {
+            let mut model_containers = self
+                .model_containers
+                .lock()
+                .map_err(|_| ControllerError::InferenceEndpointLockPoisoned)?;
+            for (model_id, candidate) in model_candidates {
+                if let Some(container_id) = candidate {
+                    model_containers.insert(model_id, container_id);
+                } else {
+                    tracing::warn!(
+                        model = %model_id,
+                        "Multiple managed containers claim the same model; leaving model unavailable until ownership is repaired"
+                    );
+                }
             }
         }
-        drop(model_containers);
 
         // Only the Docker adapter implements this operation. It removes
         // networks after verifying Qwark ownership and an explicit empty
