@@ -77,10 +77,10 @@ impl AppProcessLock {
 
 impl Drop for AppProcessLock {
     fn drop(&mut self) {
-        if let Some(held) = HELD_LOCKS.get() {
-            if let Ok(mut held) = held.lock() {
-                held.remove(&self.path);
-            }
+        if let Some(held) = HELD_LOCKS.get()
+            && let Ok(mut held) = held.lock()
+        {
+            held.remove(&self.path);
         }
     }
 }
