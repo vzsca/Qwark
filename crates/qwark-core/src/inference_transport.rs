@@ -235,8 +235,7 @@ mod tests {
     #[test]
     fn resolves_docker_assigned_ephemeral_host_port() {
         let mut document: Value = serde_json::from_str(&inspect("127.0.0.1", "")).unwrap();
-        document[0]["NetworkSettings"]["Ports"]["8080/tcp"][0]["HostPort"] =
-            json!("49153");
+        document[0]["NetworkSettings"]["Ports"]["8080/tcp"][0]["HostPort"] = json!("49153");
         assert_eq!(
             endpoint_from_inspect_json(&document.to_string()).unwrap(),
             "http://127.0.0.1:49153"
