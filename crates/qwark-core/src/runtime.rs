@@ -2354,18 +2354,11 @@ mod tests {
             .await
             .unwrap();
 
-        let removed = runtime
-            .cleanup_orphaned_inference_networks()
-            .await
-            .unwrap();
+        let removed = runtime.cleanup_orphaned_inference_networks().await.unwrap();
         assert!(removed >= 1, "expected the test network to be removed");
         assert!(
             runtime
-                .run(&[
-                    "network".into(),
-                    "inspect".into(),
-                    network_name
-                ])
+                .run(&["network".into(), "inspect".into(), network_name])
                 .await
                 .is_err(),
             "the orphaned network should no longer exist"
