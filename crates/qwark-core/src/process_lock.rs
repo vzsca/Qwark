@@ -4,9 +4,6 @@ use std::{
     path::Path,
 };
 
-#[cfg(unix)]
-use std::fs;
-
 use fs2::FileExt;
 use thiserror::Error;
 
@@ -40,7 +37,7 @@ impl AppProcessLock {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
 
         match file.try_lock_exclusive() {
