@@ -1155,6 +1155,9 @@ mod tests {
             _component_id: &str,
             approval_id: &str,
         ) -> Result<Option<String>, RuntimeError> {
+            if *self.list_error.lock().unwrap() {
+                return Err(RuntimeError::Operation("Docker is unavailable".into()));
+            }
             Ok(self
                 .approval_containers
                 .lock()
@@ -1410,6 +1413,49 @@ mod tests {
                 .inference_container_for_model("recovered-model")
                 .unwrap(),
             Some(records[0].container_id.clone())
+        );
+
+        drop(controller);
+        drop(storage);
+        std::fs::remove_dir_all(paths.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn startup_reconciliation_retains_unresolved_create_intents_when_docker_is_unavailable() {
+        let (controller, runtime, _permissions, _permission_path, _audit_path) = setup();
+        *runtime.list_error.lock().unwrap() = true;
+        let approval_id = "ap-abcdef0123456789abcdef0123456789";
+        let paths = crate::storage::AppPaths::under(
+            path("pending-create-docker-offline").with_extension("data"),
+        )
+        .unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let resources = crate::resource_manager::ResourceVector {
+            cpu_millis: 1_000,
+            memory_bytes: 512 * 1024 * 1024,
+            storage_bytes: 0,
+            pids: 128,
+            gpu_memory_bytes: 0,
+        };
+        storage
+            .upsert_pending_container_creation(&PendingContainerCreation {
+                approval_id: approval_id.into(),
+                component_id: "controller-test".into(),
+                model_id: Some("offline-model".into()),
+                resources,
+            })
+            .unwrap();
+
+        let controller = controller.with_storage(storage.clone());
+        controller.reconcile_managed_containers().await.unwrap();
+
+        assert_eq!(storage.list_pending_container_creations().unwrap().len(), 1);
+        assert!(controller
+            .has_container_lease(&format!("pending:{approval_id}"))
+            .unwrap());
+        assert_eq!(
+            controller.resources.snapshot().unwrap().active_leases,
+            1
         );
 
         drop(controller);
