@@ -2338,6 +2338,40 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn docker_integration_cleans_an_empty_owned_inference_network() {
+        if std::env::var("QWARK_DOCKER_INTEGRATION").as_deref() != Ok("1") {
+            return;
+        }
+
+        let runtime = DockerRuntime::default();
+        runtime.require_secure_inference_engine().await.unwrap();
+
+        let approval_id = format!("ap-{}", uuid::Uuid::new_v4().simple());
+        let network_name = crate::inference_network::network_name(&approval_id).unwrap();
+        runtime
+            .ensure_inference_network("qwark-ci", &approval_id)
+            .await
+            .unwrap();
+
+        let removed = runtime
+            .cleanup_orphaned_inference_networks()
+            .await
+            .unwrap();
+        assert!(removed >= 1, "expected the test network to be removed");
+        assert!(
+            runtime
+                .run(&[
+                    "network".into(),
+                    "inspect".into(),
+                    network_name
+                ])
+                .await
+                .is_err(),
+            "the orphaned network should no longer exist"
+        );
+    }
+
     #[test]
     fn rejects_invalid_names_and_oversized_commands() {
         let mut value = spec();
