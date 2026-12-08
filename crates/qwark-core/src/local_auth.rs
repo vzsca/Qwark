@@ -311,7 +311,7 @@ impl LocalAuth {
             };
             let secret = decrypt_totp_secret(&encrypted_secret, password, &totp_salt)?;
             if !verify_two_factor_code(&connection, &secret, code)? {
-                failures.push_back(Instant::now());
+                self.record_auth_failure(&mut failures)?;
                 return Err(AuthError::InvalidTwoFactor);
             }
         }
@@ -360,7 +360,7 @@ impl LocalAuth {
             || password.len() > 1024
             || !constant_time_eq(&hash_password(password, &salt), &expected)
         {
-            failures.push_back(Instant::now());
+            self.record_auth_failure(&mut failures)?;
             return Err(AuthError::InvalidCredentials);
         }
         let mut totp_salt = [0_u8; PASSWORD_SALT_BYTES];
@@ -415,12 +415,12 @@ impl LocalAuth {
             || password.len() > 1024
             || !constant_time_eq(&hash_password(password, &account_salt), &expected)
         {
-            failures.push_back(Instant::now());
+            self.record_auth_failure(&mut failures)?;
             return Err(AuthError::InvalidCredentials);
         }
         let secret = decrypt_totp_secret(&encrypted_secret, password, &totp_salt)?;
         if !totp::verify(&secret, code, now_unix() as u64) {
-            failures.push_back(Instant::now());
+            self.record_auth_failure(&mut failures)?;
             return Err(AuthError::InvalidTwoFactor);
         }
 
@@ -457,7 +457,7 @@ impl LocalAuth {
             || password.len() > 1024
             || !constant_time_eq(&hash_password(password, &salt), &expected)
         {
-            failures.push_back(Instant::now());
+            self.record_auth_failure(&mut failures)?;
             return Err(AuthError::InvalidCredentials);
         }
         let (encrypted_secret, totp_salt): (Vec<u8>, Vec<u8>) = transaction
@@ -470,7 +470,7 @@ impl LocalAuth {
             .ok_or(AuthError::InvalidTwoFactor)?;
         let secret = decrypt_totp_secret(&encrypted_secret, password, &totp_salt)?;
         if !verify_two_factor_code(&transaction, &secret, code)? {
-            failures.push_back(Instant::now());
+            self.record_auth_failure(&mut failures)?;
             return Err(AuthError::InvalidTwoFactor);
         }
         transaction.execute("DELETE FROM local_totp", [])?;
