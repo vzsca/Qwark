@@ -379,12 +379,11 @@ pub async fn router_with_storage(
         }
     }
     let deletion_cleanup_manager = Arc::clone(&model_manager);
-    let recovered = tokio::task::spawn_blocking(move || {
-        deletion_cleanup_manager.cleanup_stale_deletions()
-    })
-    .await
-    .map_err(|error| format!("model removal recovery task failed: {error}"))?
-    .map_err(|error| format!("could not recover interrupted model removals: {error}"))?;
+    let recovered =
+        tokio::task::spawn_blocking(move || deletion_cleanup_manager.cleanup_stale_deletions())
+            .await
+            .map_err(|error| format!("model removal recovery task failed: {error}"))?
+            .map_err(|error| format!("could not recover interrupted model removals: {error}"))?;
     if recovered > 0 {
         tracing::info!(recovered, "Recovered interrupted model removals");
     }
