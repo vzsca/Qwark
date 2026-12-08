@@ -2676,7 +2676,7 @@ mod tests {
             // Keep a real streaming request open while stopping the container.
             // The runtime must close the host proxy and terminate its dedicated
             // docker exec tunnel rather than leaving the client hanging.
-            let mut slow_stream = client
+            let mut slow_stream = reqwest::Client::new()
                 .post(format!("{endpoint}/v1/chat/completions"))
                 .json(&serde_json::json!({
                     "model": "fixture-model",
