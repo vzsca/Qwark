@@ -2449,9 +2449,7 @@ mod tests {
                 created_at: String::new(),
             }];
             let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(16);
-            let generated = backend
-                .generate(&model, &context, Some(events_tx))
-                .await?;
+            let generated = backend.generate(&model, &context, Some(events_tx)).await?;
             if generated != "Qwark fixture" {
                 return Err(format!("unexpected streamed completion: {generated}"));
             }
@@ -2476,11 +2474,16 @@ mod tests {
                 .await
                 .map_err(|error| error.to_string())?;
             if !response.status().is_success() {
-                return Err(format!("non-streaming completion returned {}", response.status()));
+                return Err(format!(
+                    "non-streaming completion returned {}",
+                    response.status()
+                ));
             }
             let response: serde_json::Value =
                 response.json().await.map_err(|error| error.to_string())?;
-            if response.pointer("/choices/0/message/content").and_then(|value| value.as_str())
+            if response
+                .pointer("/choices/0/message/content")
+                .and_then(|value| value.as_str())
                 != Some("Qwark fixture")
             {
                 return Err("non-streaming completion returned an unexpected response".into());
