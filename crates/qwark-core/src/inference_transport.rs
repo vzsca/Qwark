@@ -245,8 +245,7 @@ mod tests {
     #[test]
     fn rejects_mismatched_explicit_host_port_request() {
         let mut document: Value = serde_json::from_str(&inspect("127.0.0.1", "49152")).unwrap();
-        document[0]["NetworkSettings"]["Ports"]["8080/tcp"][0]["HostPort"] =
-            json!("49153");
+        document[0]["NetworkSettings"]["Ports"]["8080/tcp"][0]["HostPort"] = json!("49153");
         assert_eq!(
             endpoint_from_inspect_json(&document.to_string()),
             Err(InferenceTransportError::PortMappingMismatch)
