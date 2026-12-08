@@ -2724,6 +2724,360 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn docker_integration_runs_real_gguf_with_reference_image() {
+        if std::env::var("QWARK_DOCKER_REFERENCE_INTEGRATION").as_deref() != Ok("1") {
+            return;
+        }
+
+        use crate::manifest::Permission;
+        use crate::permission::PermissionSet;
+
+        let image = std::env::var("QWARK_DOCKER_REFERENCE_IMAGE")
+            .expect("reference inference image digest must be configured");
+        let model_file = std::env::var("QWARK_DOCKER_REFERENCE_MODEL")
+            .expect("pinned GGUF test model path must be configured");
+        let model_file = std::fs::canonicalize(model_file).unwrap();
+        let metadata = std::fs::metadata(&model_file).unwrap();
+        assert!(metadata.len() > 24, "test GGUF model must not be empty");
+
+        let runtime = DockerRuntime::default();
+        let mut permissions = PermissionSet::default();
+        permissions.grant(Permission::ContainerManagement);
+
+        let mut profile = inference_profile();
+        profile.image = image;
+        let approval_id = format!("ap-{}", uuid::Uuid::new_v4().simple());
+        let component_id = "qwark-reference-ci";
+        let container_id = runtime
+            .create_inference_container(
+                &profile,
+                &model_file,
+                &permissions,
+                component_id,
+                &approval_id,
+            )
+            .await
+            .unwrap();
+
+        let exercise: Result<(), String> = async {
+            let endpoint = match runtime
+                .start_container(&container_id, &permissions, component_id)
+                .await
+            {
+                Ok(Some(endpoint)) => endpoint,
+                Ok(None) => return Err("reference inference start returned no endpoint".into()),
+                Err(error) => {
+                    let logs = runtime
+                        .run(&["logs".into(), container_id.clone()])
+                        .await
+                        .unwrap_or_default();
+                    return Err(format!("{error}; reference container logs: {logs}"));
+                }
+            };
+            if !endpoint.starts_with("http://127.0.0.1:") {
+                return Err("reference inference endpoint was not bound to host loopback".into());
+            }
+
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(60))
+                .build()
+                .map_err(|error| error.to_string())?;
+            // Each HTTP request gets its own Docker exec tunnel. Do not let
+            // reqwest reuse a keep-alive connection after llama-server or the
+            // stdio bridge has closed that tunnel.
+            let response = match client
+                .post(format!("{endpoint}/v1/chat/completions"))
+                .header(reqwest::header::CONNECTION, "close")
+                .json(&serde_json::json!({
+                    "model": "qwark-reference",
+                    "messages": [{"role": "user", "content": "Reply with a short greeting."}],
+                    "max_tokens": 8,
+                    "temperature": 0.0,
+                    "stream": false
+                }))
+                .send()
+                .await
+            {
+                Ok(response) => response,
+                Err(error) => {
+                    let logs = runtime
+                        .run(&["logs".into(), container_id.clone()])
+                        .await
+                        .unwrap_or_default();
+                    let inspect = runtime
+                        .run(&[
+                            "inspect".into(),
+                            "--format".into(),
+                            "{{json .State}}".into(),
+                            container_id.clone(),
+                        ])
+                        .await
+                        .unwrap_or_default();
+                    return Err(format!(
+                        "real GGUF chat request failed: {error}; container state: {inspect}; container logs: {logs}"
+                    ));
+                }
+            };
+            let status = response.status();
+            let body = response.text().await.map_err(|error| error.to_string())?;
+            if !status.is_success() {
+                return Err(format!("real GGUF chat returned {status}: {body}"));
+            }
+            let response: serde_json::Value =
+                serde_json::from_str(&body).map_err(|error| format!("{error}: {body}"))?;
+            if response
+                .pointer("/choices/0/message/content")
+                .and_then(serde_json::Value::as_str)
+                .is_none()
+            {
+                return Err(format!(
+                    "real GGUF chat response omitted message content: {body}"
+                ));
+            }
+
+            // Each HTTP request gets its own Docker exec tunnel. Do not let
+            // reqwest reuse a keep-alive connection after llama-server or the
+            // stdio bridge has closed that tunnel.
+            let response = match client
+                .post(format!("{endpoint}/v1/chat/completions"))
+                .header(reqwest::header::CONNECTION, "close")
+                .json(&serde_json::json!({
+                    "model": "qwark-reference",
+                    "messages": [{"role": "user", "content": "Continue briefly."}],
+                    "max_tokens": 8,
+                    "temperature": 0.0,
+                    "stream": true
+                }))
+                .send()
+                .await
+            {
+                Ok(response) => response,
+                Err(error) => {
+                    let logs = runtime
+                        .run(&["logs".into(), container_id.clone()])
+                        .await
+                        .unwrap_or_default();
+                    let inspect = runtime
+                        .run(&[
+                            "inspect".into(),
+                            "--format".into(),
+                            "{{json .State}}".into(),
+                            container_id.clone(),
+                        ])
+                        .await
+                        .unwrap_or_default();
+                    return Err(format!(
+                        "real GGUF streaming request failed: {error}; container state: {inspect}; container logs: {logs}"
+                    ));
+                }
+            };
+            let status = response.status();
+            let stream = match response.text().await {
+                Ok(stream) => stream,
+                Err(error) => {
+                    let logs = runtime
+                        .run(&["logs".into(), container_id.clone()])
+                        .await
+                        .unwrap_or_default();
+                    let inspect = runtime
+                        .run(&[
+                            "inspect".into(),
+                            "--format".into(),
+                            "{{json .State}}".into(),
+                            container_id.clone(),
+                        ])
+                        .await
+                        .unwrap_or_default();
+                    return Err(format!(
+                        "reading real GGUF streaming response failed: {error}; container state: {inspect}; container logs: {logs}"
+                    ));
+                }
+            };
+            if !status.is_success() || !stream.contains("data: [DONE]") {
+                return Err(format!("real GGUF streaming failed ({status}): {stream}"));
+            }
+            let streamed_content = stream
+                .lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .filter(|data| *data != "[DONE]")
+                .filter_map(|data| serde_json::from_str::<serde_json::Value>(data).ok())
+                .filter_map(|event| {
+                    event
+                        .pointer("/choices/0/delta/content")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                })
+                .collect::<String>();
+            if streamed_content.trim().is_empty() {
+                return Err(format!(
+                    "real GGUF streaming completed without any token content: {stream}"
+                ));
+            }
+
+            // Exercise client-side cancellation against the real llama.cpp
+            // server. A long generation is opened, one SSE chunk is consumed,
+            // then the response is dropped to close its dedicated exec tunnel.
+            let mut cancelled_response = client
+                .post(format!("{endpoint}/v1/chat/completions"))
+                .header(reqwest::header::CONNECTION, "close")
+                .json(&serde_json::json!({
+                    "model": "qwark-reference",
+                    "messages": [{
+                        "role": "user",
+                        "content": "Write a detailed explanation of how operating systems schedule processes, covering context switches, fairness, priorities, and concurrency."
+                    }],
+                    "max_tokens": 256,
+                    "temperature": 0.0,
+                    "stream": true
+                }))
+                .send()
+                .await
+                .map_err(|error| format!("unable to open real GGUF cancellation stream: {error}"))?;
+            if !cancelled_response.status().is_success() {
+                return Err(format!(
+                    "real GGUF cancellation stream returned {}",
+                    cancelled_response.status()
+                ));
+            }
+            // HTTP body chunks are not guaranteed to align with SSE event
+            // boundaries. Buffer complete lines until an actual token event
+            // has been parsed; only then cancel the in-flight generation.
+            let mut sse_buffer = Vec::new();
+            let token_received = loop {
+                let chunk = timeout(Duration::from_secs(30), cancelled_response.chunk())
+                    .await
+                    .map_err(|_| "real GGUF cancellation stream produced no token event within 30 seconds".to_owned())?
+                    .map_err(|error| format!("reading real GGUF cancellation stream failed: {error}"))?
+                    .ok_or_else(|| "real GGUF cancellation stream ended before a token event".to_owned())?;
+                sse_buffer.extend_from_slice(&chunk);
+
+                let mut token_found = false;
+                while let Some(newline) = sse_buffer.iter().position(|byte| *byte == b'\n') {
+                    let line = sse_buffer.drain(..=newline).collect::<Vec<_>>();
+                    let line = String::from_utf8_lossy(&line);
+                    let Some(data) = line.trim_end().strip_prefix("data: ") else {
+                        continue;
+                    };
+                    if data == "[DONE]" {
+                        return Err("real GGUF cancellation stream completed before a token event".into());
+                    }
+                    let event: serde_json::Value = serde_json::from_str(data)
+                        .map_err(|error| format!("invalid SSE event before cancellation: {error}"))?;
+                    if event
+                        .pointer("/choices/0/delta/content")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|content| !content.is_empty())
+                    {
+                        token_found = true;
+                        break;
+                    }
+                }
+                if token_found {
+                    break true;
+                }
+            };
+            if !token_received {
+                return Err("real GGUF cancellation stream did not deliver a token".into());
+            }
+            drop(cancelled_response);
+            tokio::time::sleep(Duration::from_millis(250)).await;
+
+            // Cancellation must not poison the server or its proxy: a fresh
+            // completion must still succeed on the same running container.
+            let recovery = client
+                .post(format!("{endpoint}/v1/chat/completions"))
+                .header(reqwest::header::CONNECTION, "close")
+                .json(&serde_json::json!({
+                    "model": "qwark-reference",
+                    "messages": [{"role": "user", "content": "Reply with one short word."}],
+                    "max_tokens": 8,
+                    "temperature": 0.0,
+                    "stream": false
+                }))
+                .send()
+                .await
+                .map_err(|error| format!("real GGUF request failed after cancellation: {error}"))?;
+            if !recovery.status().is_success() {
+                let body = recovery.text().await.unwrap_or_default();
+                return Err(format!("real GGUF recovery request returned an error: {body}"));
+            }
+            let recovery_body: serde_json::Value = recovery
+                .json()
+                .await
+                .map_err(|error| format!("invalid real GGUF recovery response: {error}"))?;
+            if recovery_body
+                .pointer("/choices/0/message/content")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(str::is_empty)
+            {
+                return Err(format!(
+                    "real GGUF recovery response omitted content: {recovery_body}"
+                ));
+            }
+
+            runtime
+                .stop_container(&container_id, &permissions, component_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            if client
+                .get(format!("{endpoint}/health"))
+                .send()
+                .await
+                .is_ok_and(|response| response.status().is_success())
+            {
+                return Err("reference inference proxy remained reachable after stop".into());
+            }
+
+            let restarted_endpoint = runtime
+                .start_container(&container_id, &permissions, component_id)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "restarted reference inference returned no endpoint".to_owned())?;
+            let health = client
+                .get(format!("{restarted_endpoint}/health"))
+                .send()
+                .await
+                .map_err(|error| error.to_string())?;
+            if !health.status().is_success() {
+                return Err(format!(
+                    "restarted reference inference readiness returned {}",
+                    health.status()
+                ));
+            }
+            Ok(())
+        }
+        .await;
+
+        let _ = runtime
+            .stop_container(&container_id, &permissions, component_id)
+            .await;
+        let cleanup = runtime
+            .remove_container(&container_id, &permissions, component_id)
+            .await;
+
+        assert!(
+            exercise.is_ok(),
+            "real GGUF reference inference failed: {exercise:?}"
+        );
+        assert!(
+            cleanup.is_ok(),
+            "reference inference cleanup failed: {cleanup:?}"
+        );
+        assert!(
+            runtime
+                .run(&[
+                    "inspect".into(),
+                    "--type=container".into(),
+                    container_id.clone()
+                ])
+                .await
+                .is_err(),
+            "the reference inference container should have been removed"
+        );
+    }
+
     #[test]
     fn rejects_invalid_names_and_oversized_commands() {
         let mut value = spec();
