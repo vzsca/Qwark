@@ -2,9 +2,9 @@ name: Rust CI
 
 on:
   push:
-    branches: [main, "fix/main-review-findings", "feature/qwark-desktop-workspace", "feature/local-account-auth", "feature/docker-inference-e2e"]
+    branches: [main, "fix/main-review-findings", "feature/qwark-desktop-workspace", "feature/local-account-auth", "feature/docker-inference-e2e", "feature/llama-cpp-reference-image"]
   pull_request:
-    branches: [main, "feature/**", "feature/docker-inference-e2e-mainline", "review/main-audit-2026-12-07"]
+    branches: [main, "feature/qwark-desktop-workspace", "review/main-audit-2026-12-07", "feature/docker-inference-e2e"]
 
 permissions:
   contents: read
@@ -31,7 +31,7 @@ jobs:
   docker-integration:
     name: Docker integration (ubuntu-latest)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,6 +75,36 @@ jobs:
         env:
           QWARK_DOCKER_INTEGRATION: "1"
         run: cargo test --locked -p qwark-core docker_integration_runs_full_inference_lifecycle -- --nocapture
+      - name: Download the pinned tiny GGUF integration model
+        shell: bash
+        run: |
+          set -euo pipefail
+          model="$RUNNER_TEMP/smollm2-135m-instruct-q4_k_m.gguf"
+          revision="9e6855bc4be717fca1ef21360a1db4b29d5c559a"
+          expected_sha256="ed5fa30c487b282ec156c29062f1222e5c20875a944ac98289dbd242e947f747"
+          curl --fail --location --retry 5 --retry-connrefused \
+            "https://huggingface.co/unsloth/SmolLM2-135M-Instruct-GGUF/resolve/$revision/SmolLM2-135M-Instruct-Q4_K_M.gguf" \
+            --output "$model"
+          test "$(stat --format=%s "$model")" -gt 100000000
+          test "$(head -c 4 "$model")" = "GGUF"
+          echo "$expected_sha256  $model" | sha256sum --check --status
+          echo "QWARK_DOCKER_REFERENCE_MODEL=$model" >> "$GITHUB_ENV"
+      - name: Build and pin the llama.cpp CPU reference image
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="localhost:5000/qwark/llama-cpp-cpu:ci"
+          docker build --pull --file images/llama-cpp/Dockerfile --tag "$tag" .
+          docker push "$tag"
+          docker pull "$tag"
+          image_ref="$(docker image inspect --format='{{index .RepoDigests 0}}' "$tag")"
+          test -n "$image_ref"
+          docker pull "$image_ref"
+          echo "QWARK_DOCKER_REFERENCE_IMAGE=$image_ref" >> "$GITHUB_ENV"
+      - name: Exercise real GGUF inference with the pinned reference image
+        env:
+          QWARK_DOCKER_REFERENCE_INTEGRATION: "1"
+        run: cargo test --locked -p qwark-core docker_integration_runs_real_gguf_with_reference_image -- --nocapture
       - name: Stop temporary local OCI registry
         if: always()
         run: docker rm --force qwark-inference-fixture-registry || true

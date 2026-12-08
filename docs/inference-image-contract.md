@@ -57,6 +57,10 @@ The managed container is created with:
 
 The image must remain functional under these restrictions. Do not weaken the Core's container policy to accommodate an image.
 
+## Candidate CPU reference image
+
+The repository includes a candidate CPU image recipe under `images/llama-cpp`. It builds `llama-server` from the full, verified upstream source commit `6e782a1e679bc9dcc1d9ea65b0f97baa97666008`, includes the fixed loopback stdio helper, and uses a fixed local model path. Docker CI builds the image and exercises it with `SmolLM2-135M-Instruct-Q4_K_M.gguf` from `unsloth/SmolLM2-135M-Instruct-GGUF`, pinned to revision `9e6855bc4be717fca1ef21360a1db4b29d5c559a` and checked against a committed SHA-256. The passing real-GGUF smoke test verifies model loading, non-streaming and streaming chat, and container restart/stop/removal. It does not measure response quality or performance, test cancellation under load, or validate other host/runtime combinations. The recipe remains a candidate until an immutable production image digest is published and the remaining release checks below are completed.
+
 ## CI fixture scope
 
 The repository's `tests/inference-fixture` image is a minimal, non-production HTTP server used only to exercise Qwark's Docker security profile, read-only model mount, readiness polling, OpenAI-compatible response handling, restart and cleanup against a real Docker Engine, including the fixed `docker exec` stdio tunnel. It is not a model runner, does not parse or execute GGUF weights, and does not establish inference quality or performance. Passing the fixture suite is necessary integration coverage, but it does not replace validation of a maintained reference image with a real GGUF model.
