@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-binary="\${1:?usage: smoke-installed-package.sh /absolute/path/to/qwark}"
+binary="${1:?usage: smoke-installed-package.sh /absolute/path/to/qwark}"
 binary="$(realpath "$binary")"
 test -x "$binary"
 
