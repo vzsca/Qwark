@@ -52,8 +52,8 @@ pub struct PermissionStore {
 
 impl PermissionStore {
     /// Opens a local JSON permission database. Existing files must be regular,
-    /// small, non-symlink files. On Unix, the database must not be accessible
-    /// by group or other users.
+    /// small, non-symlink files. On Unix they are owner-only; on Windows their
+    /// protected DACL is restricted to the owner, Local System, and Administrators.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, PermissionStoreError> {
         let path = Self::resolve_store_path(path.into())?;
         let audit_path = path.with_extension("audit.jsonl");
