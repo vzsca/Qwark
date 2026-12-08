@@ -26,7 +26,7 @@ The image must load that file without modifying it. It must not expect a host pa
 
 The inference process must:
 
-- Listen on `0.0.0.0:8080` inside the container.
+- Listen on `127.0.0.1:8080` inside the container; it must not bind to a container interface or wildcard address.
 - Serve `GET /health`; return a successful HTTP status only when the server is ready to accept inference requests.
 - Implement `POST /v1/chat/completions` with OpenAI-compatible chat messages.
 - Support server-sent-event streaming when the request contains `"stream": true`.
@@ -34,7 +34,9 @@ The inference process must:
 - Return useful non-2xx errors for invalid requests and model-load failures.
 - Avoid redirects for the health and chat endpoints.
 
-Qwark creates a private per-instance network and publishes the container's TCP port 8080 only on host loopback using an ephemeral port. The image must not attempt to expose other ports.
+The image must also include an executable `/qwark-stdio-proxy`. It connects only to `127.0.0.1:8080` inside the same container network namespace and forwards raw bytes between that TCP connection and its stdin/stdout. It must not invoke a shell, accept a caller-controlled command, or connect to any other address.
+
+Qwark creates the inference container with `--network=none` and no published ports. Core binds a random host-side TCP proxy to `127.0.0.1`; each accepted connection is carried through a fixed `docker exec -i --user=65532:65532 <container> /qwark-stdio-proxy` process. The helper is part of the immutable image contract.
 
 ## Runtime constraints enforced by Qwark
 
@@ -49,10 +51,15 @@ The managed container is created with:
 - bounded JSON-file logs;
 - no automatic restart policy;
 - one read-only model-file mount;
-- one private Core-owned network;
-- host binding restricted to `127.0.0.1`.
+- Docker network mode `none` (container loopback only; no external network interface);
+- no published container ports;
+- a Core-owned host proxy bound only to `127.0.0.1`, carried through the fixed stdio helper.
 
 The image must remain functional under these restrictions. Do not weaken the Core's container policy to accommodate an image.
+
+## CI fixture scope
+
+The repository's `tests/inference-fixture` image is a minimal, non-production HTTP server used only to exercise Qwark's Docker security profile, read-only model mount, readiness polling, OpenAI-compatible response handling, restart and cleanup against a real Docker Engine, including the fixed `docker exec` stdio tunnel. It is not a model runner, does not parse or execute GGUF weights, and does not establish inference quality or performance. Passing the fixture suite is necessary integration coverage, but it does not replace validation of a maintained reference image with a real GGUF model.
 
 ## Required validation before publication
 
@@ -65,7 +72,7 @@ A candidate image is not release-ready until automated or recorded integration t
 5. A non-streaming and a streaming chat completion both return valid responses.
 6. Streaming handles fragmented network chunks and terminates with `[DONE]`.
 7. Cancellation, stop, removal and restart work.
-8. The published endpoint is reachable through host loopback and not through a LAN interface.
+8. The Core's random loopback proxy is reachable only from the host, while the container has no network interface or published port.
 9. The same contract passes on every host/runtime combination Qwark claims to support, including Docker Desktop on Windows if Windows inference is advertised.
 
 Until a maintained image has passed these checks and its immutable digest is published, Qwark must describe managed inference as unavailable or experimental. Never substitute an unreviewed third-party image or a mutable tag.

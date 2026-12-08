@@ -2,7 +2,7 @@
 
 > A local-first, modular platform for orchestrating AI models, tools, skills and execution environments.
 
-**Project status:** Qwark is an early Rust-core foundation, not yet a finished end-user application. The authenticated loopback API now exposes conversation CRUD, token-streaming chat with explicit cancellation, and an approval-controlled Docker inference lifecycle (create, start, stop and remove). GGUF import, persistent storage, a single local owner account, persistent revocable sessions, optional TOTP two-factor authentication with recovery codes, verified local backups, permission grants, audit logging and isolated inference networking are implemented. The local web workspace includes first-run account creation, sign-in, chat, component lists and health/model status. RAG/Memory, multi-user account management, plugin management, a maintained reference inference image, full Docker lifecycle integration tests and measured performance benchmarks remain outstanding.
+**Project status:** Qwark is an early Rust-core foundation, not yet a finished end-user application. The authenticated loopback API now exposes conversation CRUD, token-streaming chat with explicit cancellation, and an approval-controlled Docker inference lifecycle (create, start, stop and remove). GGUF import, persistent storage, a single local owner account, persistent revocable sessions, optional TOTP two-factor authentication with recovery codes, verified local backups, permission grants, audit logging and a networkless inference execution path using a Docker exec stdio tunnel are implemented. The local web workspace includes first-run account creation, sign-in, chat, component lists and health/model status. RAG/Memory, multi-user account management, plugin management, a maintained reference inference image, real-model runtime validation and measured performance benchmarks remain outstanding. A real-Docker CI fixture now covers the managed inference container lifecycle and OpenAI-compatible streaming over a `docker exec` stdio tunnel without claiming to be a production inference engine.
 
 ## Vision
 
@@ -10,7 +10,7 @@ Qwark aims to provide one application and control plane where users can build th
 
 Qwark must not mandate a specific AI provider, model, tool catalogue or runtime. It should work as a personal local setup and remain extensible enough for other users and community integrations.
 
-The core and user interface should remain available while models, tools and execution environments are started only when needed. The local inference runtime and document-memory service are separate Docker workloads by default. The Core is the only control plane and communication gateway between them. Other tools and integrations may use Docker, Podman, native processes or VMs when their requirements justify it.
+The core and user interface should remain available while models, tools and execution environments are started only when needed. The local inference runtime and document-memory service are separate Docker workloads by default. Inference runs with Docker network mode `none`; the Core is the only control plane and uses a fixed stdio tunnel to reach the server's container-local loopback interface. Other tools and integrations may use Docker, Podman, native processes or VMs when their requirements justify it.
 
 ## Goals
 
@@ -34,14 +34,18 @@ The core and user interface should remain available while models, tools and exec
              orchestration · resource control
                      /             \
                     /               \
-         Private Docker network (Core-mediated)
-                 /                       \
-       Inference container          Memory container
-       llama.cpp / engine           parsing / indexing
-              |                     embeddings / RAG
-       read-only model mount               |
-              |                     isolated data volume
-       Managed GGUF files          encrypted workspace data
+       Core loopback proxy              Core API
+              |                          |
+       Docker exec stdio tunnel    (future memory adapter)
+              |
+       Inference container
+       llama.cpp / engine
+              |
+       container-local loopback
+              |
+       read-only model mount
+              |
+       Managed GGUF files
 ```
 
 This diagram describes logical responsibilities. It does not imply that every block must run as a separate process or container. The actual boundaries should be driven by security, reliability and execution cost.
@@ -85,7 +89,7 @@ Examples of possible integrations, not mandatory dependencies:
 
 A common adapter layer should hide API differences where practical. Specific capabilities (vision, tool calling, embeddings, context size and streaming) must be declared and checked rather than assumed.
 
-A local model is loaded by an inference engine running in its own Docker container. Model files remain in managed host storage and are mounted read-only into that container. The Core starts/stops the container, enforces resource limits and proxies all inference traffic. Imported documents, their extracted text and indexes belong to a separate memory container and isolated data store; inference containers never mount the document store. A remote model does not require a local container.
+A local model is loaded by an inference engine running in its own Docker container. Model files remain in managed host storage and are mounted read-only into that container. The Core starts/stops the container, enforces resource limits and proxies all inference traffic through a loopback-only host listener and a fixed Docker exec helper. The inference container has no network interface or published ports. Imported documents, their extracted text and indexes belong to a separate memory container and isolated data store; inference containers never mount the document store. A remote model does not require a local container.
 
 ### 4. Tools, skills and plugins
 
@@ -292,9 +296,9 @@ The Docker adapter checks Engine availability, lists containers owned by the Cor
 
 The API's create flow accepts a model ID and a validated `WorkloadProfile`, returns an approval ticket, and requires the same profile and model ID when executing that ticket. Start, stop and remove each have separate request and execution routes. The model path is resolved from the Core-managed catalogue and is never accepted from the HTTP request. The controller reserves CPU, memory and PID resources before creation and persists a pending create intent in SQLite before calling Docker. Once Docker returns a container ID, one SQLite transaction replaces that intent with the managed-container record and its resource reservation. The reservation is released after successful removal. On startup, it reconciles durable records against Docker and restores reservations for containers that still exist. If Docker is unavailable, it conservatively retains the durable records and reservations rather than assuming containers disappeared. Missing containers are removed from the registry; duplicate model ownership is left unavailable rather than guessed. Verified inference endpoints are deliberately not reused across Core restarts: an approved start operation must re-inspect the container and re-establish its loopback endpoint before chat can use it.
 
-The inference container uses a per-approval internal Docker bridge network, a single model file mounted read-only at `/model.gguf`, no host networking, no published ports other than a dynamically assigned host-loopback mapping to the fixed internal service port, a read-only root filesystem, dropped capabilities, `no-new-privileges`, a non-root user and CPU/RAM/PID limits. Docker Engine 28.3.3 or newer is required for the isolated loopback transport. The selected image must load `QWARK_MODEL_PATH`, listen on `0.0.0.0:8080`, expose `/health` and implement OpenAI-compatible streaming chat completions. No maintained reference image or live Docker integration test currently verifies this contract. The Core polls readiness for up to five minutes after start and only then makes the verified loopback endpoint available to chat.
+The inference container uses Docker network mode `none`, a single model file mounted read-only at `/model.gguf`, no published ports, a read-only root filesystem, dropped capabilities, `no-new-privileges`, a non-root user and CPU/RAM/PID limits. The server listens only on `127.0.0.1:8080` inside the container. A fixed `/qwark-stdio-proxy` helper in the immutable image carries HTTP bytes through `docker exec`; Core exposes a random host-side listener bound only to `127.0.0.1` and closes it on stop/removal. The container has no external network interface or egress route. No maintained reference image or real-model integration test currently verifies this contract. CI builds a minimal, non-production fixture image to exercise the real Docker security profile, model mount, no-network/no-port configuration, readiness, streamed and non-streamed chat, restart, stop, proxy shutdown and removal. This validates the Core/Docker transport and lifecycle path, not llama.cpp model loading, inference quality or performance. The Core polls readiness for up to five minutes after start and only then makes the verified loopback endpoint available to chat.
 
-The JSONL audit log has monotonically increasing sequence numbers and SHA-256 hash chaining. Audit records include a digest of the exact approved payload without storing raw arguments. Grants are reloaded under a cross-process file lock immediately before dispatch, so revocation after approval blocks execution. Pending approval challenges are discarded when the process exits. Managed-container ownership, model associations and resource reservations are persisted and reconciled at startup. If the Core exits after Docker creates a container but before the final registry write, startup recovery searches for the exact Qwark component and one-time approval labels and atomically finalizes the pending record. If Docker is unavailable or the lookup is ambiguous, the intent is retained and its resource capacity is conservatively reserved. Startup also removes only inference networks that pass exact Qwark ownership/policy validation and have an explicit empty Docker attachment map; malformed, foreign, attached or uninspectable networks are left untouched. A real-Docker Linux CI test now verifies cleanup of an empty owned inference network. Full lifecycle integration tests are still required to validate interrupted create recovery, concurrent attachment, readiness, stop/remove and Docker Desktop behavior. The active audit file rotates into ordered 64 MiB segments, and verification streams the segments as one continuous hash chain. Legacy records written before hash chaining form an unverified prefix. The audit chain is not externally anchored and cannot detect deletion of the entire tail.
+The JSONL audit log has monotonically increasing sequence numbers and SHA-256 hash chaining. Audit records include a digest of the exact approved payload without storing raw arguments. Grants are reloaded under a cross-process file lock immediately before dispatch, so revocation after approval blocks execution. Pending approval challenges are discarded when the process exits. Managed-container ownership, model associations and resource reservations are persisted and reconciled at startup. If the Core exits after Docker creates a container but before the final registry write, startup recovery searches for the exact Qwark component and one-time approval labels and atomically finalizes the pending record. If Docker is unavailable or the lookup is ambiguous, the intent is retained and its resource capacity is conservatively reserved. Startup also removes only inference networks that pass exact Qwark ownership/policy validation and have an explicit empty Docker attachment map; malformed, foreign, attached or uninspectable networks are left untouched. Real-Docker Linux CI now verifies both empty owned-network cleanup and a fixture-backed inference lifecycle: create, readiness, streamed and non-streamed chat, restart, stop and removal. Interrupted create recovery, concurrent attachment, cancellation, actual model-engine behavior and Windows Docker Desktop remain to be tested. The active audit file rotates into ordered 64 MiB segments, and verification streams the segments as one continuous hash chain. Legacy records written before hash chaining form an unverified prefix. The audit chain is not externally anchored and cannot detect deletion of the entire tail.
 
 Container creation currently requires a locally available image pinned by SHA-256 digest. Docker receives a `--` option terminator before the image. Every container receives `qwark.managed`, `qwark.component` and unique `qwark.approval` labels; list operations filter by owner and every start/stop/remove operation verifies the component label with `docker inspect`. Timed-out create calls attempt bounded recovery using the unique approval label. Docker is invoked only through an absolute executable path, with inherited environment and stdin cleared and the `default` context forced. Generic component workloads use disabled networking, a read-only root filesystem, dropped Linux capabilities, `no-new-privileges`, a non-root numeric user, fixed CPU/memory/PID/file-descriptor limits and only a restricted temporary filesystem. The inference workload is the controlled exception: it receives exactly one read-only managed model mount and one dynamically assigned host port bound only to `127.0.0.1`, over its own internal bridge network. No arbitrary host mounts, LAN-facing ports or privileged mode are exposed. Docker CLI calls have a 30-second timeout and bounded output; the Core applies a separate five-minute readiness deadline after starting inference. Container JSON logs are rotated at 10 MiB per file with at most three files. This is a hardened starting profile, not a complete sandbox; daemon access and the host kernel remain trusted parts of the security boundary.
 
@@ -339,12 +343,12 @@ The initial local-workspace foundation is in place: the Rust Core, loopback web 
 
 1. Validate durable create-intent recovery and empty-network cleanup on real Docker installations, including interrupted creates, unavailable daemons, ambiguous labels and concurrent network attachment.
 2. Publish and maintain a reference inference image pinned by an immutable SHA-256 digest.
-3. Add live Docker integration tests for image contract validation, create/start/readiness, streaming chat, cancellation, stop, remove, ownership checks and loopback-only exposure.
+3. Extend the live Docker suite with interrupted-create recovery, cancellation, ownership-negative cases, concurrent network attachment and Windows Docker Desktop; validate the maintained image against a real GGUF model.
 4. Exercise the supported Docker Desktop workflow on Windows as well as native Docker Engine on Linux.
 5. Verify resource reservations and startup reconciliation under Docker-unavailable, host-capacity-change and interrupted-operation scenarios.
 6. Measure real TTFT, tokens/second, memory/VRAM use and cancellation latency before introducing scheduling optimizations.
 
-A successful CI build is not sufficient to call this phase complete. The reference image and real-runtime end-to-end tests are release gates; until then, managed inference must remain labelled experimental.
+A successful CI build or fixture-backed lifecycle test is not sufficient to call this phase complete. The maintained reference image and real-model end-to-end tests are release gates; until then, managed inference must remain labelled experimental.
 
 ### Phase 2 — Harden local operations and distribution
 
