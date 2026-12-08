@@ -143,6 +143,7 @@ jobs:
           test -f "$smoke_dir/qwark/beta-quickstart.md"
           "$smoke_dir/qwark/qwark" --help
           "$smoke_dir/qwark/qwark" --version
+          bash scripts/smoke-installed-package.sh "$smoke_dir/qwark/qwark"
           rm -rf "$smoke_dir"
 
       - name: Smoke-test extracted Windows package
@@ -155,17 +156,19 @@ jobs:
           }
           $smokeDir = Join-Path $env:RUNNER_TEMP ("qwark-package-smoke-" + [guid]::NewGuid())
           Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $smokeDir
-          $binary = Join-Path $smokeDir "qwark\qwark.exe"
+          $binary = Join-Path $smokeDir "qwark.exe"
           if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
             throw "Extracted package does not contain qwark.exe"
           }
-          if (-not (Test-Path -LiteralPath (Join-Path $smokeDir "qwark\beta-quickstart.md") -PathType Leaf)) {
+          if (-not (Test-Path -LiteralPath (Join-Path $smokeDir "beta-quickstart.md") -PathType Leaf)) {
             throw "Extracted package is missing beta-quickstart.md"
           }
           & $binary --help
           if ($LASTEXITCODE -ne 0) { throw "Packaged Windows --help failed" }
           & $binary --version
           if ($LASTEXITCODE -ne 0) { throw "Packaged Windows --version failed" }
+          & pwsh -NoProfile -File scripts/smoke-installed-package.ps1 -Binary $binary
+          if ($LASTEXITCODE -ne 0) { throw "Installed-package Windows smoke test failed" }
           Remove-Item -Recurse -Force $smokeDir
 
       - name: Upload platform package
