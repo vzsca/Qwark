@@ -2764,10 +2764,11 @@ mod tests {
                 })?;
 
             let drain_one = async {
+                let mut body = Vec::new();
                 loop {
                     match stream_one.chunk().await {
-                        Ok(Some(_)) => continue,
-                        Ok(None) => return Ok::<(), String>(()),
+                        Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                        Ok(None) => return Ok::<Vec<u8>, String>(body),
                         Err(error) => {
                             return Err(format!("first concurrent SSE stream failed: {error}"));
                         }
@@ -2775,21 +2776,33 @@ mod tests {
                 }
             };
             let drain_two = async {
+                let mut body = Vec::new();
                 loop {
                     match stream_two.chunk().await {
-                        Ok(Some(_)) => continue,
-                        Ok(None) => return Ok::<(), String>(()),
+                        Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                        Ok(None) => return Ok::<Vec<u8>, String>(body),
                         Err(error) => {
                             return Err(format!("second concurrent SSE stream failed: {error}"));
                         }
                     }
                 }
             };
-            timeout(Duration::from_secs(12), async {
+            let (body_one, body_two) = timeout(Duration::from_secs(12), async {
                 tokio::try_join!(drain_one, drain_two)
             })
             .await
             .map_err(|_| "concurrent SSE streams did not finish within 12 seconds".to_owned())??;
+            for (name, body) in [("first", body_one), ("second", body_two)] {
+                let event_count = body
+                    .windows(b"data: ".len())
+                    .filter(|window| *window == b"data: ")
+                    .count();
+                if event_count != 40 {
+                    return Err(format!(
+                        "{name} concurrent SSE stream delivered {event_count} of 40 expected events"
+                    ));
+                }
+            }
 
             // Cancelling the client side must close its dedicated exec tunnel;
             // a subsequent request must still be served by the same proxy.
