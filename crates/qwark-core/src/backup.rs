@@ -12,8 +12,8 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::{
-    file_security::{restrict_directory_permissions, restrict_file_permissions},
     data_lock::{AppDataLock, AppDataLockError},
+    file_security::{restrict_directory_permissions, restrict_file_permissions},
     process_lock::{AppProcessLock, ProcessLockError},
     storage::AppPaths,
 };
