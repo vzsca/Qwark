@@ -365,6 +365,19 @@ pub async fn router_with_storage(
         })?;
     let backup_manager = Arc::new(BackupManager::new(app_paths.clone()));
     let model_manager = Arc::new(ModelManager::new(app_paths, storage.clone()));
+    let cleanup_manager = Arc::clone(&model_manager);
+    match tokio::task::spawn_blocking(move || cleanup_manager.cleanup_staged_uploads()).await {
+        Ok(Ok(removed)) if removed > 0 => {
+            tracing::info!(removed, "Removed abandoned GGUF upload staging files");
+        }
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "Could not clean abandoned GGUF upload staging files");
+        }
+        Err(error) => {
+            tracing::warn!(%error, "GGUF staging cleanup task failed");
+        }
+    }
     let chat = Arc::new(ChatService::with_managed_inference(
         storage.clone(),
         Arc::clone(&controller),
@@ -1680,7 +1693,9 @@ async fn import_model(
     mut multipart: Multipart,
 ) -> Result<(StatusCode, Json<ModelRecord>), StatusCode> {
     let model_manager = state.model_manager.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let temp_path = std::env::temp_dir().join(format!("qwark-upload-{}.gguf", Uuid::new_v4()));
+    let temp_path = model_manager
+        .staging_path()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let result = async {
         let mut display_name: Option<String> = None;
         let mut license: Option<String> = None;
@@ -1759,7 +1774,7 @@ async fn import_model(
             .ok_or(StatusCode::BAD_REQUEST)?;
         let import_path = temp_path.clone();
         let imported = tokio::task::spawn_blocking(move || {
-            model_manager.import_gguf(&import_path, &name, license.as_deref())
+            model_manager.import_staged_gguf(&import_path, &name, license.as_deref())
         })
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
