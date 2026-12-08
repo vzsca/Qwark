@@ -176,6 +176,8 @@ mod windows_acl_tests {
         restrict_directory_permissions(&root).unwrap();
         restrict_file_permissions(&file).unwrap();
 
+        assert_protected_dacl(&root);
+        assert_protected_dacl(&file);
         assert_eq!(fs::read(&file).unwrap(), b"private");
         let child = root.join("child");
         fs::create_dir(&child).unwrap();
@@ -183,5 +185,70 @@ mod windows_acl_tests {
         assert_eq!(fs::read(child.join("inherited.txt")).unwrap(), b"inherited");
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    fn assert_protected_dacl(path: &std::path::Path) {
+        use std::{ffi::c_void, os::windows::ffi::OsStrExt, ptr};
+
+        const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
+        const SE_DACL_PROTECTED: u16 = 0x1000;
+
+        #[link(name = "advapi32")]
+        unsafe extern "system" {
+            fn GetFileSecurityW(
+                file_name: *const u16,
+                requested_information: u32,
+                security_descriptor: *mut c_void,
+                descriptor_size: u32,
+                size_needed: *mut u32,
+            ) -> i32;
+            fn GetSecurityDescriptorControl(
+                security_descriptor: *mut c_void,
+                control: *mut u16,
+                revision: *mut u32,
+            ) -> i32;
+        }
+
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut required = 0_u32;
+        // SAFETY: a null buffer with zero length is the documented size query.
+        unsafe {
+            GetFileSecurityW(
+                wide.as_ptr(),
+                DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                0,
+                &mut required,
+            );
+        }
+        assert!(required > 0, "Windows must report a security descriptor size");
+        let mut descriptor = vec![0_u64; required.div_ceil(8) as usize];
+        // SAFETY: the allocated, suitably aligned buffer is at least the reported size.
+        let read = unsafe {
+            GetFileSecurityW(
+                wide.as_ptr(),
+                DACL_SECURITY_INFORMATION,
+                descriptor.as_mut_ptr().cast(),
+                required,
+                &mut required,
+            )
+        };
+        assert_ne!(read, 0, "security descriptor must be readable");
+        let mut control = 0_u16;
+        let mut revision = 0_u32;
+        // SAFETY: descriptor contains the security descriptor returned above.
+        let parsed = unsafe {
+            GetSecurityDescriptorControl(
+                descriptor.as_mut_ptr().cast(),
+                &mut control,
+                &mut revision,
+            )
+        };
+        assert_ne!(parsed, 0, "security descriptor control must be readable");
+        assert_ne!(
+            control & SE_DACL_PROTECTED,
+            0,
+            "DACL must not inherit broader parent access"
+        );
     }
 }
