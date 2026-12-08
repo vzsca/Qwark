@@ -2087,8 +2087,8 @@ mod tests {
 
         for expected in [
             "--name=qwark-inference-ap-0123456789abcdef0123456789abcdef",
-            "--network=qwark-inf-ap-0123456789abcdef0123456789abcdef",
-            "--publish=127.0.0.1::8080/tcp",
+            "--network=none",
+            "--label=qwark.transport=exec-stdio",
             "--read-only",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges:true",
@@ -2111,8 +2111,7 @@ mod tests {
         );
         assert_eq!(args.last().unwrap(), &inference_profile().image);
         assert!(
-            args.iter()
-                .any(|argument| argument == "--publish=127.0.0.1::8080/tcp")
+            !args.iter().any(|argument| argument.starts_with("--publish"))
         );
 
         std::fs::remove_file(model_path).unwrap();
@@ -2142,11 +2141,11 @@ mod tests {
                     "qwark.approval": "ap-0123456789abcdef0123456789abcdef",
                     "qwark.workload": "inference",
                     "qwark.source": "managed-models",
-                    "qwark.network": "qwark-inf-ap-0123456789abcdef0123456789abcdef"
+                    "qwark.transport": "exec-stdio"
                 }
             },
             "HostConfig": {
-                "NetworkMode": "qwark-inf-ap-0123456789abcdef0123456789abcdef",
+                "NetworkMode": "none",
                 "ReadonlyRootfs": true,
                 "Privileged": false,
                 "CapDrop": ["ALL"],
@@ -2162,13 +2161,11 @@ mod tests {
                     "Type": "json-file",
                     "Config": {"max-size": "10m", "max-file": "3"}
                 },
-                "PortBindings": {
-                    "8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": ""}]
-                }
+                "PortBindings": {}
             },
             "NetworkSettings": {
                 "Networks": {
-                    "qwark-inf-ap-0123456789abcdef0123456789abcdef": {}
+                    "none": {}
                 }
             },
             "Mounts": [
@@ -2184,7 +2181,6 @@ mod tests {
                 &canonical,
                 "test-component",
                 "ap-0123456789abcdef0123456789abcdef",
-                "qwark-inf-ap-0123456789abcdef0123456789abcdef",
             )
             .is_ok()
         );
@@ -2235,7 +2231,6 @@ mod tests {
                     &canonical,
                     "test-component",
                     "ap-0123456789abcdef0123456789abcdef",
-                    "qwark-inf-ap-0123456789abcdef0123456789abcdef",
                 )
                 .is_err(),
                 "weakened {weakened_setting} must be rejected"
@@ -2548,10 +2543,9 @@ mod tests {
 
         let approval_id = format!("ap-{}", uuid::Uuid::new_v4().simple());
         let network_name = crate::inference_network::network_name(&approval_id).unwrap();
-        runtime
-            .ensure_inference_network("qwark-ci", &approval_id)
-            .await
-            .unwrap();
+        let network_args =
+            crate::inference_network::create_network_args("qwark-ci", &approval_id).unwrap();
+        runtime.run(&network_args).await.unwrap();
 
         let removed = runtime.cleanup_orphaned_inference_networks().await.unwrap();
         assert!(removed >= 1, "expected the test network to be removed");
@@ -2580,8 +2574,6 @@ mod tests {
         let image = std::env::var("QWARK_DOCKER_INTEGRATION_IMAGE")
             .expect("Docker integration image digest must be configured");
         let runtime = DockerRuntime::default();
-        runtime.require_secure_inference_engine().await.unwrap();
-
         let mut permissions = PermissionSet::default();
         permissions.grant(Permission::ContainerManagement);
 
@@ -2736,14 +2728,7 @@ mod tests {
                 .is_err(),
             "the inference container should have been removed"
         );
-        let network_name = crate::inference_network::network_name(&approval_id).unwrap();
-        assert!(
-            runtime
-                .run(&["network".into(), "inspect".into(), network_name])
-                .await
-                .is_err(),
-            "the dedicated inference network should have been removed"
-        );
+
     }
 
     #[test]
