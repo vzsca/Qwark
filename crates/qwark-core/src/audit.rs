@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    file_security::{configure_no_follow, validate_regular_file},
+    file_security::{configure_no_follow, restrict_file_permissions, validate_regular_file},
     manifest::valid_id,
 };
 
@@ -153,6 +153,7 @@ impl AuditLog {
             }
             Err(error) => return Err(error.into()),
         }
+        restrict_file_permissions(&path)?;
         let log = Self { path };
         log.verify_chain()?;
         Ok(log)
@@ -272,6 +273,7 @@ impl AuditLog {
             configure_no_follow(&mut create);
             let fresh = create.open(&self.path)?;
             validate_regular_file(&fresh)?;
+            restrict_file_permissions(&self.path)?;
             fresh.sync_all()?;
         }
 
