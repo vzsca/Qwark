@@ -946,4 +946,33 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn removes_a_model_from_disk_and_catalogue_when_core_is_stopped() {
+        let root = temp_root();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let manager = ModelManager::new(paths.clone(), storage.clone());
+        let source = root.join("tiny.gguf");
+        let mut fixture = Vec::from(&b"GGUF"[..]);
+        fixture.extend_from_slice(&3_u32.to_le_bytes());
+        fixture.extend_from_slice(&[0_u8; 16]);
+        fs::write(&source, fixture).unwrap();
+
+        let imported = manager.import_gguf(&source, "Tiny model", None).unwrap();
+        let managed = paths.models.join(format!("{}.gguf", imported.id));
+        manager.remove(&imported.id).unwrap();
+
+        assert!(!managed.exists());
+        assert!(manager.list().unwrap().is_empty());
+        assert!(
+            fs::read_dir(&paths.models)
+                .unwrap()
+                .all(|entry| !entry.unwrap().file_name().to_string_lossy().starts_with(".delete-"))
+        );
+
+        drop(manager);
+        drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+
 }
