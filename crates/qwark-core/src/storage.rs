@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::resource_manager::ResourceVector;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -144,6 +144,14 @@ pub struct ManagedContainerRecord {
     pub model_id: Option<String>,
     pub resources: ResourceVector,
     pub created_at: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PendingContainerCreation {
+    pub approval_id: String,
+    pub component_id: String,
+    pub model_id: Option<String>,
+    pub resources: ResourceVector,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -504,6 +512,124 @@ impl AppStorage {
         Ok(())
     }
 
+    /// Persist the intent before asking Docker to create a container. The
+    /// approval label lets startup reconciliation recover a container if the
+    /// Core exits after Docker succeeds but before its container ID is stored.
+    pub fn upsert_pending_container_creation(
+        &self,
+        pending: &PendingContainerCreation,
+    ) -> Result<(), StorageError> {
+        validate_approval_id(&pending.approval_id)?;
+        validate_text(&pending.component_id, 128, "component ID")?;
+        if let Some(model_id) = &pending.model_id {
+            validate_text(model_id, 128, "model ID")?;
+        }
+        if !pending.resources.is_valid_request() {
+            return Err(StorageError::InvalidInput(
+                "container resources are outside the supported limits",
+            ));
+        }
+        let resources_json = serde_json::to_string(&pending.resources)
+            .map_err(|_| StorageError::InvalidInput("container resources cannot be serialized"))?;
+        let connection = self.lock()?;
+        connection.execute(
+            "INSERT INTO pending_container_creations
+                (approval_id, component_id, model_id, resources_json)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(approval_id) DO UPDATE SET
+                component_id = excluded.component_id,
+                model_id = excluded.model_id,
+                resources_json = excluded.resources_json",
+            params![
+                pending.approval_id,
+                pending.component_id,
+                pending.model_id,
+                resources_json
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_pending_container_creations(
+        &self,
+    ) -> Result<Vec<PendingContainerCreation>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT approval_id, component_id, model_id, resources_json
+             FROM pending_container_creations ORDER BY created_at ASC, approval_id ASC",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let resources_json: String = row.get(3)?;
+            let resources = serde_json::from_str(&resources_json).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    resources_json.len(),
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?;
+            Ok(PendingContainerCreation {
+                approval_id: row.get(0)?,
+                component_id: row.get(1)?,
+                model_id: row.get(2)?,
+                resources,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn delete_pending_container_creation(
+        &self,
+        approval_id: &str,
+    ) -> Result<bool, StorageError> {
+        validate_approval_id(approval_id)?;
+        let connection = self.lock()?;
+        Ok(connection.execute(
+            "DELETE FROM pending_container_creations WHERE approval_id = ?1",
+            [approval_id],
+        )? > 0)
+    }
+
+    /// Atomically replace a pending create intent with the durable container
+    /// record. A crash can therefore leave either the intent or the record,
+    /// never a gap between the two.
+    pub fn complete_pending_container_creation(
+        &self,
+        approval_id: &str,
+        record: &ManagedContainerRecord,
+    ) -> Result<(), StorageError> {
+        validate_approval_id(approval_id)?;
+        validate_container_id(&record.container_id)?;
+        validate_text(&record.component_id, 128, "component ID")?;
+        if let Some(model_id) = &record.model_id {
+            validate_text(model_id, 128, "model ID")?;
+        }
+        if !record.resources.is_valid_request() {
+            return Err(StorageError::InvalidInput(
+                "container resources are outside the supported limits",
+            ));
+        }
+        let resources_json = serde_json::to_string(&record.resources)
+            .map_err(|_| StorageError::InvalidInput("container resources cannot be serialized"))?;
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO managed_containers
+                (container_id, component_id, model_id, resources_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, COALESCE(NULLIF(?5, ''), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))
+             ON CONFLICT(container_id) DO UPDATE SET
+                component_id = excluded.component_id,
+                model_id = excluded.model_id,
+                resources_json = excluded.resources_json",
+            params![record.container_id, record.component_id, record.model_id, resources_json, record.created_at],
+        )?;
+        transaction.execute(
+            "DELETE FROM pending_container_creations WHERE approval_id = ?1",
+            [approval_id],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     pub fn list_managed_containers(&self) -> Result<Vec<ManagedContainerRecord>, StorageError> {
         let connection = self.lock()?;
         let mut statement = connection.prepare(
@@ -609,7 +735,33 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
         transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         transaction.commit()?;
     }
+    if current <= 2 {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(
+            "CREATE TABLE pending_container_creations (
+                approval_id TEXT PRIMARY KEY NOT NULL,
+                component_id TEXT NOT NULL,
+                model_id TEXT,
+                resources_json TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+            );
+            CREATE INDEX pending_container_creations_component
+                ON pending_container_creations(component_id);",
+        )?;
+        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        transaction.commit()?;
+    }
     Ok(())
+}
+
+fn validate_approval_id(id: &str) -> Result<(), StorageError> {
+    if id.strip_prefix("ap-").is_some_and(|value| {
+        value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }) {
+        Ok(())
+    } else {
+        Err(StorageError::InvalidInput("approval ID"))
+    }
 }
 
 fn validate_container_id(id: &str) -> Result<(), StorageError> {
@@ -735,6 +887,60 @@ mod tests {
             );
         }
         drop(storage);
+        fs::remove_dir_all(paths.root).unwrap();
+    }
+
+    #[test]
+    fn pending_container_creations_survive_reopen_and_finalize_atomically() {
+        let paths = test_paths();
+        let approval_id = "ap-0123456789abcdef0123456789abcdef";
+        let resources = ResourceVector {
+            cpu_millis: 1_000,
+            memory_bytes: 512 * 1024 * 1024,
+            storage_bytes: 0,
+            pids: 128,
+            gpu_memory_bytes: 0,
+        };
+        {
+            let storage = AppStorage::open(&paths).unwrap();
+            storage
+                .upsert_pending_container_creation(&PendingContainerCreation {
+                    approval_id: approval_id.into(),
+                    component_id: "inference".into(),
+                    model_id: Some("model-1".into()),
+                    resources,
+                })
+                .unwrap();
+        }
+        {
+            let storage = AppStorage::open(&paths).unwrap();
+            let pending = storage.list_pending_container_creations().unwrap();
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].approval_id, approval_id);
+            assert_eq!(pending[0].model_id.as_deref(), Some("model-1"));
+
+            storage
+                .complete_pending_container_creation(
+                    approval_id,
+                    &ManagedContainerRecord {
+                        container_id: "a".repeat(64),
+                        component_id: "inference".into(),
+                        model_id: Some("model-1".into()),
+                        resources,
+                        created_at: String::new(),
+                    },
+                )
+                .unwrap();
+            assert!(
+                storage
+                    .list_pending_container_creations()
+                    .unwrap()
+                    .is_empty()
+            );
+            let managed = storage.list_managed_containers().unwrap();
+            assert_eq!(managed.len(), 1);
+            assert_eq!(managed[0].container_id, "a".repeat(64));
+        }
         fs::remove_dir_all(paths.root).unwrap();
     }
 

@@ -15,6 +15,8 @@ pub enum InferenceNetworkError {
     InvalidNetworkCount,
     #[error("Docker network does not match the Core-owned internal bridge policy")]
     PolicyMismatch,
+    #[error("Docker network inspect does not contain a valid container attachment map")]
+    InvalidAttachments,
     #[error("Docker Engine 28.3.3 or newer is required for loopback-published inference ports")]
     EngineTooOld,
     #[error("Docker Engine returned an invalid version string")]
@@ -100,6 +102,28 @@ pub fn validate_network_inspect_json(
         Ok(())
     } else {
         Err(InferenceNetworkError::PolicyMismatch)
+    }
+}
+
+/// Return true only when the inspected network is a correctly labelled Qwark
+/// inference network and Docker reports an explicit, empty attachment map.
+pub fn is_orphaned_network_inspect_json(
+    output: &str,
+    expected_name: &str,
+    component_id: &str,
+    approval_id: &str,
+) -> Result<bool, InferenceNetworkError> {
+    validate_network_inspect_json(output, expected_name, component_id, approval_id)?;
+    let documents: Vec<Value> = serde_json::from_str(output)
+        .map_err(|error| InferenceNetworkError::InvalidJson(error.to_string()))?;
+    let containers = documents[0]
+        .get("Containers")
+        .ok_or(InferenceNetworkError::InvalidAttachments)?;
+    match containers {
+        // Docker Engine may serialize an empty attachment collection as null.
+        Value::Null => Ok(true),
+        Value::Object(containers) => Ok(containers.is_empty()),
+        _ => Err(InferenceNetworkError::InvalidAttachments),
     }
 }
 
@@ -207,6 +231,66 @@ mod tests {
                 APPROVAL
             ),
             Err(InferenceNetworkError::PolicyMismatch)
+        );
+    }
+
+    #[test]
+    fn identifies_only_owned_networks_with_an_explicit_empty_attachment_map() {
+        let mut network: Value = serde_json::from_str(&inspect_network()).unwrap();
+        network[0]["Containers"] = json!({});
+        assert!(
+            is_orphaned_network_inspect_json(
+                &network.to_string(),
+                &network_name(APPROVAL).unwrap(),
+                COMPONENT,
+                APPROVAL
+            )
+            .unwrap()
+        );
+
+        network[0]["Containers"] = json!({
+            "container-id": {
+                "Name": "qwark-inference",
+                "EndpointID": "endpoint"
+            }
+        });
+        assert!(
+            !is_orphaned_network_inspect_json(
+                &network.to_string(),
+                &network_name(APPROVAL).unwrap(),
+                COMPONENT,
+                APPROVAL
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn treats_docker_null_attachment_collection_as_empty() {
+        let mut network: Value = serde_json::from_str(&inspect_network()).unwrap();
+        network[0]["Containers"] = Value::Null;
+        assert!(
+            is_orphaned_network_inspect_json(
+                &network.to_string(),
+                &network_name(APPROVAL).unwrap(),
+                COMPONENT,
+                APPROVAL
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn refuses_to_classify_networks_without_attachment_metadata_as_orphans() {
+        let network = inspect_network();
+        assert_eq!(
+            is_orphaned_network_inspect_json(
+                &network,
+                &network_name(APPROVAL).unwrap(),
+                COMPONENT,
+                APPROVAL
+            ),
+            Err(InferenceNetworkError::InvalidAttachments)
         );
     }
 

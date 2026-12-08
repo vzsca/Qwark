@@ -2259,6 +2259,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn health_routes_are_available_without_an_operator_session() {
+        use tower::ServiceExt;
+
+        let app = router(Registry::default());
+        let health_api = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/healthz")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(health_api.status(), StatusCode::OK);
+        let health_body = axum::body::to_bytes(health_api.into_body(), 4096)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&health_body).contains("\"status\":\"ok\""));
+
+        let health_page = app
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(health_page.status(), StatusCode::OK);
+        let page_body = axum::body::to_bytes(health_page.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&page_body).contains("Qwark Health"));
+    }
+
+    #[tokio::test]
     async fn health_endpoint_returns_service_status() {
         let response = health().await.0;
         assert_eq!(response["status"], "ok");

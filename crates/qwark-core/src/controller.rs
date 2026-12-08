@@ -14,7 +14,7 @@ use crate::{
     runtime::{
         ContainerCreateSpec, ContainerRuntimeAdapter, ContainerSummary, DockerRuntime, RuntimeError,
     },
-    storage::{AppStorage, ManagedContainerRecord, StorageError},
+    storage::{AppStorage, ManagedContainerRecord, PendingContainerCreation, StorageError},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -136,6 +136,63 @@ impl RuntimeController {
         let Some(storage) = &self.storage else {
             return Ok(());
         };
+        // Recover creates that reached Docker but were interrupted before
+        // their container IDs could be committed to the managed registry.
+        // An unavailable or unsupported runtime leaves the intent intact.
+        for pending in storage.list_pending_container_creations()? {
+            match self
+                .runtime
+                .find_container_by_approval(&pending.component_id, &pending.approval_id)
+                .await
+            {
+                Ok(Some(container_id)) => {
+                    let record = ManagedContainerRecord {
+                        container_id: container_id.clone(),
+                        component_id: pending.component_id.clone(),
+                        model_id: pending.model_id.clone(),
+                        resources: pending.resources,
+                        created_at: String::new(),
+                    };
+                    storage.complete_pending_container_creation(&pending.approval_id, &record)?;
+                    tracing::info!(
+                        component = %pending.component_id,
+                        container = %container_id,
+                        "Recovered a container from its durable create intent"
+                    );
+                }
+                Ok(None) => {
+                    storage.delete_pending_container_creation(&pending.approval_id)?;
+                }
+                Err(error) => {
+                    // The runtime could not tell us whether Docker completed
+                    // the create. Reserve the requested capacity conservatively
+                    // until a later startup can resolve the durable intent.
+                    let pending_key = format!("pending:{}", pending.approval_id);
+                    let already_tracked = self
+                        .container_leases
+                        .lock()
+                        .map_err(|_| ControllerError::ResourceLeaseLockPoisoned)?
+                        .contains_key(&pending_key);
+                    if !already_tracked {
+                        let lease = self.resources.restore(ResourceRequest {
+                            component_id: pending.component_id.clone(),
+                            resources: pending.resources,
+                        })?;
+                        self.container_leases
+                            .lock()
+                            .map_err(|_| ControllerError::ResourceLeaseLockPoisoned)?
+                            .insert(pending_key, lease.id);
+                    }
+                    tracing::warn!(
+                        component = %pending.component_id,
+                        approval = %pending.approval_id,
+                        error = %error,
+                        "Could not reconcile a pending container creation; retaining its durable intent and resource reservation"
+                    );
+                }
+            }
+        }
+
         let records = storage.list_managed_containers()?;
         let mut containers_by_component = BTreeMap::new();
         for record in &records {
@@ -199,17 +256,38 @@ impl RuntimeController {
             }
         }
 
-        let mut model_containers = self
-            .model_containers
-            .lock()
-            .map_err(|_| ControllerError::InferenceEndpointLockPoisoned)?;
-        for (model_id, candidate) in model_candidates {
-            if let Some(container_id) = candidate {
-                model_containers.insert(model_id, container_id);
-            } else {
+        {
+            let mut model_containers = self
+                .model_containers
+                .lock()
+                .map_err(|_| ControllerError::InferenceEndpointLockPoisoned)?;
+            for (model_id, candidate) in model_candidates {
+                if let Some(container_id) = candidate {
+                    model_containers.insert(model_id, container_id);
+                } else {
+                    tracing::warn!(
+                        model = %model_id,
+                        "Multiple managed containers claim the same model; leaving model unavailable until ownership is repaired"
+                    );
+                }
+            }
+        }
+
+        // Only the Docker adapter implements this operation. It removes
+        // networks after verifying Qwark ownership and an explicit empty
+        // attachment map; unavailable or unsupported runtimes fail closed.
+        match self.runtime.cleanup_orphaned_inference_networks().await {
+            Ok(removed) if removed > 0 => {
+                tracing::info!(
+                    count = removed,
+                    "Removed orphaned Qwark inference networks during startup reconciliation"
+                );
+            }
+            Ok(_) => {}
+            Err(error) => {
                 tracing::warn!(
-                    model = %model_id,
-                    "Multiple managed containers claim the same model; leaving model unavailable until ownership is repaired"
+                    error = %error,
+                    "Could not clean orphaned inference networks; leaving runtime resources untouched"
                 );
             }
         }
@@ -416,6 +494,20 @@ impl RuntimeController {
             }
             return Err(error);
         }
+        if let Err(error) = self.persist_pending_container_creation(
+            &approved.approval.id,
+            component_id,
+            None,
+            spec.resources,
+        ) {
+            if let Err(release_error) = self.resources.release(&lease.id) {
+                tracing::error!(component = %component_id, error = %release_error, "Failed to release resource reservation after pending-create persistence failure");
+            }
+            let _ = self
+                .audit_execution_result(&approved, "create_container", "failure")
+                .await;
+            return Err(error);
+        }
 
         match self
             .runtime
@@ -445,6 +537,7 @@ impl RuntimeController {
                     }
                 }
                 let persistence_warning = self.persist_managed_container(
+                    &approved.approval.id,
                     &container_id,
                     component_id,
                     None,
@@ -527,6 +620,27 @@ impl RuntimeController {
             }
             return Err(error);
         }
+        let inference_resources = crate::resource_manager::ResourceVector {
+            cpu_millis: u64::from(profile.cpu_millis),
+            memory_bytes: profile.memory_bytes,
+            storage_bytes: 0,
+            pids: u64::from(profile.pids_limit),
+            gpu_memory_bytes: 0,
+        };
+        if let Err(error) = self.persist_pending_container_creation(
+            &approved.approval.id,
+            component_id,
+            Some(model_id),
+            inference_resources,
+        ) {
+            if let Err(release_error) = self.resources.release(&lease.id) {
+                tracing::error!(component = %component_id, error = %release_error, "Failed to release inference resource reservation after pending-create persistence failure");
+            }
+            let _ = self
+                .audit_execution_result(&approved, "create_inference_container", "failure")
+                .await;
+            return Err(error);
+        }
 
         match self
             .runtime
@@ -568,16 +682,11 @@ impl RuntimeController {
                     ),
                 };
                 let persistence_warning = self.persist_managed_container(
+                    &approved.approval.id,
                     &container_id,
                     component_id,
                     Some(model_id),
-                    crate::resource_manager::ResourceVector {
-                        cpu_millis: u64::from(profile.cpu_millis),
-                        memory_bytes: profile.memory_bytes,
-                        storage_bytes: 0,
-                        pids: u64::from(profile.pids_limit),
-                        gpu_memory_bytes: 0,
-                    },
+                    inference_resources,
                 );
                 let audit_warning = self
                     .audit_execution_result(&approved, "create_inference_container", "success")
@@ -816,8 +925,27 @@ impl RuntimeController {
         }
     }
 
+    fn persist_pending_container_creation(
+        &self,
+        approval_id: &str,
+        component_id: &str,
+        model_id: Option<&str>,
+        resources: crate::resource_manager::ResourceVector,
+    ) -> Result<(), ControllerError> {
+        if let Some(storage) = &self.storage {
+            storage.upsert_pending_container_creation(&PendingContainerCreation {
+                approval_id: approval_id.to_owned(),
+                component_id: component_id.to_owned(),
+                model_id: model_id.map(str::to_owned),
+                resources,
+            })?;
+        }
+        Ok(())
+    }
+
     fn persist_managed_container(
         &self,
+        approval_id: &str,
         container_id: &str,
         component_id: &str,
         model_id: Option<&str>,
@@ -831,7 +959,7 @@ impl RuntimeController {
             resources,
             created_at: String::new(),
         };
-        storage.upsert_managed_container(&record).err().map(|error| {
+        storage.complete_pending_container_creation(approval_id, &record).err().map(|error| {
             format!(
                 "container was created but its ownership and resource reservation could not be persisted: {error}"
             )
@@ -1006,6 +1134,7 @@ mod tests {
     struct FakeRuntime {
         calls: Mutex<Vec<String>>,
         containers: Mutex<Vec<ContainerSummary>>,
+        approval_containers: Mutex<BTreeMap<String, String>>,
         list_error: Mutex<bool>,
     }
 
@@ -1040,6 +1169,22 @@ mod tests {
                 return Err(RuntimeError::Operation("Docker is unavailable".into()));
             }
             Ok(self.containers.lock().unwrap().clone())
+        }
+
+        async fn find_container_by_approval(
+            &self,
+            _component_id: &str,
+            approval_id: &str,
+        ) -> Result<Option<String>, RuntimeError> {
+            if *self.list_error.lock().unwrap() {
+                return Err(RuntimeError::Operation("Docker is unavailable".into()));
+            }
+            Ok(self
+                .approval_containers
+                .lock()
+                .unwrap()
+                .get(approval_id)
+                .cloned())
         }
 
         async fn create_container(
@@ -1223,6 +1368,115 @@ mod tests {
             .await
             .unwrap();
         assert!(storage.list_managed_containers().unwrap().is_empty());
+
+        drop(controller);
+        drop(storage);
+        std::fs::remove_dir_all(paths.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn startup_reconciliation_recovers_pending_container_creation() {
+        let (controller, runtime, _permissions, _permission_path, _audit_path) = setup();
+        let container_id = "f".repeat(64);
+        let approval_id = "ap-0123456789abcdef0123456789abcdef";
+        runtime.containers.lock().unwrap().push(ContainerSummary {
+            id: container_id.clone(),
+            name: "qwark-recovered".into(),
+            state: "created".into(),
+            status: "Created".into(),
+        });
+        runtime
+            .approval_containers
+            .lock()
+            .unwrap()
+            .insert(approval_id.into(), container_id.clone());
+
+        let paths =
+            crate::storage::AppPaths::under(path("pending-create-recovery").with_extension("data"))
+                .unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let resources = crate::resource_manager::ResourceVector {
+            cpu_millis: 1_000,
+            memory_bytes: 512 * 1024 * 1024,
+            storage_bytes: 0,
+            pids: 128,
+            gpu_memory_bytes: 0,
+        };
+        storage
+            .upsert_pending_container_creation(&PendingContainerCreation {
+                approval_id: approval_id.into(),
+                component_id: "controller-test".into(),
+                model_id: Some("recovered-model".into()),
+                resources,
+            })
+            .unwrap();
+
+        let controller = controller.with_storage(storage.clone());
+        controller.reconcile_managed_containers().await.unwrap();
+
+        let records = storage.list_managed_containers().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].container_id, container_id);
+        assert_eq!(records[0].model_id.as_deref(), Some("recovered-model"));
+        assert!(
+            storage
+                .list_pending_container_creations()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            controller
+                .has_container_lease(&records[0].container_id)
+                .unwrap()
+        );
+        assert_eq!(
+            controller
+                .inference_container_for_model("recovered-model")
+                .unwrap(),
+            Some(records[0].container_id.clone())
+        );
+
+        drop(controller);
+        drop(storage);
+        std::fs::remove_dir_all(paths.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn startup_reconciliation_retains_unresolved_create_intents_when_docker_is_unavailable() {
+        let (controller, runtime, _permissions, _permission_path, _audit_path) = setup();
+        *runtime.list_error.lock().unwrap() = true;
+        let approval_id = "ap-abcdef0123456789abcdef0123456789";
+        let paths = crate::storage::AppPaths::under(
+            path("pending-create-docker-offline").with_extension("data"),
+        )
+        .unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let resources = crate::resource_manager::ResourceVector {
+            cpu_millis: 1_000,
+            memory_bytes: 512 * 1024 * 1024,
+            storage_bytes: 0,
+            pids: 128,
+            gpu_memory_bytes: 0,
+        };
+        storage
+            .upsert_pending_container_creation(&PendingContainerCreation {
+                approval_id: approval_id.into(),
+                component_id: "controller-test".into(),
+                model_id: Some("offline-model".into()),
+                resources,
+            })
+            .unwrap();
+
+        let controller = controller.with_storage(storage.clone());
+        controller.reconcile_managed_containers().await.unwrap();
+
+        assert_eq!(storage.list_pending_container_creations().unwrap().len(), 1);
+        assert!(
+            controller
+                .has_container_lease(&format!("pending:{approval_id}"))
+                .unwrap()
+        );
+        assert_eq!(controller.resources.snapshot().unwrap().active_leases, 1);
 
         drop(controller);
         drop(storage);
