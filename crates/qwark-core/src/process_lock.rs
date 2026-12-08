@@ -1,8 +1,11 @@
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{File, OpenOptions},
     io,
     path::Path,
 };
+
+#[cfg(unix)]
+use std::fs;
 
 use fs2::FileExt;
 use thiserror::Error;
