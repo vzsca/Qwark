@@ -665,6 +665,7 @@ impl DockerRuntime {
                 "network".into(),
                 "ls".into(),
                 "-q".into(),
+                "--no-trunc".into(),
                 "--filter".into(),
                 "label=qwark.managed=true".into(),
                 "--filter".into(),
