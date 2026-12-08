@@ -882,4 +882,34 @@ mod tests {
         drop(storage);
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn startup_refuses_to_restore_a_corrupt_quarantined_model() {
+        let root = temp_root();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let manager = ModelManager::new(paths.clone(), storage.clone());
+        let source = root.join("tiny.gguf");
+        let mut fixture = Vec::from(&b"GGUF"[..]);
+        fixture.extend_from_slice(&3_u32.to_le_bytes());
+        fixture.extend_from_slice(&[0_u8; 16]);
+        fs::write(&source, fixture).unwrap();
+
+        let imported = manager.import_gguf(&source, "Tiny model", None).unwrap();
+        let original = paths.models.join(format!("{}.gguf", imported.id));
+        let quarantine = paths
+            .models
+            .join(format!(".delete-{}-{}.tmp", imported.id, Uuid::new_v4()));
+        fs::rename(&original, &quarantine).unwrap();
+        fs::write(&quarantine, b"corrupt").unwrap();
+
+        assert!(manager.cleanup_stale_deletions().is_err());
+        assert!(!original.exists());
+        assert!(quarantine.is_file());
+        assert_eq!(manager.list().unwrap().len(), 1);
+
+        drop(manager);
+        drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+
 }
