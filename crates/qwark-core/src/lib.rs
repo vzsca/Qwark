@@ -15,6 +15,7 @@ pub mod manifest;
 pub mod model_manager;
 pub mod permission;
 pub mod permission_store;
+pub mod process_lock;
 pub mod registry;
 pub mod resource_manager;
 pub mod runtime;
