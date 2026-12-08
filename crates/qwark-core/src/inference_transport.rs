@@ -98,16 +98,32 @@ fn endpoint_from_inspect_json_inner(
             "NetworkSettings.Ports",
         ))?;
 
-    let host_port = parse_binding(host_bindings)?;
-    let effective_port = parse_binding(effective_bindings)?;
-    if host_port != effective_port {
+    let requested = parse_binding(host_bindings, true)?;
+    let effective = parse_binding(effective_bindings, false)?;
+    if requested.host_ip != effective.host_ip
+        || requested
+            .host_port
+            .is_some_and(|port| Some(port) != effective.host_port)
+    {
         return Err(InferenceTransportError::PortMappingMismatch);
     }
+    let host_port = effective
+        .host_port
+        .ok_or(InferenceTransportError::InvalidHostPort)?;
 
     Ok(format!("http://127.0.0.1:{host_port}"))
 }
 
-fn parse_binding(bindings: &Value) -> Result<u16, InferenceTransportError> {
+#[derive(Debug, PartialEq, Eq)]
+struct ParsedPortBinding {
+    host_ip: String,
+    host_port: Option<u16>,
+}
+
+fn parse_binding(
+    bindings: &Value,
+    allow_ephemeral_request: bool,
+) -> Result<ParsedPortBinding, InferenceTransportError> {
     let object = bindings
         .as_object()
         .ok_or(InferenceTransportError::UnexpectedPortBindings)?;
@@ -124,18 +140,34 @@ fn parse_binding(bindings: &Value) -> Result<u16, InferenceTransportError> {
     }
 
     let entry = &entries[0];
-    if entry.get("HostIp").and_then(Value::as_str) != Some("127.0.0.1") {
+    let host_ip = entry
+        .get("HostIp")
+        .and_then(Value::as_str)
+        .ok_or(InferenceTransportError::NonLoopbackBinding)?;
+    if host_ip != "127.0.0.1" {
         return Err(InferenceTransportError::NonLoopbackBinding);
     }
 
-    let port = entry
+    let raw_port = entry
         .get("HostPort")
         .and_then(Value::as_str)
-        .and_then(|value| value.parse::<u16>().ok())
-        .filter(|port| *port != 0)
         .ok_or(InferenceTransportError::InvalidHostPort)?;
+    let host_port = if allow_ephemeral_request && raw_port.is_empty() {
+        None
+    } else {
+        Some(
+            raw_port
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port != 0)
+                .ok_or(InferenceTransportError::InvalidHostPort)?,
+        )
+    };
 
-    Ok(port)
+    Ok(ParsedPortBinding {
+        host_ip: host_ip.to_owned(),
+        host_port,
+    })
 }
 
 #[cfg(test)]
@@ -197,6 +229,28 @@ mod tests {
         assert_eq!(
             endpoint_from_inspect_json(&inspect("192.168.1.10", "49152")),
             Err(InferenceTransportError::NonLoopbackBinding)
+        );
+    }
+
+    #[test]
+    fn resolves_docker_assigned_ephemeral_host_port() {
+        let mut document: Value = serde_json::from_str(&inspect("127.0.0.1", "")).unwrap();
+        document[0]["NetworkSettings"]["Ports"]["8080/tcp"][0]["HostPort"] =
+            json!("49153");
+        assert_eq!(
+            endpoint_from_inspect_json(&document.to_string()).unwrap(),
+            "http://127.0.0.1:49153"
+        );
+    }
+
+    #[test]
+    fn rejects_mismatched_explicit_host_port_request() {
+        let mut document: Value = serde_json::from_str(&inspect("127.0.0.1", "49152")).unwrap();
+        document[0]["NetworkSettings"]["Ports"]["8080/tcp"][0]["HostPort"] =
+            json!("49153");
+        assert_eq!(
+            endpoint_from_inspect_json(&document.to_string()),
+            Err(InferenceTransportError::PortMappingMismatch)
         );
     }
 
