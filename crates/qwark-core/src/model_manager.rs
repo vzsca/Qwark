@@ -979,4 +979,35 @@ mod tests {
         drop(storage);
         fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn refuses_to_remove_a_model_while_core_owns_data_directory() {
+        let root = temp_root();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let manager = ModelManager::new(paths.clone(), storage.clone());
+        let source = root.join("tiny.gguf");
+        let mut fixture = Vec::from(&b"GGUF"[..]);
+        fixture.extend_from_slice(&3_u32.to_le_bytes());
+        fixture.extend_from_slice(&[0_u8; 16]);
+        fixture.extend_from_slice(b"fixture");
+        fs::write(&source, fixture).unwrap();
+
+        let imported = manager.import_gguf(&source, "Tiny model", None).unwrap();
+        let core_lock = AppProcessLock::acquire(&paths.root).unwrap();
+
+        assert!(matches!(
+            manager.remove(&imported.id),
+            Err(ModelManagerError::ProcessLock(
+                ProcessLockError::AlreadyRunning
+            ))
+        ));
+        assert!(manager.model_file_path(&imported.id).unwrap().is_file());
+
+        drop(core_lock);
+        drop(manager);
+        drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+
 }
