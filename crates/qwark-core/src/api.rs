@@ -595,7 +595,16 @@ async fn protect_local_api(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let path = request.uri().path();
-    let request_timeout = if path.starts_with("/v1/backups") {
+    let request_timeout = request_timeout_for_path(path);
+    match tokio::time::timeout(request_timeout, next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
+}
+
+fn request_timeout_for_path(path: &str) -> Duration {
+    if path.starts_with("/v1/backups") || path == "/v1/models/import" {
+        // Model imports include the full upload, managed copy, and SHA-256 pass.
         Duration::from_secs(30 * 60)
     } else if path.contains("/messages") || path.ends_with("/start/execute") {
         Duration::from_secs(5 * 60 + 30)
@@ -603,10 +612,6 @@ async fn protect_local_api(
         Duration::from_secs(75)
     } else {
         Duration::from_secs(10)
-    };
-    match tokio::time::timeout(request_timeout, next.run(request)).await {
-        Ok(response) => response,
-        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
     }
 }
 
@@ -1820,6 +1825,18 @@ mod tests {
                 },
             }
         }
+    }
+
+    #[test]
+    fn model_import_uses_the_long_upload_timeout() {
+        assert_eq!(
+            request_timeout_for_path("/v1/models/import"),
+            Duration::from_secs(30 * 60)
+        );
+        assert_eq!(
+            request_timeout_for_path("/v1/models"),
+            Duration::from_secs(10)
+        );
     }
 
     #[test]
