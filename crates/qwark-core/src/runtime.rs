@@ -2833,7 +2833,7 @@ mod tests {
                 ));
             }
 
-            let response = client
+            let response = match client
                 .post(format!("{endpoint}/v1/chat/completions"))
                 .json(&serde_json::json!({
                     "model": "qwark-reference",
@@ -2844,9 +2844,49 @@ mod tests {
                 }))
                 .send()
                 .await
-                .map_err(|error| error.to_string())?;
+            {
+                Ok(response) => response,
+                Err(error) => {
+                    let logs = runtime
+                        .run(&["logs".into(), container_id.clone()])
+                        .await
+                        .unwrap_or_default();
+                    let inspect = runtime
+                        .run(&[
+                            "inspect".into(),
+                            "--format".into(),
+                            "{{json .State}}".into(),
+                            container_id.clone(),
+                        ])
+                        .await
+                        .unwrap_or_default();
+                    return Err(format!(
+                        "real GGUF streaming request failed: {error}; container state: {inspect}; container logs: {logs}"
+                    ));
+                }
+            };
             let status = response.status();
-            let stream = response.text().await.map_err(|error| error.to_string())?;
+            let stream = match response.text().await {
+                Ok(stream) => stream,
+                Err(error) => {
+                    let logs = runtime
+                        .run(&["logs".into(), container_id.clone()])
+                        .await
+                        .unwrap_or_default();
+                    let inspect = runtime
+                        .run(&[
+                            "inspect".into(),
+                            "--format".into(),
+                            "{{json .State}}".into(),
+                            container_id.clone(),
+                        ])
+                        .await
+                        .unwrap_or_default();
+                    return Err(format!(
+                        "reading real GGUF streaming response failed: {error}; container state: {inspect}; container logs: {logs}"
+                    ));
+                }
+            };
             if !status.is_success() || !stream.contains("[DONE]") {
                 return Err(format!("real GGUF streaming failed ({status}): {stream}"));
             }
