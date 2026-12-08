@@ -9,6 +9,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::{
+    data_lock::{AppDataLock, AppDataLockError},
     file_security::{configure_no_follow, validate_regular_file},
     storage::{AppPaths, AppStorage, ModelRecord, StorageError},
 };
@@ -26,6 +27,10 @@ pub enum ModelManagerError {
     InvalidInput(&'static str),
     #[error("model '{0}' was not found")]
     NotFound(String),
+    #[error(transparent)]
+    DataLock(#[from] AppDataLockError),
+    #[error("model removal could not restore its original file; recovery file remains at {0}")]
+    RecoveryFailed(String),
 }
 
 #[derive(Clone)]
@@ -49,6 +54,7 @@ impl ModelManager {
         display_name: &str,
         license: Option<&str>,
     ) -> Result<ModelRecord, ModelManagerError> {
+        let _data_lock = AppDataLock::acquire(&self.paths.root)?;
         let name = display_name.trim();
         if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
             return Err(ModelManagerError::InvalidInput(
@@ -167,6 +173,7 @@ impl ModelManager {
     /// Remove abandoned upload files left by an interrupted Core process.
     /// This runs during startup, before the API accepts new uploads.
     pub fn cleanup_staged_uploads(&self) -> Result<usize, ModelManagerError> {
+        let _data_lock = AppDataLock::acquire(&self.paths.root)?;
         let root = self.model_mount_path()?;
         let mut removed = 0;
         for entry in fs::read_dir(&root)? {
@@ -202,6 +209,7 @@ impl ModelManager {
         display_name: &str,
         license: Option<&str>,
     ) -> Result<ModelRecord, ModelManagerError> {
+        let _data_lock = AppDataLock::acquire(&self.paths.root)?;
         let name = display_name.trim();
         if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
             return Err(ModelManagerError::InvalidInput(
@@ -312,13 +320,17 @@ impl ModelManager {
     /// Remove a model only when its catalogue path is the expected managed
     /// filename and the opened object is a regular non-reparse file.
     pub fn remove(&self, id: &str) -> Result<(), ModelManagerError> {
+        let _data_lock = AppDataLock::acquire(&self.paths.root)?;
         let model = self
             .storage
             .list_models()?
             .into_iter()
             .find(|model| model.id == id)
             .ok_or_else(|| ModelManagerError::NotFound(id.to_owned()))?;
-        if model.format != "gguf" || model.relative_path != format!("{id}.gguf") {
+        if model.format != "gguf"
+            || model.relative_path != format!("{id}.gguf")
+            || Uuid::parse_str(&model.id).is_err()
+        {
             return Err(ModelManagerError::InvalidInput(
                 "catalogue path is not a managed GGUF filename",
             ));
@@ -363,9 +375,109 @@ impl ModelManager {
             ));
         }
         drop(file);
-        fs::remove_file(&path)?;
-        self.storage.delete_model(id)?;
-        Ok(())
+
+        // Rename first so the catalogue never points at a partially removed
+        // file. The recovery marker lets startup finish or roll back a crash
+        // between the filesystem rename and the SQLite delete.
+        let quarantine = root.join(format!(".delete-{id}-{}.tmp", Uuid::new_v4()));
+        fs::rename(&path, &quarantine)?;
+        match self.storage.delete_model(id) {
+            Ok(true) => {
+                if let Err(error) = fs::remove_file(&quarantine) {
+                    tracing::warn!(
+                        model_id = %id,
+                        recovery_file = %quarantine.display(),
+                        %error,
+                        "Model was removed from the catalogue; deferred deletion cleanup to startup"
+                    );
+                }
+                Ok(())
+            }
+            Ok(false) => {
+                fs::rename(&quarantine, &path).map_err(|_| {
+                    ModelManagerError::RecoveryFailed(quarantine.display().to_string())
+                })?;
+                Err(ModelManagerError::NotFound(id.to_owned()))
+            }
+            Err(error) => {
+                fs::rename(&quarantine, &path).map_err(|_| {
+                    ModelManagerError::RecoveryFailed(quarantine.display().to_string())
+                })?;
+                Err(error.into())
+            }
+        }
+    }
+
+    /// Recover interrupted model removals. A catalogue entry means the
+    /// original file must be restored; no catalogue entry means deletion
+    /// completed and the quarantined bytes can be discarded.
+    pub fn cleanup_stale_deletions(&self) -> Result<usize, ModelManagerError> {
+        let _data_lock = AppDataLock::acquire(&self.paths.root)?;
+        let root = self.model_mount_path()?;
+        let catalogued = self
+            .storage
+            .list_models()?
+            .into_iter()
+            .map(|model| model.id)
+            .collect::<Vec<_>>();
+        let mut recovered = 0;
+
+        for entry in fs::read_dir(&root)? {
+            let entry = entry?;
+            let filename = entry.file_name();
+            let Some(filename) = filename.to_str() else {
+                continue;
+            };
+            let Some(body) = filename
+                .strip_prefix(".delete-")
+                .and_then(|value| value.strip_suffix(".tmp"))
+            else {
+                continue;
+            };
+            if body.len() != 73 || body.as_bytes()[36] != b'-' {
+                continue;
+            }
+            let model_id = &body[..36];
+            let operation_id = &body[37..];
+            if Uuid::parse_str(model_id).is_err() || Uuid::parse_str(operation_id).is_err() {
+                continue;
+            }
+
+            let path = entry.path();
+            let file_type = entry.file_type()?;
+            if !file_type.is_file() || file_type.is_symlink() {
+                continue;
+            }
+            let mut options = OpenOptions::new();
+            options.read(true);
+            configure_no_follow(&mut options);
+            let file = options.open(&path)?;
+            validate_regular_file(&file)?;
+            drop(file);
+
+            let original = root.join(format!("{model_id}.gguf"));
+            if catalogued.iter().any(|id| id == model_id) {
+                match fs::symlink_metadata(&original) {
+                    Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+                        fs::remove_file(&path)?;
+                    }
+                    Ok(_) => {
+                        return Err(ModelManagerError::InvalidInput(
+                            "cannot recover model removal because the original path is not a regular file",
+                        ));
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        fs::rename(&path, &original)?;
+                        recovered += 1;
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            } else {
+                fs::remove_file(&path)?;
+                recovered += 1;
+            }
+        }
+        Ok(recovered)
     }
 
     /// Resolve the Core-owned model directory for a future read-only
