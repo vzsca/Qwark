@@ -206,14 +206,6 @@ pub(crate) trait ContainerRuntimeAdapter: RuntimeAdapter {
         let _ = (component_id, approval_id);
         Err(RuntimeError::NotImplemented(self.kind()))
     }
-    async fn find_container_by_approval(
-        &self,
-        component_id: &str,
-        approval_id: &str,
-    ) -> Result<Option<String>, RuntimeError> {
-        DockerRuntime::find_container_by_approval(self, component_id, approval_id).await
-    }
-
     async fn create_container(
         &self,
         spec: &ContainerCreateSpec,
@@ -1497,6 +1489,14 @@ impl ContainerRuntimeAdapter for DockerRuntime {
         component_id: &str,
     ) -> Result<Vec<ContainerSummary>, RuntimeError> {
         DockerRuntime::list_containers(self, component_id).await
+    }
+
+    async fn find_container_by_approval(
+        &self,
+        component_id: &str,
+        approval_id: &str,
+    ) -> Result<Option<String>, RuntimeError> {
+        DockerRuntime::find_container_by_approval(self, component_id, approval_id).await
     }
 
     async fn create_container(
