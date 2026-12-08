@@ -30,7 +30,8 @@ const auth = initAuth(async () => {
   try { await Promise.all([loadModels(), loadConversations(), loadSystem()]); }
   catch (error) { notice(error.message); }
   startPolling();
-  await mountCurrentPage();
+  try { await mountCurrentPage(); }
+  catch (error) { notice(error.message); }
 });
 
 on("session-expired", () => { stopPolling(); auth.expired(); });
