@@ -141,6 +141,7 @@ impl LocalAuth {
         for row in rows {
             failures.push_back(row?);
         }
+        drop(rows);
         drop(statement);
         drop(connection);
         if failures.len() >= MAX_LOGIN_FAILURES {
