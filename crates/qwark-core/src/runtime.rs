@@ -2688,7 +2688,10 @@ mod tests {
                 .await
                 .map_err(|error| format!("unable to open cancellation test stream: {error}"))?;
             if !slow_stream.status().is_success() {
-                return Err(format!("cancellation stream returned {}", slow_stream.status()));
+                return Err(format!(
+                    "cancellation stream returned {}",
+                    slow_stream.status()
+                ));
             }
             timeout(Duration::from_secs(5), slow_stream.chunk())
                 .await
@@ -2711,7 +2714,9 @@ mod tests {
             })
             .await;
             if stream_termination.is_err() {
-                return Err("in-flight streaming request remained open after container stop".into());
+                return Err(
+                    "in-flight streaming request remained open after container stop".into(),
+                );
             }
             if reqwest::get(format!("{endpoint}/health")).await.is_ok() {
                 return Err("the local inference proxy remained reachable after stop".into());
