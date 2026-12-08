@@ -843,9 +843,10 @@ mod tests {
 
         let imported = manager.import_gguf(&source, "Tiny model", None).unwrap();
         let original = paths.models.join(format!("{}.gguf", imported.id));
-        let quarantine = paths
-            .models
-            .join(format!(".delete-{}-{}.tmp", imported.id, Uuid::new_v4()));
+        let quarantine =
+            paths
+                .models
+                .join(format!(".delete-{}-{}.tmp", imported.id, Uuid::new_v4()));
         fs::rename(&original, &quarantine).unwrap();
         assert!(storage.delete_model(&imported.id).unwrap());
 
