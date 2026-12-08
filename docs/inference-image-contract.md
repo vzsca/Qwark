@@ -54,6 +54,10 @@ The managed container is created with:
 
 The image must remain functional under these restrictions. Do not weaken the Core's container policy to accommodate an image.
 
+## CI fixture scope
+
+The repository's `tests/inference-fixture` image is a minimal, non-production HTTP server used only to exercise Qwark's Docker security profile, read-only model mount, readiness polling, OpenAI-compatible response handling, restart and cleanup against a real Docker Engine. It is not a model runner, does not parse or execute GGUF weights, and does not establish inference quality or performance. Passing the fixture suite is necessary integration coverage, but it does not replace validation of a maintained reference image with a real GGUF model.
+
 ## Required validation before publication
 
 A candidate image is not release-ready until automated or recorded integration tests verify:
