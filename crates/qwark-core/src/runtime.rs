@@ -2366,6 +2366,176 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn docker_integration_runs_full_inference_lifecycle() {
+        if std::env::var("QWARK_DOCKER_INTEGRATION").as_deref() != Ok("1") {
+            return;
+        }
+
+        use crate::{
+            chat::{ChatStreamEvent, InferenceBackend},
+            manifest::Permission,
+            permission::PermissionSet,
+            storage::{Message, ModelRecord},
+        };
+
+        let image = std::env::var("QWARK_DOCKER_INTEGRATION_IMAGE")
+            .expect("Docker integration image digest must be configured");
+        let runtime = DockerRuntime::default();
+        runtime.require_secure_inference_engine().await.unwrap();
+
+        let mut permissions = PermissionSet::default();
+        permissions.grant(Permission::ContainerManagement);
+
+        let mut profile = inference_profile();
+        profile.image = image;
+        let approval_id = format!("ap-{}", uuid::Uuid::new_v4().simple());
+        let component_id = "qwark-ci";
+        let directory = std::env::temp_dir().join(format!(
+            "qwark-docker-e2e-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+
+        let model_file = directory.join("fixture.gguf");
+        let mut model_bytes = vec![0_u8; 24];
+        model_bytes[..4].copy_from_slice(b"GGUF");
+        model_bytes[4..8].copy_from_slice(&3_u32.to_le_bytes());
+        std::fs::write(&model_file, model_bytes).unwrap();
+        let model_file = std::fs::canonicalize(model_file).unwrap();
+
+        let container_id = runtime
+            .create_inference_container(
+                &profile,
+                &model_file,
+                &permissions,
+                component_id,
+                &approval_id,
+            )
+            .await
+            .unwrap();
+
+        let exercise: Result<(), String> = async {
+            let endpoint = runtime
+                .start_container(&container_id, &permissions, component_id)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "inference start returned no endpoint".to_owned())?;
+            if !endpoint.starts_with("http://127.0.0.1:") {
+                return Err("inference endpoint was not bound to host loopback".into());
+            }
+
+            let backend = crate::inference_http::LocalOpenAiBackend::with_timeout(
+                &endpoint,
+                Duration::from_secs(15),
+            )?;
+            let model = ModelRecord {
+                id: "fixture-model".into(),
+                name: "Docker integration fixture".into(),
+                format: "gguf".into(),
+                relative_path: "fixture.gguf".into(),
+                size_bytes: 24,
+                sha256: None,
+                license: None,
+                created_at: String::new(),
+            };
+            let context = vec![Message {
+                id: "fixture-message".into(),
+                conversation_id: "fixture-conversation".into(),
+                sequence: 1,
+                role: "user".into(),
+                content: "Return a short fixture response".into(),
+                created_at: String::new(),
+            }];
+            let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(16);
+            let generated = backend
+                .generate(&model, &context, Some(events_tx))
+                .await?;
+            if generated != "Qwark fixture" {
+                return Err(format!("unexpected streamed completion: {generated}"));
+            }
+            let mut streamed_tokens = String::new();
+            while let Some(event) = events_rx.recv().await {
+                if let ChatStreamEvent::Token { content } = event {
+                    streamed_tokens.push_str(&content);
+                }
+            }
+            if streamed_tokens != generated {
+                return Err("streamed token events did not match the completion".into());
+            }
+
+            let response = reqwest::Client::new()
+                .post(format!("{endpoint}/v1/chat/completions"))
+                .json(&serde_json::json!({
+                    "model": "fixture-model",
+                    "messages": [{"role": "user", "content": "hello"}],
+                    "stream": false
+                }))
+                .send()
+                .await
+                .map_err(|error| error.to_string())?;
+            if !response.status().is_success() {
+                return Err(format!("non-streaming completion returned {}", response.status()));
+            }
+            let response: serde_json::Value =
+                response.json().await.map_err(|error| error.to_string())?;
+            if response.pointer("/choices/0/message/content").and_then(|value| value.as_str())
+                != Some("Qwark fixture")
+            {
+                return Err("non-streaming completion returned an unexpected response".into());
+            }
+
+            runtime
+                .stop_container(&container_id, &permissions, component_id)
+                .await
+                .map_err(|error| error.to_string())?;
+
+            let restarted_endpoint = runtime
+                .start_container(&container_id, &permissions, component_id)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "restarted inference container returned no endpoint".to_owned())?;
+            if !restarted_endpoint.starts_with("http://127.0.0.1:") {
+                return Err("restarted inference endpoint was not bound to host loopback".into());
+            }
+            runtime
+                .stop_container(&container_id, &permissions, component_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(())
+        }
+        .await;
+
+        // Always attempt a graceful stop before the ownership-checked removal,
+        // including when a chat or readiness assertion fails.
+        let _ = runtime
+            .stop_container(&container_id, &permissions, component_id)
+            .await;
+        let cleanup = runtime
+            .remove_container(&container_id, &permissions, component_id)
+            .await;
+        let _ = std::fs::remove_dir_all(&directory);
+
+        assert!(exercise.is_ok(), "inference lifecycle failed: {exercise:?}");
+        assert!(cleanup.is_ok(), "inference cleanup failed: {cleanup:?}");
+        assert!(
+            runtime
+                .run(&["inspect".into(), "--type=container".into(), container_id])
+                .await
+                .is_err(),
+            "the inference container should have been removed"
+        );
+        let network_name = crate::inference_network::network_name(&approval_id).unwrap();
+        assert!(
+            runtime
+                .run(&["network".into(), "inspect".into(), network_name])
+                .await
+                .is_err(),
+            "the dedicated inference network should have been removed"
+        );
+    }
+
     #[test]
     fn rejects_invalid_names_and_oversized_commands() {
         let mut value = spec();
