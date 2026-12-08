@@ -128,7 +128,7 @@ impl LocalAuth {
 
     fn begin_auth_attempt(&self) -> Result<MutexGuard<'_, VecDeque<i64>>, AuthError> {
         // The mutex serializes attempts within this process; SQLite makes the
-        // window survive restarts and coordinates multiple Core instances.
+        // window survive restarts. The app's process lock prevents parallel Core instances.
         let mut failures = self.failures.lock().map_err(|_| AuthError::Unavailable)?;
         let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
         let cutoff = now_unix() - LOGIN_WINDOW.as_secs() as i64;
