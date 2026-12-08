@@ -1421,10 +1421,7 @@ mod tests {
         drop(controller);
         drop(storage);
         let storage = AppStorage::open(&paths).unwrap();
-        assert_eq!(
-            storage.list_pending_container_creations().unwrap().len(),
-            1
-        );
+        assert_eq!(storage.list_pending_container_creations().unwrap().len(), 1);
 
         let audit = AuditLog::open(&audit_path).unwrap();
         let approvals = Arc::new(ApprovalQueue::new(audit.clone()));
@@ -1454,13 +1451,17 @@ mod tests {
         assert_eq!(records[0].container_id, container_id);
         assert_eq!(records[0].model_id.as_deref(), Some("recovered-model"));
         assert_eq!(records[0].resources, requested_resources);
-        assert!(storage
-            .list_pending_container_creations()
-            .unwrap()
-            .is_empty());
-        assert!(restarted
-            .has_container_lease(&records[0].container_id)
-            .unwrap());
+        assert!(
+            storage
+                .list_pending_container_creations()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            restarted
+                .has_container_lease(&records[0].container_id)
+                .unwrap()
+        );
         assert_eq!(
             restarted
                 .inference_container_for_model("recovered-model")
