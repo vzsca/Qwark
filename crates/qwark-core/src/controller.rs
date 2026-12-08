@@ -146,6 +146,15 @@ impl RuntimeController {
                 .await
             {
                 Ok(Some(container_id)) => {
+                    let pending_key = format!("pending:{}", pending.approval_id);
+                    if let Some(lease_id) = self
+                        .container_leases
+                        .lock()
+                        .map_err(|_| ControllerError::ResourceLeaseLockPoisoned)?
+                        .remove(&pending_key)
+                    {
+                        self.resources.release(&lease_id)?;
+                    }
                     let record = ManagedContainerRecord {
                         container_id: container_id.clone(),
                         component_id: pending.component_id.clone(),
@@ -162,6 +171,15 @@ impl RuntimeController {
                 }
                 Ok(None) => {
                     storage.delete_pending_container_creation(&pending.approval_id)?;
+                    let pending_key = format!("pending:{}", pending.approval_id);
+                    if let Some(lease_id) = self
+                        .container_leases
+                        .lock()
+                        .map_err(|_| ControllerError::ResourceLeaseLockPoisoned)?
+                        .remove(&pending_key)
+                    {
+                        self.resources.release(&lease_id)?;
+                    }
                 }
                 Err(error) => {
                     // The runtime could not tell us whether Docker completed
@@ -1444,6 +1462,14 @@ mod tests {
         )
         .with_storage(storage.clone());
 
+        *runtime.list_error.lock().unwrap() = true;
+        restarted.reconcile_managed_containers().await.unwrap();
+        assert_eq!(storage.list_pending_container_creations().unwrap().len(), 1);
+        assert_eq!(restarted.resources.snapshot().unwrap().active_leases, 1);
+
+        // Docker becomes available on a later reconciliation. The temporary
+        // pending-intent lease must be transferred, not duplicated.
+        *runtime.list_error.lock().unwrap() = false;
         restarted.reconcile_managed_containers().await.unwrap();
 
         let records = storage.list_managed_containers().unwrap();
