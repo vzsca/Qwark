@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, VecDeque},
+    io::IsTerminal,
     sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -57,6 +58,19 @@ struct ApprovalRecord {
     confirmation_code: String,
     processing: bool,
     expires_at: Instant,
+}
+
+fn terminal_approval_notice(
+    stderr_is_terminal: bool,
+    approval_id: &str,
+    component_id: &str,
+    confirmation_code: &str,
+) -> Option<String> {
+    stderr_is_terminal.then(|| {
+        format!(
+            "OUT-OF-BAND APPROVAL REQUIRED — enter this code in the local Qwark operator interface\\nApproval: {approval_id}\\nComponent: {component_id}\\nConfirmation code: {confirmation_code}"
+        )
+    })
 }
 
 #[allow(dead_code)]
@@ -188,7 +202,19 @@ impl ApprovalQueue {
         if let Some(record) = pending.get_mut(&id) {
             record.processing = false;
         }
-        tracing::warn!(approval_id = %id, component = %component_id, confirmation_code = %confirmation_code, "OUT-OF-BAND APPROVAL REQUIRED — enter this code in the local Qwark operator interface");
+        if let Some(notice) = terminal_approval_notice(
+            std::io::stderr().is_terminal(),
+            &id,
+            component_id,
+            &confirmation_code,
+        ) {
+            eprintln!("{notice}");
+        } else {
+            tracing::warn!(
+                approval_id = %id,
+                "Approval code withheld because Core stderr is not an interactive terminal"
+            );
+        }
         Ok(approval)
     }
 
@@ -483,6 +509,20 @@ mod tests {
     };
 
     static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn approval_code_notice_is_suppressed_without_an_interactive_terminal() {
+        assert!(terminal_approval_notice(false, "ap-test", "demo-tool", "secret-code").is_none());
+    }
+
+    #[test]
+    fn approval_code_notice_is_available_for_an_interactive_terminal() {
+        let notice = terminal_approval_notice(true, "ap-test", "demo-tool", "secret-code")
+            .expect("interactive terminal should receive the approval notice");
+        assert!(notice.contains("Approval: ap-test"));
+        assert!(notice.contains("Component: demo-tool"));
+        assert!(notice.contains("Confirmation code: secret-code"));
+    }
 
     fn audit_log() -> (AuditLog, PathBuf) {
         let path = std::env::temp_dir().join(format!(
