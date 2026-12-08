@@ -1,5 +1,5 @@
 // One-time confirmation dialog (the code is printed in the Core terminal).
-import { $, state, api } from "./core.js";
+import { $, state, api, notice } from "./core.js";
 
 export function requestApproval(approval, title, execute) {
   return new Promise(resolve => {
@@ -28,12 +28,22 @@ export function initApproval() {
     if (!pending) return;
     const submit = $("approval-submit");
     submit.disabled = true; $("approval-error").textContent = "";
+    let approvalConsumed = false;
     try {
       await api("/v1/approvals/" + encodeURIComponent(pending.approval.id) + "/approve", { method: "POST", body: JSON.stringify({ confirmation_code: $("approval-code").value.trim() }) });
+      approvalConsumed = true;
       await pending.execute();
       $("approval-dialog").close(); state.pendingAction = null; pending.resolve(true);
-    } catch (error) { $("approval-error").textContent = error.message; }
-    finally { submit.disabled = false; }
+    } catch (error) {
+      if (approvalConsumed) {
+        $("approval-dialog").close();
+        state.pendingAction = null;
+        pending.resolve(false);
+        notice("The approval was consumed, but the action failed. Retry the action to request a new approval. " + error.message);
+      } else {
+        $("approval-error").textContent = error.message;
+      }
+    } finally { submit.disabled = false; }
   });
   $("approval-dialog").addEventListener("cancel", abandon);
   $("approval-cancel").addEventListener("click", () => { $("approval-dialog").close(); abandon(); });
