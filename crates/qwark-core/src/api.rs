@@ -1864,7 +1864,6 @@ mod tests {
             ),
             ("/models", "text/html", "data-page=\"models\""),
             ("/status", "text/html", "data-page=\"status\""),
-            ("/skills-tools", "text/html", "data-page=\"skills-tools\""),
             ("/assets/css/base.css", "text/css", ":root"),
             ("/assets/css/chat.css", "text/css", ".composer"),
             ("/assets/js/main.js", "text/javascript", "initAuth"),
@@ -1885,6 +1884,20 @@ mod tests {
             ("/assets/pages/status.html", "text/html", "health-grid"),
             ("/assets/pages/skills-tools.html", "text/html", "tools-list"),
         ];
+
+        let legacy = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/skills-tools")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(legacy.status(), StatusCode::PERMANENT_REDIRECT);
+        assert_eq!(legacy.headers().get(header::LOCATION).unwrap(), "/skills");
 
         for (path, expected_content_type, expected_marker) in assets {
             let response = app
