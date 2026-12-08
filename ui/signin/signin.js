@@ -1,10 +1,29 @@
 const $=id=>document.getElementById(id);
 let twoFactorRequired=false;
+
+function destinationAfterAuth() {
+  const requested = new URLSearchParams(location.search).get("next");
+  if (!requested || !requested.startsWith("/")) return "/dashboard";
+
+  try {
+    const target = new URL(requested, location.origin);
+    if (target.origin !== location.origin || target.pathname === "/signin") {
+      return "/dashboard";
+    }
+    return target.pathname + target.search + target.hash;
+  } catch {
+    return "/dashboard";
+  }
+}
 async function init(){
  try{
   const r=await fetch("/v1/auth/status");
   if(!r.ok)throw Error("Qwark Core authentication is unavailable.");
   const s=await r.json(),setup=s.setup_required;
+  if(!setup){
+   const session=await fetch("/v1/auth/me",{credentials:"same-origin"});
+   if(session.ok){location.replace(destinationAfterAuth());return;}
+  }
   $("auth-title").textContent=setup?"Create your Qwark account":"Welcome back";
   $("auth-description").textContent=setup?"Create the local owner account for this installation using the one-time token shown in the Qwark Core terminal.":"Sign in to your local Qwark owner account.";
   $("auth-display-group").classList.toggle("hidden",!setup);
@@ -45,7 +64,7 @@ $("auth-form").addEventListener("submit",async e=>{
    if(data.code==="invalid_bootstrap_token")throw Error("The setup token is invalid. Copy the current token from the Qwark Core terminal.");
    throw Error(response.status===429?"Too many attempts. Wait five minutes before trying again.":response.status===401?"Username or password is incorrect.":response.status===409?"Account setup state changed. Reload this page.":"Authentication failed. Check your details.");
   }
-  location.replace("/dashboard");
+  location.replace(destinationAfterAuth());
  }catch(err){$("auth-error").textContent=err.message;}
  finally{button.disabled=false;}
 });
