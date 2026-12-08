@@ -1919,14 +1919,20 @@ mod tests {
 
     #[test]
     fn core_inference_profile_uses_the_configured_immutable_image() {
-        let image = format!("ghcr.io/vzsca/qwark/qwark-llama-cpp-cpu@sha256:{}", "a".repeat(64));
+        let image = format!(
+            "ghcr.io/vzsca/qwark/qwark-llama-cpp-cpu@sha256:{}",
+            "a".repeat(64)
+        );
         let profile = core_inference_profile(&image, InferenceResourcePreset::Balanced);
 
         assert_eq!(profile.kind, crate::workload::WorkloadKind::Inference);
         assert_eq!(profile.image, image);
         assert_eq!(profile.mounts.len(), 1);
         assert_eq!(profile.mounts[0].container_target, "/model.gguf");
-        assert_eq!(profile.mounts[0].access, crate::workload::MountAccess::ReadOnly);
+        assert_eq!(
+            profile.mounts[0].access,
+            crate::workload::MountAccess::ReadOnly
+        );
         assert!(profile.read_only_rootfs);
         assert!(profile.no_new_privileges);
         assert!(!profile.privileged);
@@ -1942,9 +1948,18 @@ mod tests {
         let balanced = core_inference_profile(&image, InferenceResourcePreset::Balanced);
         let performance = core_inference_profile(&image, InferenceResourcePreset::Performance);
 
-        assert_eq!((compact.cpu_millis, compact.memory_bytes, compact.pids_limit), (1_000, 2 * 1024 * 1024 * 1024, 96));
-        assert_eq!((balanced.cpu_millis, balanced.memory_bytes, balanced.pids_limit), (2_000, 4 * 1024 * 1024 * 1024, 128));
-        assert_eq!((performance.cpu_millis, performance.memory_bytes, performance.pids_limit), (4_000, 8 * 1024 * 1024 * 1024, 256));
+        assert_eq!(
+            (compact.cpu_millis, compact.memory_bytes, compact.pids_limit),
+            (1_000, 2 * 1024 * 1024 * 1024, 96)
+        );
+        assert_eq!(
+            (balanced.cpu_millis, balanced.memory_bytes, balanced.pids_limit),
+            (2_000, 4 * 1024 * 1024 * 1024, 128)
+        );
+        assert_eq!(
+            (performance.cpu_millis, performance.memory_bytes, performance.pids_limit),
+            (4_000, 8 * 1024 * 1024 * 1024, 256)
+        );
     }
 
     #[test]
