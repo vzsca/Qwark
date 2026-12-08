@@ -785,8 +785,6 @@ async fn auth_login(
 }
 
 #[derive(serde::Serialize)]
-struct TwoFactorSetupResponse
-#[derive(serde::Serialize)]
 struct TwoFactorSetupResponse {
     secret: String,
     provisioning_uri: String,
