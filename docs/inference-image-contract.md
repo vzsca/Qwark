@@ -57,6 +57,10 @@ The managed container is created with:
 
 The image must remain functional under these restrictions. Do not weaken the Core's container policy to accommodate an image.
 
+## Candidate CPU reference image
+
+The repository includes a candidate CPU image recipe under `images/llama-cpp`. It builds `llama-server` from the full, verified upstream source commit `6e782a1e679bc9dcc1d9ea65b0f97baa97666008`, includes the fixed loopback stdio helper, and uses a fixed local model path. Docker CI builds the image and exercises it with a tiny GGUF model pinned to the Hugging Face revision `0e8b54c27132609f0815c59857fc9ad16af0ccd5`. This is a real model-loading/API smoke test, not a quality or performance benchmark. The recipe remains a candidate until the CI test passes and an immutable production image digest is published.
+
 ## CI fixture scope
 
 The repository's `tests/inference-fixture` image is a minimal, non-production HTTP server used only to exercise Qwark's Docker security profile, read-only model mount, readiness polling, OpenAI-compatible response handling, restart and cleanup against a real Docker Engine, including the fixed `docker exec` stdio tunnel. It is not a model runner, does not parse or execute GGUF weights, and does not establish inference quality or performance. Passing the fixture suite is necessary integration coverage, but it does not replace validation of a maintained reference image with a real GGUF model.
