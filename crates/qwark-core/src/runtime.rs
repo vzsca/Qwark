@@ -518,6 +518,7 @@ impl DockerRuntime {
         let executable = self.executable.clone();
         let container_id = container_id.to_owned();
         let task_container_id = container_id.clone();
+        let connection_slots = Arc::new(tokio::sync::Semaphore::new(8));
         let (shutdown, mut shutdown_rx) = watch::channel(false);
         let connection_shutdown_tx = shutdown.clone();
 
@@ -532,11 +533,16 @@ impl DockerRuntime {
                     accepted = listener.accept() => {
                         match accepted {
                             Ok((client, _)) => {
+                                let Ok(permit) = connection_slots.clone().try_acquire_owned() else {
+                                    drop(client);
+                                    continue;
+                                };
                                 let executable = executable.clone();
                                 let docker_endpoint = docker_endpoint.clone();
                                 let container_id = task_container_id.clone();
                                 let connection_shutdown = connection_shutdown_tx.subscribe();
                                 tokio::spawn(async move {
+                                    let _permit = permit;
                                     tunnel_exec_connection(
                                         client,
                                         executable,
@@ -581,7 +587,7 @@ impl DockerRuntime {
         Ok(endpoint)
     }
 
-    fn stop_exec_proxy(&self, container_id: &str) -> Result<(), RuntimeError> {
+    async fn stop_exec_proxy(&self, container_id: &str) -> Result<(), RuntimeError> {
         let proxy = self
             .inference_proxies
             .lock()
@@ -592,6 +598,7 @@ impl DockerRuntime {
         if let Some(proxy) = proxy {
             let _ = proxy.shutdown.send(true);
             proxy.task.abort();
+            let _ = timeout(Duration::from_secs(2), proxy.task).await;
         }
         Ok(())
     }
@@ -1676,7 +1683,7 @@ impl DockerRuntime {
                 )
                 .await
                 {
-                    let _ = self.stop_exec_proxy(id);
+                    let _ = self.stop_exec_proxy(id).await;
                     if let Err(stop_error) = self
                         .run(&["stop".into(), "--time".into(), "10".into(), id.into()])
                         .await
@@ -1734,7 +1741,7 @@ impl DockerRuntime {
     ) -> Result<(), RuntimeError> {
         Self::require_container_permission(permissions)?;
         self.verify_owner(id, component_id).await?;
-        self.stop_exec_proxy(id)?;
+        self.stop_exec_proxy(id).await?;
         self.run(&["stop".into(), "--time".into(), "10".into(), id.into()])
             .await?;
         Ok(())
