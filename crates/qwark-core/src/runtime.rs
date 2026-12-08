@@ -2954,7 +2954,7 @@ mod tests {
                 sse_buffer.extend_from_slice(&chunk);
 
                 let mut token_found = false;
-                while let Some(newline) = sse_buffer.iter().position(|byte| *byte == b'\\n') {
+                while let Some(newline) = sse_buffer.iter().position(|byte| *byte == b'\n') {
                     let line = sse_buffer.drain(..=newline).collect::<Vec<_>>();
                     let line = String::from_utf8_lossy(&line);
                     let Some(data) = line.trim_end().strip_prefix("data: ") else {
