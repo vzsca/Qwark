@@ -1450,13 +1450,12 @@ mod tests {
         controller.reconcile_managed_containers().await.unwrap();
 
         assert_eq!(storage.list_pending_container_creations().unwrap().len(), 1);
-        assert!(controller
-            .has_container_lease(&format!("pending:{approval_id}"))
-            .unwrap());
-        assert_eq!(
-            controller.resources.snapshot().unwrap().active_leases,
-            1
+        assert!(
+            controller
+                .has_container_lease(&format!("pending:{approval_id}"))
+                .unwrap()
         );
+        assert_eq!(controller.resources.snapshot().unwrap().active_leases, 1);
 
         drop(controller);
         drop(storage);
