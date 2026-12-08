@@ -2875,6 +2875,24 @@ mod tests {
                 .stop_container(&container_id, &permissions, component_id)
                 .await
                 .map_err(|error| error.to_string())?;
+
+            // Stopping the container must terminate an already-open streaming
+            // response, not merely make new connections to the proxy fail.
+            let stream_termination = timeout(Duration::from_secs(3), async {
+                loop {
+                    match slow_stream.chunk().await {
+                        Ok(Some(_)) => continue,
+                        Ok(None) | Err(_) => return,
+                    }
+                }
+            })
+            .await;
+            if stream_termination.is_err() {
+                return Err(
+                    "in-flight streaming request remained open after container stop".into(),
+                );
+            }
+
             if reqwest::get(format!("{endpoint}/health")).await.is_ok() {
                 return Err("the local inference proxy remained reachable after stop".into());
             }
