@@ -689,7 +689,7 @@ impl DockerRuntime {
                     continue;
                 }
             };
-            let documents: Vec<serde_json::Value> = match serde_json::from_str(&inspect) {
+            let documents = match serde_json::from_str::<Vec<serde_json::Value>>(&inspect) {
                 Ok(documents) if documents.len() == 1 => documents,
                 Ok(_) => {
                     tracing::warn!(network = %network_id, "Unexpected Docker network inspect result; leaving network untouched");
