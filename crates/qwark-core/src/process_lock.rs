@@ -58,7 +58,7 @@ mod tests {
     #[test]
     fn exclusive_lock_prevents_a_second_owner_until_drop() {
         let root = std::env::temp_dir().join(format!("qwark-process-lock-{}", Uuid::new_v4()));
-        fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
 
         let first = AppProcessLock::acquire(&root).unwrap();
         assert!(matches!(
@@ -69,6 +69,6 @@ mod tests {
         drop(first);
         let second = AppProcessLock::acquire(&root).unwrap();
         drop(second);
-        fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
