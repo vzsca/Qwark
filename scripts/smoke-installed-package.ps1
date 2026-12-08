@@ -59,10 +59,15 @@ try {
 
     Start-Core
 
+    $startupOutput = Get-Content -LiteralPath $stdout -Raw
+    $tokenMatch = [regex]::Match($startupOutput, 'Qwark first-run setup token[^\r\n]*:\s*([0-9a-f]{64})')
+    if (-not $tokenMatch.Success) { throw "First-run setup token was not found in Core startup output" }
+    $bootstrapToken = $tokenMatch.Groups[1].Value
+
     $status = Invoke-RestMethod -Uri "$base/v1/auth/status" -WebSession $cookieJar
     if (-not $status.setup_required) { throw "Fresh installation did not require owner setup" }
 
-    $payload = @{ username = "beta-smoke"; display_name = "Beta Smoke"; password = $password } | ConvertTo-Json -Compress
+    $payload = @{ username = "beta-smoke"; display_name = "Beta Smoke"; password = $password; bootstrap_token = $bootstrapToken } | ConvertTo-Json -Compress
     $registered = Invoke-RestMethod -Method Post -Uri "$base/v1/auth/register" -ContentType "application/json" -Body $payload -WebSession $cookieJar
     if ($registered.username -ne "beta-smoke") { throw "Owner registration returned an unexpected identity" }
 
