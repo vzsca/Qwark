@@ -606,8 +606,8 @@ impl DockerRuntime {
             .collect()
     }
 
-    /// Create a container with fixed resource and isolation settings.
-    /// The image must already exist locally and be referenced by digest.
+    /// Find a container created by a specific one-time approval label.
+    /// The lookup is read-only and refuses ambiguous matches.
     pub(crate) async fn find_container_by_approval(
         &self,
         component_id: &str,
@@ -618,31 +618,36 @@ impl DockerRuntime {
                 "invalid component or approval ID".into(),
             ));
         }
-        let output = self
-            .run(&[
-                "ps".into(),
-                "-aq".into(),
-                "--no-trunc".into(),
-                "--filter".into(),
-                "label=qwark.managed=true".into(),
-                "--filter".into(),
-                format!("label=qwark.component={component_id}"),
-                "--filter".into(),
-                format!("label=qwark.approval={approval_id}"),
-            ])
-            .await?;
-        let mut ids = output.lines().map(str::trim).filter(|id| !id.is_empty());
-        let Some(id) = ids.next() else {
-            return Ok(None);
-        };
-        Self::validate_container_id(id)?;
-        if ids.next().is_some() {
-            return Err(RuntimeError::Operation(
-                "multiple containers match the same Qwark approval; refusing automatic recovery"
-                    .into(),
-            ));
+        for attempt in 0..20 {
+            let output = self
+                .run(&[
+                    "ps".into(),
+                    "-aq".into(),
+                    "--no-trunc".into(),
+                    "--filter".into(),
+                    "label=qwark.managed=true".into(),
+                    "--filter".into(),
+                    format!("label=qwark.component={component_id}"),
+                    "--filter".into(),
+                    format!("label=qwark.approval={approval_id}"),
+                ])
+                .await?;
+            let mut ids = output.lines().map(str::trim).filter(|id| !id.is_empty());
+            if let Some(id) = ids.next() {
+                Self::validate_container_id(id)?;
+                if ids.next().is_some() {
+                    return Err(RuntimeError::Operation(
+                        "multiple containers match the same Qwark approval; refusing automatic recovery"
+                            .into(),
+                    ));
+                }
+                return Ok(Some(id.to_owned()));
+            }
+            if attempt < 19 {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
         }
-        Ok(Some(id.to_owned()))
+        Ok(None)
     }
 
     pub(crate) async fn create_container(
