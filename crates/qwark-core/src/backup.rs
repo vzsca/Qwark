@@ -520,7 +520,11 @@ mod tests {
         let paths = AppPaths::under(&root).unwrap();
         let storage = crate::storage::AppStorage::open(&paths).unwrap();
         fs::write(paths.models.join("sample.gguf"), b"model-data").unwrap();
-        fs::write(paths.models.join(".upload-interrupted.tmp"), b"partial-upload").unwrap();
+        fs::write(
+            paths.models.join(".upload-interrupted.tmp"),
+            b"partial-upload",
+        )
+        .unwrap();
         fs::write(paths.logs.join("audit.jsonl"), b"event").unwrap();
         let manager = BackupManager::new(paths.clone());
         let backup = manager.create().unwrap();
