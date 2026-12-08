@@ -1,4 +1,4 @@
-import {api} from "../core.js";
+import {api} from "/assets/js/core.js";
 
 const $ = id => document.getElementById(id);
 const formatBytes = value => {
