@@ -798,6 +798,7 @@ mod tests {
         drop(storage);
         fs::remove_dir_all(root).unwrap();
     }
+
     #[test]
     fn startup_recovers_a_model_file_quarantined_before_catalogue_deletion() {
         let root = temp_root();
@@ -812,9 +813,10 @@ mod tests {
 
         let imported = manager.import_gguf(&source, "Tiny model", None).unwrap();
         let original = paths.models.join(format!("{}.gguf", imported.id));
-        let quarantine = paths
-            .models
-            .join(format!(".delete-{}-{}.tmp", imported.id, Uuid::new_v4()));
+        let quarantine =
+            paths
+                .models
+                .join(format!(".delete-{}-{}.tmp", imported.id, Uuid::new_v4()));
         fs::rename(&original, &quarantine).unwrap();
 
         assert_eq!(manager.cleanup_stale_deletions().unwrap(), 1);
@@ -855,5 +857,4 @@ mod tests {
         drop(storage);
         fs::remove_dir_all(root).unwrap();
     }
-
 }
