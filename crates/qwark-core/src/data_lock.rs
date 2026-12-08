@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{File, OpenOptions},
     io,
     path::Path,
     sync::{Mutex, MutexGuard, OnceLock},
@@ -56,7 +56,7 @@ impl AppDataLock {
         {
             use std::os::unix::fs::PermissionsExt;
             if metadata.permissions().mode() & 0o077 != 0 {
-                file.set_permissions(fs::Permissions::from_mode(0o600))?;
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
             }
         }
         FileExt::lock_exclusive(&file)?;
@@ -70,7 +70,7 @@ impl AppDataLock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{sync::mpsc, thread, time::Duration};
+    use std::{fs, sync::mpsc, thread, time::Duration};
     use uuid::Uuid;
 
     #[test]
