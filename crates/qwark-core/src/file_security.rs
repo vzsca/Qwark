@@ -44,7 +44,6 @@ pub(crate) fn validate_regular_file(file: &File) -> io::Result<std::fs::Metadata
     Ok(metadata)
 }
 
-
 /// Restrict a directory to its owner and the Windows recovery principals.
 /// Child files and directories inherit the same protected DACL.
 #[cfg(windows)]
