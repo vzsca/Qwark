@@ -494,10 +494,10 @@ impl DockerRuntime {
             let mut proxies = self.inference_proxies.lock().map_err(|_| {
                 RuntimeError::Operation("inference proxy registry lock is poisoned".into())
             })?;
-            if let Some(proxy) = proxies.get(container_id) {
-                if !proxy.task.is_finished() {
-                    return Ok(proxy.endpoint.clone());
-                }
+            if let Some(proxy) = proxies.get(container_id)
+                && !proxy.task.is_finished()
+            {
+                return Ok(proxy.endpoint.clone());
             }
             proxies.remove(container_id);
         }
