@@ -36,7 +36,7 @@ cleanup() {
 trap cleanup EXIT
 
 start_core() {
-  (cd "$root/work" && "$binary") >"$stdout" 2>"$stderr" &
+  (cd "$root/work" && exec "$binary") >"$stdout" 2>"$stderr" &
   pid=$!
   for _ in $(seq 1 60); do
     if ! kill -0 "$pid" 2>/dev/null; then
