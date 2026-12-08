@@ -10,8 +10,8 @@ fi
 
 # The model is mounted read-only by Qwark. No model downloads, writable
 # caches, caller-supplied flags, or network listeners are enabled here.
-# The pinned tiny integration GGUF has no usable embedded chat template;
-# force the matching ChatML template instead of relying on model metadata.
+# Use the GGUF's embedded chat template. The reference integration model is
+# instruction-tuned and carries its own compatible template metadata.
 exec /usr/local/bin/llama-server \
     --model "$model_path" \
     --host 127.0.0.1 \
@@ -21,5 +21,4 @@ exec /usr/local/bin/llama-server \
     --threads-batch 2 \
     --batch-size 256 \
     --ubatch-size 128 \
-    --parallel 1 \
-    --chat-template chatml
+    --parallel 1
