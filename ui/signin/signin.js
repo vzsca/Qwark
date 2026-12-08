@@ -6,8 +6,10 @@ async function init(){
   if(!r.ok)throw Error("Qwark Core authentication is unavailable.");
   const s=await r.json(),setup=s.setup_required;
   $("auth-title").textContent=setup?"Create your Qwark account":"Welcome back";
-  $("auth-description").textContent=setup?"Create the local owner account for this installation.":"Sign in to your local Qwark owner account.";
+  $("auth-description").textContent=setup?"Create the local owner account for this installation using the one-time token shown in the Qwark Core terminal.":"Sign in to your local Qwark owner account.";
   $("auth-display-group").classList.toggle("hidden",!setup);
+  $("auth-bootstrap-group").classList.toggle("hidden",!setup);
+  $("auth-bootstrap-token").required=setup;
   $("auth-confirm-group").classList.toggle("hidden",!setup);
   $("auth-display-name").required=setup;
   $("auth-confirm-password").required=setup;
@@ -23,7 +25,7 @@ $("auth-form").addEventListener("submit",async e=>{
  if(setup&&password!==$("auth-confirm-password").value){$("auth-error").textContent="Passwords do not match.";return;}
  const button=$("auth-submit");button.disabled=true;
  try{
-  const payload={username,password,...(setup?{display_name:$("auth-display-name").value.trim()}:{})};
+  const payload={username,password,...(setup?{display_name:$("auth-display-name").value.trim(),bootstrap_token:$("auth-bootstrap-token").value.trim()}:{})};
   if(twoFactorRequired)payload.two_factor_code=$("auth-two-factor-code").value.trim();
   const response=await fetch(setup?"/v1/auth/register":"/v1/auth/login",{
    method:"POST",headers:{"Content-Type":"application/json"},credentials:"same-origin",body:JSON.stringify(payload)
@@ -40,6 +42,7 @@ $("auth-form").addEventListener("submit",async e=>{
     return;
    }
    if(data.code==="invalid_two_factor")throw Error("The authenticator or recovery code is invalid.");
+   if(data.code==="invalid_bootstrap_token")throw Error("The setup token is invalid. Copy the current token from the Qwark Core terminal.");
    throw Error(response.status===429?"Too many attempts. Wait five minutes before trying again.":response.status===401?"Username or password is incorrect.":response.status===409?"Account setup state changed. Reload this page.":"Authentication failed. Check your details.");
   }
   location.replace("/dashboard");
