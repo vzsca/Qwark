@@ -15,7 +15,7 @@ use axum::{
     http::{HeaderValue, Request, StatusCode, header},
     middleware::{self, Next},
     response::{
-        Html, IntoResponse, Response,
+        Html, IntoResponse, Redirect, Response,
         sse::{Event, KeepAlive, Sse},
     },
     routing::{get, post},
@@ -1396,8 +1396,8 @@ async fn ui_status() -> Html<String> {
     render_ui("status", "Qwark Health", None)
 }
 
-async fn ui_skills_tools() -> Html<String> {
-    render_ui("skills-tools", "Skills & tools", None)
+async fn ui_skills_tools() -> Redirect {
+    Redirect::permanent("/skills")
 }
 
 fn render_ui(page: &str, title: &str, conversation_id: Option<&str>) -> Html<String> {
