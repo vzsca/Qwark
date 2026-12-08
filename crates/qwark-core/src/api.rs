@@ -1756,18 +1756,16 @@ async fn import_model(
                         return Err(StatusCode::BAD_REQUEST);
                     }
                     seen_name = true;
-                    display_name = Some(
-                        read_bounded_multipart_text(field, MAX_MODEL_NAME_BYTES).await?,
-                    );
+                    display_name =
+                        Some(read_bounded_multipart_text(field, MAX_MODEL_NAME_BYTES).await?);
                 }
                 Some("license") => {
                     if seen_license {
                         return Err(StatusCode::BAD_REQUEST);
                     }
                     seen_license = true;
-                    license = Some(
-                        read_bounded_multipart_text(field, MAX_MODEL_LICENSE_BYTES).await?,
-                    );
+                    license =
+                        Some(read_bounded_multipart_text(field, MAX_MODEL_LICENSE_BYTES).await?);
                 }
                 Some("file") => {
                     if output.is_some() {
