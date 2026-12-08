@@ -518,6 +518,25 @@ mod tests {
     }
 
     #[test]
+    fn restore_refuses_to_run_while_core_owns_the_data_directory() {
+        let root = std::env::temp_dir().join(format!("qwark-backup-lock-test-{}", Uuid::new_v4()));
+        let paths = AppPaths::under(&root).unwrap();
+        let storage = crate::storage::AppStorage::open(&paths).unwrap();
+        let manager = BackupManager::new(paths.clone());
+        let backup = manager.create().unwrap();
+        let _core_lock = AppProcessLock::acquire(&paths.root).unwrap();
+
+        assert!(matches!(
+            manager.restore(&backup.id),
+            Err(BackupError::ProcessLock(ProcessLockError::AlreadyRunning))
+        ));
+
+        drop(_core_lock);
+        drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn backup_verification_detects_tampering() {
         let root = std::env::temp_dir().join(format!("qwark-backup-tamper-{}", Uuid::new_v4()));
         let paths = AppPaths::under(&root).unwrap();
