@@ -11,7 +11,10 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::storage::AppPaths;
+use crate::{
+    process_lock::{AppProcessLock, ProcessLockError},
+    storage::AppPaths,
+};
 
 const BACKUP_FORMAT_VERSION: u32 = 1;
 
@@ -23,6 +26,8 @@ pub enum BackupError {
     Database(#[from] rusqlite::Error),
     #[error("backup manifest is invalid: {0}")]
     Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    ProcessLock(#[from] ProcessLockError),
     #[error("invalid backup: {0}")]
     Invalid(&'static str),
     #[error(
@@ -242,6 +247,9 @@ impl BackupManager {
     }
 
     pub fn restore(&self, id: &str) -> Result<(), BackupError> {
+        // Enforce the stop-first requirement at the library boundary so every
+        // caller, not only the CLI, is protected from replacing live data.
+        let _process_lock = AppProcessLock::acquire(&self.paths.root)?;
         let source = self.backup_path(id)?;
         self.verify(id)?;
         let stage = self.paths.root.join(format!(".restore-{}", Uuid::new_v4()));
@@ -509,6 +517,25 @@ mod tests {
         );
         assert!(!paths.cache.join("stale").exists());
 
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restore_refuses_to_run_while_core_owns_the_data_directory() {
+        let root = std::env::temp_dir().join(format!("qwark-backup-lock-test-{}", Uuid::new_v4()));
+        let paths = AppPaths::under(&root).unwrap();
+        let storage = crate::storage::AppStorage::open(&paths).unwrap();
+        let manager = BackupManager::new(paths.clone());
+        let backup = manager.create().unwrap();
+        let _core_lock = AppProcessLock::acquire(&paths.root).unwrap();
+
+        assert!(matches!(
+            manager.restore(&backup.id),
+            Err(BackupError::ProcessLock(ProcessLockError::AlreadyRunning))
+        ));
+
+        drop(_core_lock);
+        drop(storage);
         fs::remove_dir_all(root).unwrap();
     }
 
