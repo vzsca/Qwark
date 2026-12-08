@@ -1090,6 +1090,7 @@ mod tests {
     struct FakeRuntime {
         calls: Mutex<Vec<String>>,
         containers: Mutex<Vec<ContainerSummary>>,
+        approval_containers: Mutex<BTreeMap<String, String>>,
         list_error: Mutex<bool>,
     }
 
@@ -1124,6 +1125,19 @@ mod tests {
                 return Err(RuntimeError::Operation("Docker is unavailable".into()));
             }
             Ok(self.containers.lock().unwrap().clone())
+        }
+
+        async fn find_container_by_approval(
+            &self,
+            _component_id: &str,
+            approval_id: &str,
+        ) -> Result<Option<String>, RuntimeError> {
+            Ok(self
+                .approval_containers
+                .lock()
+                .unwrap()
+                .get(approval_id)
+                .cloned())
         }
 
         async fn create_container(
@@ -1307,6 +1321,65 @@ mod tests {
             .await
             .unwrap();
         assert!(storage.list_managed_containers().unwrap().is_empty());
+
+        drop(controller);
+        drop(storage);
+        std::fs::remove_dir_all(paths.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn startup_reconciliation_recovers_pending_container_creation() {
+        let (controller, runtime, _permissions, _permission_path, _audit_path) = setup();
+        let container_id = "f".repeat(64);
+        let approval_id = "ap-0123456789abcdef0123456789abcdef";
+        runtime.containers.lock().unwrap().push(ContainerSummary {
+            id: container_id.clone(),
+            name: "qwark-recovered".into(),
+            state: "created".into(),
+            status: "Created".into(),
+        });
+        runtime
+            .approval_containers
+            .lock()
+            .unwrap()
+            .insert(approval_id.into(), container_id.clone());
+
+        let paths = crate::storage::AppPaths::under(
+            path("pending-create-recovery").with_extension("data"),
+        )
+        .unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let resources = crate::resource_manager::ResourceVector {
+            cpu_millis: 1_000,
+            memory_bytes: 512 * 1024 * 1024,
+            storage_bytes: 0,
+            pids: 128,
+            gpu_memory_bytes: 0,
+        };
+        storage
+            .upsert_pending_container_creation(&PendingContainerCreation {
+                approval_id: approval_id.into(),
+                component_id: "controller-test".into(),
+                model_id: Some("recovered-model".into()),
+                resources,
+            })
+            .unwrap();
+
+        let controller = controller.with_storage(storage.clone());
+        controller.reconcile_managed_containers().await.unwrap();
+
+        let records = storage.list_managed_containers().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].container_id, container_id);
+        assert_eq!(records[0].model_id.as_deref(), Some("recovered-model"));
+        assert!(storage.list_pending_container_creations().unwrap().is_empty());
+        assert!(controller.has_container_lease(&records[0].container_id).unwrap());
+        assert_eq!(
+            controller
+                .inference_container_for_model("recovered-model")
+                .unwrap(),
+            Some(records[0].container_id.clone())
+        );
 
         drop(controller);
         drop(storage);
