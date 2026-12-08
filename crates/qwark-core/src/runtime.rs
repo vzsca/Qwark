@@ -2752,19 +2752,19 @@ mod tests {
                 timeout(Duration::from_secs(5), stream_two.chunk())
             )
             .map_err(|error| format!("concurrent SSE stream failed: {error}"))?;
-            first_one
+            let first_one = first_one
                 .map_err(|error| format!("first SSE stream failed: {error}"))?
                 .ok_or_else(|| {
                     "first concurrent SSE stream ended before its first chunk".to_owned()
                 })?;
-            first_two
+            let first_two = first_two
                 .map_err(|error| format!("second SSE stream failed: {error}"))?
                 .ok_or_else(|| {
                     "second concurrent SSE stream ended before its first chunk".to_owned()
                 })?;
 
             let drain_one = async {
-                let mut body = Vec::new();
+                let mut body = first_one.to_vec();
                 loop {
                     match stream_one.chunk().await {
                         Ok(Some(chunk)) => body.extend_from_slice(&chunk),
@@ -2776,7 +2776,7 @@ mod tests {
                 }
             };
             let drain_two = async {
-                let mut body = Vec::new();
+                let mut body = first_two.to_vec();
                 loop {
                     match stream_two.chunk().await {
                         Ok(Some(chunk)) => body.extend_from_slice(&chunk),
