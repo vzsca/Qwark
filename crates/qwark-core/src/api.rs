@@ -2259,6 +2259,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ui_pages_and_page_assets_are_served() {
+        use tower::ServiceExt;
+
+        let app = ui_pages::router().with_state(ApiState::new(Registry::default()));
+        for (path, page_name) in [
+            ("/dashboard", "dashboard"),
+            ("/settings", "settings"),
+            ("/library", "library"),
+            ("/skills", "skills"),
+            ("/tools", "tools"),
+            ("/health", "status"),
+            ("/signin", "signin"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            let body = axum::body::to_bytes(response.into_body(), 128 * 1024)
+                .await
+                .unwrap();
+            let html = String::from_utf8_lossy(&body);
+            if path != "/signin" {
+                assert!(
+                    html.contains(&format!("data-page=\"{page_name}\"")),
+                    "{path} did not render the expected page marker"
+                );
+            }
+        }
+
+        for path in [
+            "/pages-assets/js/pages/dashboard.js",
+            "/pages-assets/js/pages/settings.js",
+            "/pages-assets/js/pages/library.js",
+            "/pages-assets/js/pages/skills.js",
+            "/pages-assets/js/pages/tools.js",
+            "/pages-assets/js/signin.js",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert!(
+                response.headers().get(header::CONTENT_TYPE).is_some(),
+                "{path} has no content type"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn health_routes_are_available_without_an_operator_session() {
         use tower::ServiceExt;
 
