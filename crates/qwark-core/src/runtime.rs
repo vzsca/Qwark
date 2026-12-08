@@ -2673,6 +2673,76 @@ mod tests {
                 return Err("non-streaming completion returned an unexpected response".into());
             }
 
+            // Multiple independent requests must be served concurrently by the
+            // per-container proxy without sharing or corrupting their streams.
+            let concurrent_client = reqwest::Client::new();
+            let make_request = |message: &'static str| {
+                let client = concurrent_client.clone();
+                let endpoint = endpoint.clone();
+                async move {
+                    let response = client
+                        .post(format!("{endpoint}/v1/chat/completions"))
+                        .json(&serde_json::json!({
+                            "model": "fixture-model",
+                            "messages": [{"role": "user", "content": message}],
+                            "stream": false
+                        }))
+                        .send()
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    if !response.status().is_success() {
+                        return Err(format!("concurrent completion returned {}", response.status()));
+                    }
+                    let body: serde_json::Value =
+                        response.json().await.map_err(|error| error.to_string())?;
+                    if body.pointer("/choices/0/message/content")
+                        .and_then(|value| value.as_str()) != Some("Qwark fixture")
+                    {
+                        return Err("concurrent completion returned an unexpected response".to_owned());
+                    }
+                    Ok::<(), String>(())
+                }
+            };
+            tokio::try_join!(
+                make_request("concurrent request one"),
+                make_request("concurrent request two"),
+                make_request("concurrent request three")
+            )?;
+
+            // Cancelling the client side must close its dedicated exec tunnel;
+            // a subsequent request must still be served by the same proxy.
+            let mut cancelled_stream = concurrent_client
+                .post(format!("{endpoint}/v1/chat/completions"))
+                .json(&serde_json::json!({
+                    "model": "fixture-model",
+                    "messages": [{"role": "user", "content": "cancel this stream"}],
+                    "stream": true,
+                    "slow_stream": true
+                }))
+                .send()
+                .await
+                .map_err(|error| format!("unable to open client-cancellation stream: {error}"))?;
+            timeout(Duration::from_secs(5), cancelled_stream.chunk())
+                .await
+                .map_err(|_| "client-cancellation stream did not produce its first chunk".to_owned())?
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "client-cancellation stream ended before its first chunk".to_owned())?;
+            drop(cancelled_stream);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let after_cancel = concurrent_client
+                .post(format!("{endpoint}/v1/chat/completions"))
+                .json(&serde_json::json!({
+                    "model": "fixture-model",
+                    "messages": [{"role": "user", "content": "request after cancellation"}],
+                    "stream": false
+                }))
+                .send()
+                .await
+                .map_err(|error| format!("proxy failed after client cancellation: {error}"))?;
+            if !after_cancel.status().is_success() {
+                return Err(format!("request after client cancellation returned {}", after_cancel.status()));
+            }
+
             // Keep a real streaming request open while stopping the container.
             // The runtime must close the host proxy and terminate its dedicated
             // docker exec tunnel rather than leaving the client hanging.
