@@ -163,7 +163,7 @@ impl LocalAuth {
     fn clear_auth_failures(&self, failures: &mut VecDeque<i64>) -> Result<(), AuthError> {
         let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
         connection.execute("DELETE FROM local_login_failures", [])?;
-        self.clear_auth_failures(&mut failures)?;
+        failures.clear();
         Ok(())
     }
 
@@ -293,7 +293,7 @@ impl LocalAuth {
 
         let candidate = hash_password(password, &account.2);
         if account.0 != username || !constant_time_eq(&candidate, &account.3) {
-            failures.push_back(Instant::now());
+            self.record_auth_failure(&mut failures)?;
             return Err(AuthError::InvalidCredentials);
         }
 
@@ -788,6 +788,32 @@ mod tests {
                 .is_ok()
         );
         drop(auth);
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
+        let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
+    }
+
+    #[test]
+    fn login_rate_limit_survives_process_restart() {
+        let path =
+            std::env::temp_dir().join(format!("qwark-auth-{}.sqlite3", random_hex(8).unwrap()));
+        let auth = LocalAuth::open(&path).unwrap();
+        auth.register("owner", "Owner", "correct-horse-battery-staple")
+            .unwrap();
+        for _ in 0..MAX_LOGIN_FAILURES {
+            assert!(matches!(
+                auth.login("owner", "wrong-password", None),
+                Err(AuthError::InvalidCredentials)
+            ));
+        }
+        drop(auth);
+
+        let reopened = LocalAuth::open(&path).unwrap();
+        assert!(matches!(
+            reopened.login("owner", "correct-horse-battery-staple", None),
+            Err(AuthError::RateLimited)
+        ));
+        drop(reopened);
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
         let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
