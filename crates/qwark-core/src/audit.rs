@@ -130,6 +130,8 @@ pub struct AuditLog {
 
 impl AuditLog {
     /// Opens an append-only JSONL audit log. The parent directory must already exist.
+    /// On Windows, the log receives a protected owner-only DACL with system
+    /// recovery access; Unix logs retain their owner-only mode.
     /// Segments rotate automatically at 64 MiB while preserving one hash chain.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, AuditError> {
         let path = resolve_file_path(path.into())?;
