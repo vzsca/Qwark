@@ -66,29 +66,53 @@ impl RuntimeManager {
 
     /// Probes every adapter independently and atomically publishes a fresh snapshot.
     pub(crate) async fn refresh(&self) -> Vec<RuntimeInfo> {
-        let mut results = Vec::with_capacity(self.adapters.len());
-        for adapter in &self.adapters {
-            let kind = adapter.kind();
-            let result = tokio::time::timeout(PROBE_TIMEOUT, adapter.health()).await;
-            let info = match result {
-                Ok(Ok(info)) => info,
-                Ok(Err(error)) => RuntimeInfo {
-                    kind,
-                    health: RuntimeHealth::Degraded,
-                    capabilities: adapter.capabilities(),
-                    detail: Some(error.to_string()),
-                    diagnostic: Some(runtime_diagnostic(&error).into()),
-                },
-                Err(_) => RuntimeInfo {
-                    kind,
-                    health: RuntimeHealth::Degraded,
-                    capabilities: adapter.capabilities(),
-                    detail: Some("runtime health probe exceeded 3 seconds".into()),
-                    diagnostic: Some("probe_timeout".into()),
-                },
-            };
-            results.push(info);
+        let mut probes = tokio::task::JoinSet::new();
+        for (index, adapter) in self.adapters.iter().cloned().enumerate() {
+            probes.spawn(async move {
+                let kind = adapter.kind();
+                let result = tokio::time::timeout(PROBE_TIMEOUT, adapter.health()).await;
+                let info = match result {
+                    Ok(Ok(info)) => info,
+                    Ok(Err(error)) => RuntimeInfo {
+                        kind,
+                        health: RuntimeHealth::Degraded,
+                        capabilities: adapter.capabilities(),
+                        detail: Some(error.to_string()),
+                        diagnostic: Some(runtime_diagnostic(&error).into()),
+                    },
+                    Err(_) => RuntimeInfo {
+                        kind,
+                        health: RuntimeHealth::Degraded,
+                        capabilities: adapter.capabilities(),
+                        detail: Some("runtime health probe exceeded 3 seconds".into()),
+                        diagnostic: Some("probe_timeout".into()),
+                    },
+                };
+                (index, info)
+            });
         }
+
+        // JoinSet completes in response order; place each result back at its
+        // registration index so runtime selection remains deterministic.
+        let mut ordered_results = vec![None; self.adapters.len()];
+        while let Some(joined) = probes.join_next().await {
+            if let Ok((index, info)) = joined {
+                ordered_results[index] = Some(info);
+            }
+        }
+        let results: Vec<RuntimeInfo> = ordered_results
+            .into_iter()
+            .enumerate()
+            .map(|(index, info)| {
+                info.unwrap_or_else(|| RuntimeInfo {
+                    kind: self.adapters[index].kind(),
+                    health: RuntimeHealth::Degraded,
+                    capabilities: self.adapters[index].capabilities(),
+                    detail: Some("runtime health probe task failed".into()),
+                    diagnostic: Some("probe_task_failed".into()),
+                })
+            })
+            .collect();
         {
             let mut previous = self.statuses.write().await;
             for current in &results {
