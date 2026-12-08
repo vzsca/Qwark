@@ -287,7 +287,11 @@ mod tests {
         assert_eq!(statuses.len(), 2);
         assert_eq!(statuses[0].kind, RuntimeKind::Docker);
         assert_eq!(statuses[1].kind, RuntimeKind::Podman);
-        assert!(statuses.iter().all(|status| status.health == RuntimeHealth::Available));
+        assert!(
+            statuses
+                .iter()
+                .all(|status| status.health == RuntimeHealth::Available)
+        );
         assert_eq!(docker_calls.load(Ordering::Relaxed), 1);
         assert_eq!(podman_calls.load(Ordering::Relaxed), 1);
     }
