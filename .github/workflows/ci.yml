@@ -2,9 +2,9 @@ name: Rust CI
 
 on:
   push:
-    branches: [main, "fix/main-review-findings", "feature/qwark-desktop-workspace", "feature/local-account-auth", "feature/docker-inference-e2e", "feature/llama-cpp-reference-image"]
+    branches: [main, "fix/main-review-findings", "feature/qwark-desktop-workspace", "feature/local-account-auth", "feature/docker-inference-e2e", "feature/llama-cpp-reference-image", "feature/inference-stream-cancellation"]
   pull_request:
-    branches: [main, "feature/qwark-desktop-workspace", "review/main-audit-2026-12-07", "feature/docker-inference-e2e"]
+    branches: [main, "feature/qwark-desktop-workspace", "review/main-audit-2026-12-07", "feature/docker-inference-e2e", "feature/llama-cpp-reference-image"]
 
 permissions:
   contents: read
