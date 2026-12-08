@@ -397,10 +397,21 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), BackupError> {
     }
     fs::create_dir_all(destination)?;
     restrict_directory_permissions(destination)?;
+    let is_model_directory = source.file_name().is_some_and(|name| name == "models");
     for entry in fs::read_dir(source)? {
         let entry = entry?;
+        let filename = entry.file_name();
+        if is_model_directory
+            && filename
+                .to_str()
+                .is_some_and(|name| name.starts_with(".upload-") && name.ends_with(".tmp"))
+        {
+            // Multipart uploads are intentionally not catalogue entries and
+            // may still be incomplete while a backup is requested.
+            continue;
+        }
         let kind = entry.file_type()?;
-        let target = destination.join(entry.file_name());
+        let target = destination.join(filename);
         if kind.is_symlink() {
             return Err(BackupError::Invalid(
                 "symbolic links are not allowed in backups",
@@ -509,10 +520,19 @@ mod tests {
         let paths = AppPaths::under(&root).unwrap();
         let storage = crate::storage::AppStorage::open(&paths).unwrap();
         fs::write(paths.models.join("sample.gguf"), b"model-data").unwrap();
+        fs::write(paths.models.join(".upload-interrupted.tmp"), b"partial-upload").unwrap();
         fs::write(paths.logs.join("audit.jsonl"), b"event").unwrap();
         let manager = BackupManager::new(paths.clone());
         let backup = manager.create().unwrap();
         assert_eq!(manager.verify(&backup.id).unwrap().files, 3);
+        assert!(
+            !paths
+                .root
+                .join("backups")
+                .join(&backup.id)
+                .join("models/.upload-interrupted.tmp")
+                .exists()
+        );
         drop(storage);
 
         fs::write(paths.models.join("sample.gguf"), b"changed").unwrap();
