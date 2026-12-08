@@ -1567,24 +1567,18 @@ impl DockerRuntime {
                     "inference container is missing HostConfig".into(),
                 )
             })?;
-            let no_published_ports = host
-                .get("PortBindings")
-                .is_none_or(|bindings| {
-                    bindings.is_null()
-                        || bindings
-                            .as_object()
-                            .is_some_and(|bindings| bindings.is_empty())
-                });
-            let no_network = host
-                .get("NetworkMode")
-                .and_then(serde_json::Value::as_str)
+            let no_published_ports = host.get("PortBindings").is_none_or(|bindings| {
+                bindings.is_null()
+                    || bindings
+                        .as_object()
+                        .is_some_and(|bindings| bindings.is_empty())
+            });
+            let no_network = host.get("NetworkMode").and_then(serde_json::Value::as_str)
                 == Some("none")
                 && container
                     .pointer("/NetworkSettings/Networks")
                     .and_then(serde_json::Value::as_object)
-                    .is_some_and(|networks| {
-                        networks.len() == 1 && networks.contains_key("none")
-                    });
+                    .is_some_and(|networks| networks.len() == 1 && networks.contains_key("none"));
             if !no_published_ports || !no_network {
                 return Err(RuntimeError::InvalidContainerSpec(
                     "exec-stdio inference container must have no published ports and network mode none"
@@ -1632,8 +1626,7 @@ impl DockerRuntime {
         Self::require_container_permission(permissions)?;
         self.verify_owner(id, component_id).await?;
         let transport = self.inference_container_transport(id).await?;
-        if let Some(InferenceContainerTransport::LegacyNetwork { approval_id, .. }) = &transport
-        {
+        if let Some(InferenceContainerTransport::LegacyNetwork { approval_id, .. }) = &transport {
             self.require_secure_inference_engine().await?;
             self.verify_inference_network(component_id, approval_id)
                 .await?;
