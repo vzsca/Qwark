@@ -118,9 +118,13 @@ pub fn is_orphaned_network_inspect_json(
         .map_err(|error| InferenceNetworkError::InvalidJson(error.to_string()))?;
     let containers = documents[0]
         .get("Containers")
-        .and_then(Value::as_object)
         .ok_or(InferenceNetworkError::InvalidAttachments)?;
-    Ok(containers.is_empty())
+    match containers {
+        // Docker Engine may serialize an empty attachment collection as null.
+        Value::Null => Ok(true),
+        Value::Object(containers) => Ok(containers.is_empty()),
+        _ => Err(InferenceNetworkError::InvalidAttachments),
+    }
 }
 
 /// Fail closed on Docker Engine versions affected by localhost port publishing
@@ -252,6 +256,21 @@ mod tests {
         });
         assert!(
             !is_orphaned_network_inspect_json(
+                &network.to_string(),
+                &network_name(APPROVAL).unwrap(),
+                COMPONENT,
+                APPROVAL
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn treats_docker_null_attachment_collection_as_empty() {
+        let mut network: Value = serde_json::from_str(&inspect_network()).unwrap();
+        network[0]["Containers"] = Value::Null;
+        assert!(
+            is_orphaned_network_inspect_json(
                 &network.to_string(),
                 &network_name(APPROVAL).unwrap(),
                 COMPONENT,
