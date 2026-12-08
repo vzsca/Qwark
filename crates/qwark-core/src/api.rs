@@ -1983,6 +1983,30 @@ mod tests {
         let status_json: serde_json::Value = serde_json::from_slice(&status_body).unwrap();
         assert!(status_json["setup_required"].as_bool().unwrap());
 
+        let bootstrap_token = auth.bootstrap_token_for_terminal().unwrap().unwrap();
+        let missing_token = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/register")
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "username": "test-owner",
+                            "display_name": "Test Owner",
+                            "password": "correct-horse-battery-staple",
+                            "bootstrap_token": bootstrap_token
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_token.status(), StatusCode::UNAUTHORIZED);
+
         let registration = app
             .clone()
             .oneshot(
