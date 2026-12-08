@@ -92,8 +92,8 @@ impl RuntimeManager {
             });
         }
 
-        // JoinSet completes in response order; place each result back at its
-        // registration index so runtime selection remains deterministic.
+        // JoinSet yields tasks in completion order; restore registration order
+        // so runtime selection remains deterministic.
         let mut ordered_results = vec![None; self.adapters.len()];
         while let Some(joined) = probes.join_next().await {
             if let Ok((index, info)) = joined {
