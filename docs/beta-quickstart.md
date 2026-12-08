@@ -50,14 +50,27 @@ The API is bound to loopback. Do not expose it through a LAN address, reverse pr
 
 ## Inference availability
 
-The repository does not yet publish a maintained reference inference image. The example runtime configuration therefore does not contain a usable image digest. See the [inference image contract](inference-image-contract.md) for the exact requirements a future reference image must meet.
+The repository contains a candidate CPU inference image recipe and a workflow for publishing it to GHCR, but it does not yet provide a published, release-validated image digest. The example runtime configuration therefore leaves inference disabled. See the [inference image contract](inference-image-contract.md) and the [CPU image README](../images/llama-cpp/README.md) for the validation scope and current status.
 
-The inference container expects an image pinned by SHA-256 that implements the Qwark inference image contract:
+When a maintained image has been published and validated, inference is enabled through the trusted Core runtime configuration file, `qwark-runtime.json` (by default in the current working directory). Set its `inference_image` field to the exact immutable reference emitted by the image publication workflow's run summary:
 
-- listens on `0.0.0.0:8080` inside the container;
-- serves `/health`;
-- implements the OpenAI-compatible streaming endpoint `/v1/chat/completions`;
-- loads the single model file at the path supplied in `QWARK_MODEL_PATH`.
+```json
+{
+  "inference_image": "ghcr.io/vzsca/qwark/qwark-llama-cpp-cpu@sha256:REPLACE_WITH_64_HEX_DIGEST"
+}
+```
+
+Replace the example suffix with the complete 64-character SHA-256 digest. The placeholder above is illustrative and is not a usable image reference. Mutable tags such as `:latest` are rejected. The config file is trusted operator configuration; do not let an untrusted component or browser request choose the image. Set `QWARK_RUNTIME_CONFIG` to an absolute path if the file is stored elsewhere.
+
+The managed inference image must implement the Qwark image contract:
+
+- listens on `127.0.0.1:8080` inside the container;
+- serves `GET /health` only when the model is ready;
+- implements the OpenAI-compatible streaming endpoint `POST /v1/chat/completions`;
+- loads the single read-only model file at the path supplied in `QWARK_MODEL_PATH`;
+- includes the fixed `/qwark-stdio-proxy` helper required by Qwark's isolated transport.
+
+Qwark runs the inference container without an external network interface or published ports and reaches it through a Core-owned host proxy bound to loopback. Do not weaken these restrictions to accommodate an image.
 
 Do not use an arbitrary third-party image as a substitute. Until Qwark publishes and validates a reference image and its digest, model import/catalogue functionality must not be interpreted as a guarantee that inference can be started.
 
