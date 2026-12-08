@@ -2,37 +2,57 @@
 
 ## Decision
 
-The Core must not connect to a container IP address directly. Docker Desktop uses a VM boundary on Windows and macOS, so container addresses are not a portable host-side API. The Core instead uses a Docker-managed host-loopback publication and derives the assigned port from a verified post-start inspect result.
+Inference containers run with Docker network mode `none`. They have only their own loopback interface, no external network interface and no published host ports. The inference server listens on `127.0.0.1:8080` inside the container.
 
-The intended transport is:
+The Core communicates through a small, fixed stdio helper included in the immutable inference image. The helper connects to the server's container-local loopback socket and forwards bytes between that TCP connection and stdin/stdout. Core creates a random host-side TCP listener bound exclusively to `127.0.0.1`; each accepted connection starts a non-interactive Docker exec session:
 
-1. Core creates a dedicated, application-owned Docker bridge network with `--internal` and IPv4 gateway mode `nat`.
-2. Core verifies the network's driver, internal flag, NAT gateway option and ownership labels before attaching a workload. The `--internal` flag blocks ordinary external-network connectivity; NAT gateway mode is required for Docker to establish the explicitly loopback-bound host-port publication.
-3. The inference container publishes only its fixed internal TCP service port, `8080/tcp`, to an ephemeral host port explicitly bound to `127.0.0.1`.
-4. The inference server listens on `0.0.0.0:8080` inside the container. This is necessary because the container's loopback interface is not the Docker bridge interface.
-5. The Core starts the container only through the existing approval-controlled lifecycle path, then inspects it again.
-6. Core accepts the endpoint only when both `HostConfig.PortBindings` and `NetworkSettings.Ports` contain exactly one mapping, `8080/tcp`, with `HostIp=127.0.0.1` and the same valid, non-zero ephemeral host port.
-7. The existing HTTP backend connects to `http://127.0.0.1:<assigned-port>`. It rejects non-loopback endpoints, disables environment proxies and refuses redirects.
+```text
+LocalOpenAiBackend
+      |
+      | HTTP to 127.0.0.1:<ephemeral>
+      v
+Core loopback TCP proxy
+      |
+      | docker exec -i --user=65532:65532 <container> /qwark-stdio-proxy
+      v
+Image stdio helper
+      |
+      | TCP to 127.0.0.1:8080 (container namespace)
+      v
+Inference HTTP server
+```
+
+The Core does not use a container IP, Docker bridge, host networking, published port or arbitrary shell command. The proxy listener and active exec sessions are owned by the Docker runtime adapter and are shut down when the container stops or is removed.
+
+## Lifecycle
+
+1. Core creates a stopped inference container with `--network=none`, no published ports, the fixed `qwark.transport=exec-stdio` label and the existing restrictive security profile.
+2. Core inspects the created container and rejects it unless the network mode is exactly `none`, the Docker network attachment is only `none`, and `HostConfig.PortBindings` is absent, null or empty.
+3. On an approved start, Core starts the container and binds a random TCP listener to `127.0.0.1`.
+4. Each accepted local connection launches the fixed Docker exec helper as UID/GID `65532:65532`. The helper forwards bytes only to the inference server's container-local loopback port.
+5. The Core polls `GET /health` through that same loopback tunnel. Only after readiness succeeds does the controller register the endpoint for chat.
+6. The existing HTTP backend sends OpenAI-compatible chat requests through the proxy. It continues to enforce loopback-only URLs, disable environment proxies and refuse redirects.
+7. On stop or removal, Core closes the host listener, signals active tunnel tasks to terminate their Docker exec processes, and then performs the approved container lifecycle operation.
 
 ## Security properties
 
-- No host networking.
-- No wildcard host bind (`0.0.0.0` or `::`).
-- No fixed host port; Docker allocates one to avoid collisions.
-- No other published ports.
-- No container IP address is trusted or exposed to the UI.
-- An internal bridge network prevents ordinary external network connectivity.
-- The internal network has a host-side bridge gateway in NAT mode. The inference workload may reach host services listening on that gateway address; the Core API and other privileged local endpoints must therefore remain bound to loopback and must not listen on the Docker bridge or wildcard interfaces.
-- The Core reaches the inference service through the explicitly published host-loopback port. Docker's `isolated` gateway mode is not used because Docker disables the host-port NAT mapping in that mode, leaving `NetworkSettings.Ports` null even when `HostConfig.PortBindings` contains a requested mapping.
-- Only the selected catalogue GGUF file is mounted read-only at `/model.gguf`; the image receives `QWARK_MODEL_PATH=/model.gguf` and does not receive the full model directory.
-- The Core does not infer a port from image metadata, logs or an unverified API response.
+- Docker network mode `none`: no external interface, route, bridge gateway or container egress.
+- No Docker port publication and no dependency on Docker's internal-network port-mapping behavior.
+- The inference server listens only on container loopback; the helper is the only supported path to it.
+- The host-side proxy binds only to `127.0.0.1` on an ephemeral port.
+- Docker exec uses a validated full container ID, the inspected local Docker endpoint, a fixed helper path and UID/GID `65532:65532`. It never invokes a shell or accepts a caller-controlled command.
+- No Docker socket, host networking, wildcard bind, LAN-facing endpoint or container IP is exposed to the UI.
+- The image receives only the selected GGUF file, mounted read-only at `/model.gguf`, and `QWARK_MODEL_PATH=/model.gguf`.
+- The helper must not resolve DNS or connect to any address other than `127.0.0.1:8080` inside its own container namespace.
 
-Docker documents that loopback-bound published ports are host-only, and that internal networks block traffic to and from other networks while still allowing host-to-container communication. Docker also documents a localhost-published-port exposure issue on Engine versions older than 28.0.0 for peers on the same layer-2 segment. The lifecycle implementation must therefore enforce Docker Engine 28.3.3 or newer before enabling this transport, rather than assuming loopback publication is equally safe on older daemons.
+The local HTTP proxy is a host-local interface, not an authentication boundary between processes running under the same OS user. It is not returned to browser code or component-controlled input; the controller stores it only for the lifetime of the approved managed container.
+
+## Legacy network cleanup
+
+Older Qwark builds created per-approval internal Docker bridge networks and published a loopback port. The runtime retains strict, fail-closed cleanup for empty legacy networks left behind by interrupted operations. New inference containers do not create or attach to those networks. Cleanup still requires exact Qwark ownership/policy labels and an explicit empty attachment map; foreign, malformed, attached or uninspectable networks are left untouched.
 
 ## Implementation status
 
-The Docker adapter now creates a per-approval internal bridge network in NAT gateway mode, verifies its effective configuration and ownership labels, attaches the stopped inference container, and reserves only `127.0.0.1::8080/tcp`. On approved start it requires Docker Engine 28.3.3 or newer, revalidates the network, starts the container, then derives the endpoint only after verifying the effective port mapping and exclusive network attachment. On approved removal it removes the container and then attempts to remove the now-unattached owned network.
+The Docker adapter now builds the networkless container profile and the Core-side exec-stdio proxy. The image contract requires the fixed `/qwark-stdio-proxy` helper and a loopback-only inference server. A real-Docker Linux CI fixture exercises container creation, effective security-profile inspection, readiness, streaming and non-streaming chat, restart, stop, proxy shutdown and removal.
 
-`inference_transport::endpoint_from_inspect_json_for_network` is the fail-closed post-start validation path. The Docker adapter now returns the verified endpoint to the Core controller. The controller keeps it in an in-memory container-to-endpoint registry and maps the selected model to its managed container; it clears the endpoint after a successful stop or removal. This registry is not persisted across Core restarts. `ManagedLocalOpenAiBackend` resolves the selected model's active endpoint through the controller, reuses a loopback-only HTTP client, and forwards OpenAI-compatible SSE tokens through the authenticated conversation API. The API returns a request ID and supports explicit cancellation; dropping the SSE receiver also cancels the upstream request. After endpoint verification, the Core polls the server's `/health` endpoint for up to five minutes using a loopback-only HTTP client with proxies and redirects disabled and a strict overall deadline. A failed readiness probe causes the Core to stop the container and fail the start operation. The selected image must honor `QWARK_MODEL_PATH` (currently `/model.gguf`), load that single read-only GGUF file, listen on `0.0.0.0:8080`, and expose the expected OpenAI-compatible API. This image contract and the health endpoint behavior are not yet verified by a maintained reference image or an end-to-end Docker test.
-
-A live Docker integration test is required to validate that internal NAT bridge publication behaves consistently on Linux, Docker Desktop for Windows, and Docker Desktop for macOS. The tradeoff is explicit: the container can reach host services exposed on the bridge gateway, so Core and administrative APIs must remain loopback-only. Cleanup after daemon crashes can still leave orphaned resources; startup reconciliation is not implemented.
+The fixture is not a production model engine. A maintained immutable reference image, real GGUF loading, inference quality/performance, cancellation under load and Windows Docker Desktop behavior remain release gates. The controller does not persist proxy endpoints across Core restarts; an approved start creates a fresh listener and tunnel.
