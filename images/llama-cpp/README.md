@@ -41,3 +41,16 @@ Docker CI uses `SmolLM2-135M-Instruct-Q4_K_M.gguf` from [unsloth/SmolLM2-135M-In
 ## Validation status
 
 The Docker fixture suite validates Qwark's container security and stdio transport using a tiny HTTP fixture. The real-GGUF Docker integration test also passes in CI, covering model loading, non-streaming and streaming chat, restart, stop and removal. The recipe is not yet a published image and no production digest is claimed; cancellation under load and other supported host/runtime combinations remain to be validated before release.
+
+
+## Release publication
+
+The `.github/workflows/publish-inference-image.yml` workflow publishes this image when a supported version tag is pushed. It:
+
+- verifies that the tagged commit is reachable from `main`;
+- builds only the supported `linux/amd64` CPU image;
+- publishes a version tag and a source-commit tag to GHCR;
+- enables BuildKit provenance and SBOM generation;
+- verifies the pushed manifest and prints its immutable `@sha256:` reference in the workflow summary.
+
+The version and source-commit tags are convenient discovery labels, not security pins. Copy the digest reference from the successful workflow summary into trusted runtime configuration only after reviewing the release image. The workflow does not modify runtime configuration or publish an image from ordinary branch pushes.
