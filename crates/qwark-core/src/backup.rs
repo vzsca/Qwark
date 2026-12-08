@@ -11,7 +11,10 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::{process_lock::{AppProcessLock, ProcessLockError}, storage::AppPaths};
+use crate::{
+    process_lock::{AppProcessLock, ProcessLockError},
+    storage::AppPaths,
+};
 
 const BACKUP_FORMAT_VERSION: u32 = 1;
 
