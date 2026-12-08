@@ -380,7 +380,8 @@ impl LocalAuth {
         )?;
         transaction.execute("DELETE FROM local_recovery_codes", [])?;
         transaction.commit()?;
-        self.clear_auth_failures(&mut failures)?;
+        connection.execute("DELETE FROM local_login_failures", [])?;
+        failures.clear();
         drop(failures);
         Ok((
             totp::encode_secret(&secret),
@@ -444,7 +445,8 @@ impl LocalAuth {
         }
         transaction.execute("UPDATE local_totp SET enabled=1 WHERE singleton=1", [])?;
         transaction.commit()?;
-        self.clear_auth_failures(&mut failures)?;
+        connection.execute("DELETE FROM local_login_failures", [])?;
+        failures.clear();
         drop(failures);
         Ok(recovery_codes)
     }
@@ -489,7 +491,8 @@ impl LocalAuth {
         transaction.execute("DELETE FROM local_recovery_codes", [])?;
         transaction.execute("DELETE FROM local_sessions", [])?;
         transaction.commit()?;
-        self.clear_auth_failures(&mut failures)?;
+        connection.execute("DELETE FROM local_login_failures", [])?;
+        failures.clear();
         drop(failures);
         Ok(())
     }
