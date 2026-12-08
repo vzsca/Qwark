@@ -2754,17 +2754,23 @@ mod tests {
             .map_err(|error| format!("concurrent SSE stream failed: {error}"))?;
             first_one
                 .map_err(|error| format!("first SSE stream failed: {error}"))?
-                .ok_or_else(|| "first concurrent SSE stream ended before its first chunk".to_owned())?;
+                .ok_or_else(|| {
+                    "first concurrent SSE stream ended before its first chunk".to_owned()
+                })?;
             first_two
                 .map_err(|error| format!("second SSE stream failed: {error}"))?
-                .ok_or_else(|| "second concurrent SSE stream ended before its first chunk".to_owned())?;
+                .ok_or_else(|| {
+                    "second concurrent SSE stream ended before its first chunk".to_owned()
+                })?;
 
             let drain_one = async {
                 loop {
                     match stream_one.chunk().await {
                         Ok(Some(_)) => continue,
                         Ok(None) => return Ok::<(), String>(()),
-                        Err(error) => return Err(format!("first concurrent SSE stream failed: {error}")),
+                        Err(error) => {
+                            return Err(format!("first concurrent SSE stream failed: {error}"));
+                        }
                     }
                 }
             };
@@ -2773,13 +2779,17 @@ mod tests {
                     match stream_two.chunk().await {
                         Ok(Some(_)) => continue,
                         Ok(None) => return Ok::<(), String>(()),
-                        Err(error) => return Err(format!("second concurrent SSE stream failed: {error}")),
+                        Err(error) => {
+                            return Err(format!("second concurrent SSE stream failed: {error}"));
+                        }
                     }
                 }
             };
-            timeout(Duration::from_secs(12), tokio::try_join!(drain_one, drain_two))
-                .await
-                .map_err(|_| "concurrent SSE streams did not finish within 12 seconds".to_owned())??;
+            timeout(Duration::from_secs(12), async {
+                tokio::try_join!(drain_one, drain_two)
+            })
+            .await
+            .map_err(|_| "concurrent SSE streams did not finish within 12 seconds".to_owned())??;
 
             // Cancelling the client side must close its dedicated exec tunnel;
             // a subsequent request must still be served by the same proxy.
