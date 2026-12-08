@@ -2724,6 +2724,172 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn docker_integration_runs_real_gguf_with_reference_image() {
+        if std::env::var("QWARK_DOCKER_REFERENCE_INTEGRATION").as_deref() != Ok("1") {
+            return;
+        }
+
+        use crate::manifest::Permission;
+        use crate::permission::PermissionSet;
+
+        let image = std::env::var("QWARK_DOCKER_REFERENCE_IMAGE")
+            .expect("reference inference image digest must be configured");
+        let model_file = std::env::var("QWARK_DOCKER_REFERENCE_MODEL")
+            .expect("pinned GGUF test model path must be configured");
+        let model_file = std::fs::canonicalize(model_file).unwrap();
+        let metadata = std::fs::metadata(&model_file).unwrap();
+        assert!(metadata.len() > 24, "test GGUF model must not be empty");
+
+        let runtime = DockerRuntime::default();
+        let mut permissions = PermissionSet::default();
+        permissions.grant(Permission::ContainerManagement);
+
+        let mut profile = inference_profile();
+        profile.image = image;
+        let approval_id = format!("ap-{}", uuid::Uuid::new_v4().simple());
+        let component_id = "qwark-reference-ci";
+        let container_id = runtime
+            .create_inference_container(
+                &profile,
+                &model_file,
+                &permissions,
+                component_id,
+                &approval_id,
+            )
+            .await
+            .unwrap();
+
+        let exercise: Result<(), String> = async {
+            let endpoint = match runtime
+                .start_container(&container_id, &permissions, component_id)
+                .await
+            {
+                Ok(Some(endpoint)) => endpoint,
+                Ok(None) => return Err("reference inference start returned no endpoint".into()),
+                Err(error) => {
+                    let logs = runtime
+                        .run(&["logs".into(), container_id.clone()])
+                        .await
+                        .unwrap_or_default();
+                    return Err(format!("{error}; reference container logs: {logs}"));
+                }
+            };
+            if !endpoint.starts_with("http://127.0.0.1:") {
+                return Err("reference inference endpoint was not bound to host loopback".into());
+            }
+
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(60))
+                .build()
+                .map_err(|error| error.to_string())?;
+            let response = client
+                .post(format!("{endpoint}/v1/chat/completions"))
+                .json(&serde_json::json!({
+                    "model": "qwark-reference",
+                    "messages": [{"role": "user", "content": "Reply with a short greeting."}],
+                    "max_tokens": 8,
+                    "temperature": 0.0,
+                    "stream": false
+                }))
+                .send()
+                .await
+                .map_err(|error| error.to_string())?;
+            let status = response.status();
+            let body = response.text().await.map_err(|error| error.to_string())?;
+            if !status.is_success() {
+                return Err(format!("real GGUF chat returned {status}: {body}"));
+            }
+            let response: serde_json::Value =
+                serde_json::from_str(&body).map_err(|error| format!("{error}: {body}"))?;
+            if response
+                .pointer("/choices/0/message/content")
+                .and_then(serde_json::Value::as_str)
+                .is_none()
+            {
+                return Err(format!("real GGUF chat response omitted message content: {body}"));
+            }
+
+            let response = client
+                .post(format!("{endpoint}/v1/chat/completions"))
+                .json(&serde_json::json!({
+                    "model": "qwark-reference",
+                    "messages": [{"role": "user", "content": "Continue briefly."}],
+                    "max_tokens": 8,
+                    "temperature": 0.0,
+                    "stream": true
+                }))
+                .send()
+                .await
+                .map_err(|error| error.to_string())?;
+            let status = response.status();
+            let stream = response.text().await.map_err(|error| error.to_string())?;
+            if !status.is_success() || !stream.contains("[DONE]") {
+                return Err(format!("real GGUF streaming failed ({status}): {stream}"));
+            }
+
+            runtime
+                .stop_container(&container_id, &permissions, component_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            if client
+                .get(format!("{endpoint}/health"))
+                .send()
+                .await
+                .is_ok_and(|response| response.status().is_success())
+            {
+                return Err("reference inference proxy remained reachable after stop".into());
+            }
+
+            let restarted_endpoint = runtime
+                .start_container(&container_id, &permissions, component_id)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "restarted reference inference returned no endpoint".to_owned())?;
+            let health = client
+                .get(format!("{restarted_endpoint}/health"))
+                .send()
+                .await
+                .map_err(|error| error.to_string())?;
+            if !health.status().is_success() {
+                return Err(format!(
+                    "restarted reference inference readiness returned {}",
+                    health.status()
+                ));
+            }
+            Ok(())
+        }
+        .await;
+
+        let _ = runtime
+            .stop_container(&container_id, &permissions, component_id)
+            .await;
+        let cleanup = runtime
+            .remove_container(&container_id, &permissions, component_id)
+            .await;
+
+        assert!(
+            exercise.is_ok(),
+            "real GGUF reference inference failed: {exercise:?}"
+        );
+        assert!(
+            cleanup.is_ok(),
+            "reference inference cleanup failed: {cleanup:?}"
+        );
+        assert!(
+            runtime
+                .run(&[
+                    "inspect".into(),
+                    "--type=container".into(),
+                    container_id.clone()
+                ])
+                .await
+                .is_err(),
+            "the reference inference container should have been removed"
+        );
+    }
+
     #[test]
     fn rejects_invalid_names_and_oversized_commands() {
         let mut value = spec();
