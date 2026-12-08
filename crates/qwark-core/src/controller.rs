@@ -482,7 +482,9 @@ impl RuntimeController {
             if let Err(release_error) = self.resources.release(&lease.id) {
                 tracing::error!(component = %component_id, error = %release_error, "Failed to release resource reservation after pending-create persistence failure");
             }
-            let _ = self.audit_execution_result(&approved, "create_container", "failure").await;
+            let _ = self
+                .audit_execution_result(&approved, "create_container", "failure")
+                .await;
             return Err(error);
         }
 
@@ -613,7 +615,9 @@ impl RuntimeController {
             if let Err(release_error) = self.resources.release(&lease.id) {
                 tracing::error!(component = %component_id, error = %release_error, "Failed to release inference resource reservation after pending-create persistence failure");
             }
-            let _ = self.audit_execution_result(&approved, "create_inference_container", "failure").await;
+            let _ = self
+                .audit_execution_result(&approved, "create_inference_container", "failure")
+                .await;
             return Err(error);
         }
 
@@ -1363,10 +1367,9 @@ mod tests {
             .unwrap()
             .insert(approval_id.into(), container_id.clone());
 
-        let paths = crate::storage::AppPaths::under(
-            path("pending-create-recovery").with_extension("data"),
-        )
-        .unwrap();
+        let paths =
+            crate::storage::AppPaths::under(path("pending-create-recovery").with_extension("data"))
+                .unwrap();
         let storage = AppStorage::open(&paths).unwrap();
         let resources = crate::resource_manager::ResourceVector {
             cpu_millis: 1_000,
@@ -1391,8 +1394,17 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].container_id, container_id);
         assert_eq!(records[0].model_id.as_deref(), Some("recovered-model"));
-        assert!(storage.list_pending_container_creations().unwrap().is_empty());
-        assert!(controller.has_container_lease(&records[0].container_id).unwrap());
+        assert!(
+            storage
+                .list_pending_container_creations()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            controller
+                .has_container_lease(&records[0].container_id)
+                .unwrap()
+        );
         assert_eq!(
             controller
                 .inference_container_for_model("recovered-model")
