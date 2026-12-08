@@ -27,7 +27,7 @@ export function renderConversations() {
 function renderNav() {
   document.querySelectorAll("a.nav-item[data-link]").forEach(a => {
     const isNew = a.id === "new-chat";
-    a.classList.toggle("active", a.dataset.link === activePage && (activePage !== "chat" || (isNew && !activeChat)));
+    a.classList.toggle("active", a.dataset.link === activePage && (activePage !== "chat" || (isNew && !activeChat())));
   });
 }
 
