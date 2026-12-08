@@ -12,7 +12,7 @@ RUN apt-get update \
         ca-certificates \
         cmake \
         git \
-        libgomp1 \
+        libgomp-13-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
