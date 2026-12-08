@@ -2916,6 +2916,75 @@ mod tests {
                 ));
             }
 
+            // Exercise client-side cancellation against the real llama.cpp
+            // server. A long generation is opened, one SSE chunk is consumed,
+            // then the response is dropped to close its dedicated exec tunnel.
+            let mut cancelled_response = client
+                .post(format!("{endpoint}/v1/chat/completions"))
+                .header(reqwest::header::CONNECTION, "close")
+                .json(&serde_json::json!({
+                    "model": "qwark-reference",
+                    "messages": [{
+                        "role": "user",
+                        "content": "Write a detailed explanation of how operating systems schedule processes, covering context switches, fairness, priorities, and concurrency."
+                    }],
+                    "max_tokens": 256,
+                    "temperature": 0.0,
+                    "stream": true
+                }))
+                .send()
+                .await
+                .map_err(|error| format!("unable to open real GGUF cancellation stream: {error}"))?;
+            if !cancelled_response.status().is_success() {
+                return Err(format!(
+                    "real GGUF cancellation stream returned {}",
+                    cancelled_response.status()
+                ));
+            }
+            let first_chunk = timeout(Duration::from_secs(30), cancelled_response.chunk())
+                .await
+                .map_err(|_| "real GGUF cancellation stream produced no first chunk within 30 seconds".to_owned())?
+                .map_err(|error| format!("reading first real GGUF cancellation chunk failed: {error}"))?
+                .ok_or_else(|| "real GGUF cancellation stream ended before its first chunk".to_owned())?;
+            if first_chunk.is_empty() {
+                return Err("real GGUF cancellation stream returned an empty first chunk".into());
+            }
+            drop(cancelled_response);
+            tokio::time::sleep(Duration::from_millis(250)).await;
+
+            // Cancellation must not poison the server or its proxy: a fresh
+            // completion must still succeed on the same running container.
+            let recovery = client
+                .post(format!("{endpoint}/v1/chat/completions"))
+                .header(reqwest::header::CONNECTION, "close")
+                .json(&serde_json::json!({
+                    "model": "qwark-reference",
+                    "messages": [{"role": "user", "content": "Reply with one short word."}],
+                    "max_tokens": 8,
+                    "temperature": 0.0,
+                    "stream": false
+                }))
+                .send()
+                .await
+                .map_err(|error| format!("real GGUF request failed after cancellation: {error}"))?;
+            if !recovery.status().is_success() {
+                let body = recovery.text().await.unwrap_or_default();
+                return Err(format!("real GGUF recovery request returned an error: {body}"));
+            }
+            let recovery_body: serde_json::Value = recovery
+                .json()
+                .await
+                .map_err(|error| format!("invalid real GGUF recovery response: {error}"))?;
+            if recovery_body
+                .pointer("/choices/0/message/content")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(str::is_empty)
+            {
+                return Err(format!(
+                    "real GGUF recovery response omitted content: {recovery_body}"
+                ));
+            }
+
             runtime
                 .stop_container(&container_id, &permissions, component_id)
                 .await
