@@ -414,12 +414,7 @@ impl ModelManager {
     pub fn cleanup_stale_deletions(&self) -> Result<usize, ModelManagerError> {
         let _data_lock = AppDataLock::acquire(&self.paths.root)?;
         let root = self.model_mount_path()?;
-        let catalogued = self
-            .storage
-            .list_models()?
-            .into_iter()
-            .map(|model| model.id)
-            .collect::<Vec<_>>();
+        let catalogued = self.storage.list_models()?;
         let mut recovered = 0;
 
         for entry in fs::read_dir(&root)? {
@@ -448,29 +443,58 @@ impl ModelManager {
             if !file_type.is_file() || file_type.is_symlink() {
                 continue;
             }
-            let mut options = OpenOptions::new();
-            options.read(true);
-            configure_no_follow(&mut options);
-            let file = options.open(&path)?;
-            validate_regular_file(&file)?;
-            drop(file);
 
             let original = root.join(format!("{model_id}.gguf"));
-            if catalogued.iter().any(|id| id == model_id) {
-                match fs::symlink_metadata(&original) {
+            if let Some(model) = catalogued.iter().find(|model| model.id == model_id) {
+                let restore_quarantine = match fs::symlink_metadata(&original) {
                     Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
-                        fs::remove_file(&path)?;
+                        false
                     }
                     Ok(_) => {
                         return Err(ModelManagerError::InvalidInput(
                             "cannot recover model removal because the original path is not a regular file",
                         ));
                     }
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        fs::rename(&path, &original)?;
-                        recovered += 1;
-                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => true,
                     Err(error) => return Err(error.into()),
+                };
+                let candidate = if restore_quarantine { &path } else { &original };
+                let mut options = OpenOptions::new();
+                options.read(true);
+                configure_no_follow(&mut options);
+                let mut file = options.open(candidate)?;
+                let metadata = validate_regular_file(&file)?;
+                if metadata.len() != model.size_bytes {
+                    return Err(ModelManagerError::InvalidInput(
+                        "model removal recovery file size does not match its catalogue record",
+                    ));
+                }
+                let expected_hash = model.sha256.as_deref().ok_or(
+                    ModelManagerError::InvalidInput(
+                        "model catalogue record has no SHA-256 digest",
+                    ),
+                )?;
+                let mut hasher = Sha256::new();
+                let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
+                loop {
+                    let read = file.read(&mut buffer)?;
+                    if read == 0 {
+                        break;
+                    }
+                    hasher.update(&buffer[..read]);
+                }
+                if format!("{:x}", hasher.finalize()) != expected_hash {
+                    return Err(ModelManagerError::InvalidInput(
+                        "model removal recovery file SHA-256 does not match its catalogue record",
+                    ));
+                }
+                drop(file);
+
+                if restore_quarantine {
+                    fs::rename(&path, &original)?;
+                    recovered += 1;
+                } else {
+                    fs::remove_file(&path)?;
                 }
             } else {
                 fs::remove_file(&path)?;
