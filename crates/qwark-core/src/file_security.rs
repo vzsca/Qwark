@@ -95,11 +95,21 @@ fn apply_windows_private_acl(path: &std::path::Path, sddl: &str) -> io::Result<(
             security_descriptor: *mut *mut c_void,
             security_descriptor_size: *mut u32,
         ) -> i32;
-        fn SetFileSecurityW(
-            file_name: *const u16,
-            security_information: u32,
+        fn GetSecurityDescriptorDacl(
             security_descriptor: *mut c_void,
+            dacl_present: *mut i32,
+            dacl: *mut *mut c_void,
+            dacl_defaulted: *mut i32,
         ) -> i32;
+        fn SetNamedSecurityInfoW(
+            object_name: *mut u16,
+            object_type: u32,
+            security_information: u32,
+            owner: *mut c_void,
+            group: *mut c_void,
+            dacl: *mut c_void,
+            sacl: *mut c_void,
+        ) -> u32;
     }
 
     #[link(name = "kernel32")]
@@ -125,19 +135,41 @@ fn apply_windows_private_acl(path: &std::path::Path, sddl: &str) -> io::Result<(
         return Err(io::Error::last_os_error());
     }
 
-    // SAFETY: the descriptor was allocated by the Windows conversion API and
-    // remains alive until SetFileSecurityW returns.
-    let applied = unsafe {
-        SetFileSecurityW(
-            path_wide.as_ptr(),
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+    let mut dacl_present = 0_i32;
+    let mut dacl_defaulted = 0_i32;
+    let mut dacl = ptr::null_mut();
+    // SAFETY: descriptor is valid and all output pointers refer to initialized locals.
+    let extracted = unsafe {
+        GetSecurityDescriptorDacl(
             descriptor,
+            &mut dacl_present,
+            &mut dacl,
+            &mut dacl_defaulted,
+        )
+    };
+    if extracted == 0 || dacl_present == 0 || dacl.is_null() {
+        // SAFETY: descriptor was allocated by the conversion API.
+        unsafe { LocalFree(descriptor); }
+        return Err(io::Error::last_os_error());
+    }
+
+    // SetNamedSecurityInfoW explicitly supports PROTECTED_DACL_SECURITY_INFORMATION.
+    // SAFETY: the path is NUL-terminated and the DACL remains alive with descriptor.
+    let applied = unsafe {
+        SetNamedSecurityInfoW(
+            path_wide.as_ptr() as *mut u16,
+            1, // SE_FILE_OBJECT
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            dacl,
+            ptr::null_mut(),
         )
     };
     let result = if applied == 0 {
-        Err(io::Error::last_os_error())
-    } else {
         Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(applied as i32))
     };
 
     // SAFETY: LocalFree releases the descriptor returned by the conversion API.
