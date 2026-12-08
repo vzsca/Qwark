@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = "Stop"
 $Binary = (Resolve-Path -LiteralPath $Binary).Path
 $root = Join-Path $env:RUNNER_TEMP ("qwark-install-smoke-" + [guid]::NewGuid())
-$home = Join-Path $root "home"
+$homeDir = Join-Path $root "home"
 $data = Join-Path $root "data"
 $work = Join-Path $root "work"
 $components = Join-Path $work "components"
@@ -52,7 +52,7 @@ function Stop-Core {
 }
 
 try {
-    New-Item -ItemType Directory -Force -Path $home, $data, $components | Out-Null
+    New-Item -ItemType Directory -Force -Path $homeDir, $data, $components | Out-Null
     $env:LOCALAPPDATA = $data
     $env:QWARK_COMPONENTS_DIR = $components
     $env:QWARK_API_PORT = "$port"
