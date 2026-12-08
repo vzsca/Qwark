@@ -506,6 +506,20 @@ mod tests {
 
     static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
 
+    #[test]
+    fn approval_code_notice_is_suppressed_without_an_interactive_terminal() {
+        assert!(terminal_approval_notice(false, "ap-test", "demo-tool", "secret-code").is_none());
+    }
+
+    #[test]
+    fn approval_code_notice_is_available_for_an_interactive_terminal() {
+        let notice = terminal_approval_notice(true, "ap-test", "demo-tool", "secret-code")
+            .expect("interactive terminal should receive the approval notice");
+        assert!(notice.contains("Approval: ap-test"));
+        assert!(notice.contains("Component: demo-tool"));
+        assert!(notice.contains("Confirmation code: secret-code"));
+    }
+
     fn audit_log() -> (AuditLog, PathBuf) {
         let path = std::env::temp_dir().join(format!(
             "qwark-approval-{}-{}.jsonl",
