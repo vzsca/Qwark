@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::{
     data_lock::{AppDataLock, AppDataLockError},
     file_security::{configure_no_follow, validate_regular_file},
+    process_lock::{AppProcessLock, ProcessLockError},
     storage::{AppPaths, AppStorage, ModelRecord, StorageError},
 };
 
@@ -29,6 +30,8 @@ pub enum ModelManagerError {
     NotFound(String),
     #[error(transparent)]
     DataLock(#[from] AppDataLockError),
+    #[error(transparent)]
+    ProcessLock(#[from] ProcessLockError),
     #[error("model removal could not restore its original file; recovery file remains at {0}")]
     RecoveryFailed(String),
 }
@@ -320,6 +323,9 @@ impl ModelManager {
     /// Remove a model only when its catalogue path is the expected managed
     /// filename and the opened object is a regular non-reparse file.
     pub fn remove(&self, id: &str) -> Result<(), ModelManagerError> {
+        // A running Core may have a container with this model bind-mounted.
+        // Require the Core to be stopped before removing the backing file.
+        let _process_lock = AppProcessLock::acquire(&self.paths.root)?;
         let _data_lock = AppDataLock::acquire(&self.paths.root)?;
         let model = self
             .storage
@@ -911,4 +917,33 @@ mod tests {
         drop(storage);
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn refuses_to_remove_a_model_while_core_owns_the_data_directory() {
+        let root = temp_root();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let manager = ModelManager::new(paths.clone(), storage.clone());
+        let source = root.join("tiny.gguf");
+        let mut fixture = Vec::from(&b"GGUF"[..]);
+        fixture.extend_from_slice(&3_u32.to_le_bytes());
+        fixture.extend_from_slice(&[0_u8; 16]);
+        fs::write(&source, fixture).unwrap();
+
+        let imported = manager.import_gguf(&source, "Tiny model", None).unwrap();
+        let _core_lock = AppProcessLock::acquire(&paths.root).unwrap();
+        assert!(matches!(
+            manager.remove(&imported.id),
+            Err(ModelManagerError::ProcessLock(
+                ProcessLockError::AlreadyRunning
+            ))
+        ));
+        assert!(paths.models.join(format!("{}.gguf", imported.id)).is_file());
+        assert_eq!(manager.list().unwrap().len(), 1);
+
+        drop(_core_lock);
+        drop(manager);
+        drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+
 }
