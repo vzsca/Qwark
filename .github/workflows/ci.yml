@@ -41,10 +41,42 @@ jobs:
           toolchain: stable
       - name: Verify local Docker Engine
         run: docker info
+      - name: Start a temporary local OCI registry
+        run: docker run --detach --name qwark-inference-fixture-registry --publish 127.0.0.1:5000:5000 registry:2
+      - name: Wait for the local registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:5000/v2/ >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs qwark-inference-fixture-registry
+          exit 1
+      - name: Build and pin the inference fixture image
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="localhost:5000/qwark/inference-fixture:ci"
+          docker build --file tests/inference-fixture/Dockerfile --tag "$tag" tests/inference-fixture
+          docker push "$tag"
+          image_ref="$(docker image inspect --format='{{index .RepoDigests 0}}' "$tag")"
+          test -n "$image_ref"
+          docker pull "$image_ref"
+          echo "QWARK_DOCKER_INTEGRATION_IMAGE=$image_ref" >> "$GITHUB_ENV"
       - name: Exercise real Docker inference-network cleanup
         env:
           QWARK_DOCKER_INTEGRATION: "1"
         run: cargo test --locked -p qwark-core docker_integration_cleans_an_empty_owned_inference_network -- --nocapture
+      - name: Exercise real Docker inference lifecycle and chat streaming
+        env:
+          QWARK_DOCKER_INTEGRATION: "1"
+        run: cargo test --locked -p qwark-core docker_integration_runs_full_inference_lifecycle -- --nocapture
+      - name: Stop temporary local OCI registry
+        if: always()
+        run: docker rm --force qwark-inference-fixture-registry
 
   msrv:
     name: Minimum supported Rust version
