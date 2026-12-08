@@ -1996,8 +1996,7 @@ mod tests {
                         serde_json::json!({
                             "username": "test-owner",
                             "display_name": "Test Owner",
-                            "password": "correct-horse-battery-staple",
-                            "bootstrap_token": bootstrap_token
+                            "password": "correct-horse-battery-staple"
                         })
                         .to_string(),
                     ))
@@ -2019,7 +2018,8 @@ mod tests {
                         serde_json::json!({
                             "username": "test-owner",
                             "display_name": "Test Owner",
-                            "password": "correct-horse-battery-staple"
+                            "password": "correct-horse-battery-staple",
+                            "bootstrap_token": bootstrap_token
                         })
                         .to_string(),
                     ))
