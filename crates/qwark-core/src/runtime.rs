@@ -2577,10 +2577,7 @@ mod tests {
             .remove_container(&container_id, &permissions, component_id)
             .await
             .unwrap();
-        assert_eq!(
-            recovered.unwrap().as_deref(),
-            Some(container_id.as_str())
-        );
+        assert_eq!(recovered.unwrap().as_deref(), Some(container_id.as_str()));
     }
 
     #[tokio::test]
