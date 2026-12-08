@@ -238,7 +238,7 @@ impl ModelManager {
         let mut input = options.open(staged)?;
         let metadata = validate_regular_file(&input)?;
         let expected_size = metadata.len();
-        if expected_size < 24 || expected_size > MAX_MODEL_BYTES {
+        if !(24..=MAX_MODEL_BYTES).contains(&expected_size) {
             return Err(ModelManagerError::InvalidInput(
                 "staged GGUF has an invalid size",
             ));
