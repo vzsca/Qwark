@@ -3,7 +3,7 @@ use std::{
     num::NonZeroU32,
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use ring::{
@@ -72,7 +72,7 @@ pub struct AuthIdentity {
 #[derive(Clone)]
 pub struct LocalAuth {
     connection: Arc<Mutex<Connection>>,
-    failures: Arc<Mutex<VecDeque<Instant>>>,
+    failures: Arc<Mutex<VecDeque<i64>>>,
     bootstrap_token: Arc<Mutex<Option<String>>>,
 }
 
@@ -126,18 +126,45 @@ impl LocalAuth {
         })
     }
 
-    fn begin_auth_attempt(&self) -> Result<MutexGuard<'_, VecDeque<Instant>>, AuthError> {
+    fn begin_auth_attempt(&self) -> Result<MutexGuard<'_, VecDeque<i64>>, AuthError> {
+        // The mutex serializes attempts within this process; SQLite makes the
+        // window survive restarts and coordinates multiple Core instances.
         let mut failures = self.failures.lock().map_err(|_| AuthError::Unavailable)?;
-        while failures
-            .front()
-            .is_some_and(|time| time.elapsed() >= LOGIN_WINDOW)
-        {
-            failures.pop_front();
+        let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+        let cutoff = now_unix() - LOGIN_WINDOW.as_secs() as i64;
+        connection.execute("DELETE FROM local_login_failures WHERE failed_at <= ?1", params![cutoff])?;
+        let mut statement = connection.prepare(
+            "SELECT failed_at FROM local_login_failures ORDER BY failed_at"
+        )?;
+        let rows = statement.query_map([], |row| row.get::<_, i64>(0))?;
+        failures.clear();
+        for row in rows {
+            failures.push_back(row?);
         }
+        drop(statement);
+        drop(connection);
         if failures.len() >= MAX_LOGIN_FAILURES {
             return Err(AuthError::RateLimited);
         }
         Ok(failures)
+    }
+
+    fn record_auth_failure(&self, failures: &mut VecDeque<i64>) -> Result<(), AuthError> {
+        let failed_at = now_unix();
+        let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+        connection.execute(
+            "INSERT INTO local_login_failures(failed_at) VALUES(?1)",
+            params![failed_at],
+        )?;
+        failures.push_back(failed_at);
+        Ok(())
+    }
+
+    fn clear_auth_failures(&self, failures: &mut VecDeque<i64>) -> Result<(), AuthError> {
+        let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+        connection.execute("DELETE FROM local_login_failures", [])?;
+        self.clear_auth_failures(&mut failures)?;
+        Ok(())
     }
 
     pub fn setup_required(&self) -> Result<bool, AuthError> {
@@ -260,7 +287,7 @@ impl LocalAuth {
         }.ok_or(AuthError::NotConfigured)?;
 
         if password.is_empty() || password.len() > 1024 {
-            failures.push_back(Instant::now());
+            self.record_auth_failure(&mut failures)?;
             return Err(AuthError::InvalidCredentials);
         }
 
@@ -290,7 +317,7 @@ impl LocalAuth {
         }
         drop(connection);
 
-        failures.clear();
+        self.clear_auth_failures(&mut failures)?;
         drop(failures);
         self.create_session(account.0, account.1)
     }
@@ -349,7 +376,7 @@ impl LocalAuth {
         )?;
         transaction.execute("DELETE FROM local_recovery_codes", [])?;
         transaction.commit()?;
-        failures.clear();
+        self.clear_auth_failures(&mut failures)?;
         drop(failures);
         Ok((
             totp::encode_secret(&secret),
@@ -409,7 +436,7 @@ impl LocalAuth {
         }
         transaction.execute("UPDATE local_totp SET enabled=1 WHERE singleton=1", [])?;
         transaction.commit()?;
-        failures.clear();
+        self.clear_auth_failures(&mut failures)?;
         drop(failures);
         Ok(recovery_codes)
     }
@@ -450,7 +477,7 @@ impl LocalAuth {
         transaction.execute("DELETE FROM local_recovery_codes", [])?;
         transaction.execute("DELETE FROM local_sessions", [])?;
         transaction.commit()?;
-        failures.clear();
+        self.clear_auth_failures(&mut failures)?;
         drop(failures);
         Ok(())
     }
