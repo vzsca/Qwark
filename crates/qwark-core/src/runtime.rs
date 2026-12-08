@@ -260,6 +260,68 @@ pub(crate) trait ContainerRuntimeAdapter: RuntimeAdapter {
     ) -> Result<(), RuntimeError>;
 }
 
+async fn tunnel_exec_connection(
+    client: TcpStream,
+    executable: String,
+    docker_endpoint: String,
+    container_id: String,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let mut command = Command::new(&executable);
+    command_environment(&mut command, &executable);
+    command
+        .arg(format!("--host={docker_endpoint}"))
+        .arg("exec")
+        .arg("--interactive")
+        .arg("--user=65532:65532")
+        .arg(&container_id)
+        .arg("/qwark-stdio-proxy")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            tracing::warn!(container = %container_id, error = %error, "Unable to start inference stdio tunnel");
+            return;
+        }
+    };
+    let Some(mut child_stdin) = child.stdin.take() else {
+        let _ = child.kill().await;
+        return;
+    };
+    let Some(mut child_stdout) = child.stdout.take() else {
+        let _ = child.kill().await;
+        return;
+    };
+    let (mut client_read, mut client_write) = client.into_split();
+    let mut input = tokio::spawn(async move {
+        io::copy(&mut client_read, &mut child_stdin).await
+    });
+    let mut output = tokio::spawn(async move {
+        io::copy(&mut child_stdout, &mut client_write).await
+    });
+
+    tokio::select! {
+        _ = shutdown.changed() => {
+            let _ = child.kill().await;
+            input.abort();
+            output.abort();
+        }
+        _ = &mut input => {
+            // The local client disconnected; terminate its dedicated exec tunnel.
+            let _ = child.kill().await;
+            output.abort();
+        }
+        _ = &mut output => {
+            input.abort();
+            let _ = child.wait().await;
+        }
+    }
+}
+
 /// Preserve only the user's Docker configuration location and the
 /// platform variables needed to launch the CLI. DOCKER_HOST and
 /// DOCKER_CONTEXT are deliberately not inherited.
@@ -427,6 +489,109 @@ impl DockerRuntime {
             executable: executable.into(),
             inference_proxies: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    async fn start_exec_proxy(&self, container_id: &str) -> Result<String, RuntimeError> {
+        Self::validate_container_id(container_id)?;
+        {
+            let mut proxies = self.inference_proxies.lock().map_err(|_| {
+                RuntimeError::Operation("inference proxy registry lock is poisoned".into())
+            })?;
+            if let Some(proxy) = proxies.get(container_id) {
+                if !proxy.task.is_finished() {
+                    return Ok(proxy.endpoint.clone());
+                }
+            }
+            proxies.remove(container_id);
+        }
+
+        let docker_endpoint = self.resolve_local_endpoint().await?;
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|error| {
+                RuntimeError::Operation(format!("unable to bind local inference proxy: {error}"))
+            })?;
+        let local_address = listener.local_addr().map_err(|error| {
+            RuntimeError::Operation(format!("unable to inspect local inference proxy: {error}"))
+        })?;
+        let endpoint = format!("http://127.0.0.1:{}", local_address.port());
+        let executable = self.executable.clone();
+        let container_id = container_id.to_owned();
+        let (shutdown, mut shutdown_rx) = watch::channel(false);
+
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    changed = shutdown_rx.changed() => {
+                        if changed.is_err() || *shutdown_rx.borrow() {
+                            break;
+                        }
+                    }
+                    accepted = listener.accept() => {
+                        match accepted {
+                            Ok((client, _)) => {
+                                let executable = executable.clone();
+                                let docker_endpoint = docker_endpoint.clone();
+                                let container_id = container_id.clone();
+                                let connection_shutdown = shutdown_rx.clone();
+                                tokio::spawn(async move {
+                                    tunnel_exec_connection(
+                                        client,
+                                        executable,
+                                        docker_endpoint,
+                                        container_id,
+                                        connection_shutdown,
+                                    )
+                                    .await;
+                                });
+                            }
+                            Err(error) => {
+                                tracing::warn!(error = %error, "Local inference proxy accept failed");
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        let mut proxies = self.inference_proxies.lock().map_err(|_| {
+            let _ = shutdown.send(true);
+            task.abort();
+            RuntimeError::Operation("inference proxy registry lock is poisoned".into())
+        })?;
+        if let Some(existing) = proxies.get(&container_id)
+            && !existing.task.is_finished()
+        {
+            let existing_endpoint = existing.endpoint.clone();
+            let _ = shutdown.send(true);
+            task.abort();
+            return Ok(existing_endpoint);
+        }
+        proxies.insert(
+            container_id,
+            InferenceProxyHandle {
+                endpoint: endpoint.clone(),
+                shutdown,
+                task,
+            },
+        );
+        Ok(endpoint)
+    }
+
+    fn stop_exec_proxy(&self, container_id: &str) -> Result<(), RuntimeError> {
+        let proxy = self
+            .inference_proxies
+            .lock()
+            .map_err(|_| {
+                RuntimeError::Operation("inference proxy registry lock is poisoned".into())
+            })?
+            .remove(container_id);
+        if let Some(proxy) = proxy {
+            let _ = proxy.shutdown.send(true);
+            proxy.task.abort();
+        }
+        Ok(())
     }
 
     async fn ensure_inference_network(
