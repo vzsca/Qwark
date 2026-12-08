@@ -37,8 +37,8 @@ async function load(id) {
     for (const m of data.messages) addMessage(m.role === "user" ? "user" : "assistant", m.content);
   } catch (error) {
     if (ticket !== loadTicket) return;
-    notice("This conversation could not be opened: " + error.message);
-    location.replace("/"); return;
+    const message = "This conversation could not be opened: " + error.message;
+    location.replace("/?error=" + encodeURIComponent(message.slice(0, 500))); return;
   }
 }
 
@@ -102,6 +102,13 @@ export async function mount(root, params) {
   $("message-input").addEventListener("input", () => { const t = $("message-input"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 180) + "px"; });
   $("cancel-generation").addEventListener("click", () => stopGeneration());
   await load(params.id);
+  const url = new URL(location.href);
+  const errorMessage = url.searchParams.get("error");
+  if (errorMessage) {
+    notice(errorMessage.slice(0, 500));
+    url.searchParams.delete("error");
+    history.replaceState({}, "", url.pathname + url.search + url.hash);
+  }
 }
 
 export async function unmount() { loadTicket++; if (generating) await stopGeneration(); activeId = null; }
