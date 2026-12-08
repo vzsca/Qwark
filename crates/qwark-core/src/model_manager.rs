@@ -1009,5 +1009,4 @@ mod tests {
         drop(storage);
         fs::remove_dir_all(root).unwrap();
     }
-
 }
