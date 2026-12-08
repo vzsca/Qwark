@@ -34,6 +34,10 @@ docker build --file images/llama-cpp/Dockerfile --tag qwark/llama-cpp-cpu:local 
 
 The final image must be addressed by its immutable registry digest in Qwark's trusted runtime configuration. Do not configure a mutable tag as a managed inference image.
 
+## Real-model CI smoke test
+
+Docker CI uses [Mozilla/llama-test-model](https://huggingface.co/Mozilla/llama-test-model), file `tiny-llama.gguf`, pinned to revision `0e8b54c27132609f0815c59857fc9ad16af0ccd5`. The model card identifies the file as Apache-2.0 licensed and the file is a 27.5 kB minimal test model. It is suitable for validating that a real GGUF can be loaded and served, not for measuring useful language quality or performance.
+
 ## Validation status
 
 The Docker fixture suite validates Qwark's container security and stdio transport using a tiny HTTP fixture. This image recipe still requires a real-GGUF Docker integration run before it can be called release-ready. The recipe is not yet a published image and no production digest is claimed.
