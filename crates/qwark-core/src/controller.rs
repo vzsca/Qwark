@@ -164,11 +164,30 @@ impl RuntimeController {
                     storage.delete_pending_container_creation(&pending.approval_id)?;
                 }
                 Err(error) => {
+                    // The runtime could not tell us whether Docker completed
+                    // the create. Reserve the requested capacity conservatively
+                    // until a later startup can resolve the durable intent.
+                    let pending_key = format!("pending:{}", pending.approval_id);
+                    let already_tracked = self
+                        .container_leases
+                        .lock()
+                        .map_err(|_| ControllerError::ResourceLeaseLockPoisoned)?
+                        .contains_key(&pending_key);
+                    if !already_tracked {
+                        let lease = self.resources.restore(ResourceRequest {
+                            component_id: pending.component_id.clone(),
+                            resources: pending.resources,
+                        })?;
+                        self.container_leases
+                            .lock()
+                            .map_err(|_| ControllerError::ResourceLeaseLockPoisoned)?
+                            .insert(pending_key, lease.id);
+                    }
                     tracing::warn!(
                         component = %pending.component_id,
                         approval = %pending.approval_id,
                         error = %error,
-                        "Could not reconcile a pending container creation; retaining its durable intent"
+                        "Could not reconcile a pending container creation; retaining its durable intent and resource reservation"
                     );
                 }
             }
