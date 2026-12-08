@@ -61,13 +61,15 @@ stop_core() {
 }
 
 start_core
+setup_token="$(awk '/Qwark first-run setup token/{getline; print; exit}' "$stdout" | tr -d '\r')"
+[[ "$setup_token" =~ ^[[:xdigit:]]{64}$ ]]
 
 status="$(curl --silent --show-error --fail "$base/v1/auth/status")"
 python3 -c 'import json,sys; assert json.loads(sys.argv[1])["setup_required"] is True' "$status"
 
 register_code="$(curl --silent --show-error -o "$root/register.json" -w '%{http_code}' \
   -c "$cookie_jar" -H 'content-type: application/json' \
-  -d "{\"username\":\"beta-smoke\",\"display_name\":\"Beta Smoke\",\"password\":\"$password\"}" \
+  -d "{\"username\":\"beta-smoke\",\"display_name\":\"Beta Smoke\",\"password\":\"$password\",\"bootstrap_token\":\"$setup_token\"}" \
   "$base/v1/auth/register")"
 test "$register_code" = "201"
 identity="$(curl --silent --show-error --fail -b "$cookie_jar" "$base/v1/auth/me")"
