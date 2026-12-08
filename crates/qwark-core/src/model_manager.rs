@@ -13,7 +13,7 @@ use crate::{
     storage::{AppPaths, AppStorage, ModelRecord, StorageError},
 };
 
-const MAX_MODEL_BYTES: u64 = 512 * 1024 * 1024 * 1024;
+const MAX_MODEL_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const COPY_BUFFER_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Error)]
