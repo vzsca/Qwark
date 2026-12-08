@@ -12,6 +12,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::{
+    data_lock::{AppDataLock, AppDataLockError},
     process_lock::{AppProcessLock, ProcessLockError},
     storage::AppPaths,
 };
@@ -28,6 +29,8 @@ pub enum BackupError {
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     ProcessLock(#[from] ProcessLockError),
+    #[error(transparent)]
+    DataLock(#[from] AppDataLockError),
     #[error("invalid backup: {0}")]
     Invalid(&'static str),
     #[error(
@@ -73,6 +76,9 @@ impl BackupManager {
     }
 
     pub fn create(&self) -> Result<BackupInfo, BackupError> {
+        // Keep the SQLite snapshot and managed files from observing different
+        // sides of an import or removal transaction.
+        let _data_lock = AppDataLock::acquire(&self.paths.root)?;
         let root = self.root();
         fs::create_dir_all(&root)?;
         if fs::symlink_metadata(&root)?.file_type().is_symlink() {
@@ -250,6 +256,7 @@ impl BackupManager {
         // Enforce the stop-first requirement at the library boundary so every
         // caller, not only the CLI, is protected from replacing live data.
         let _process_lock = AppProcessLock::acquire(&self.paths.root)?;
+        let _data_lock = AppDataLock::acquire(&self.paths.root)?;
         let source = self.backup_path(id)?;
         self.verify(id)?;
         let stage = self.paths.root.join(format!(".restore-{}", Uuid::new_v4()));
