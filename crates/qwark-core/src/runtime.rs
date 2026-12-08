@@ -2691,14 +2691,21 @@ mod tests {
                         .await
                         .map_err(|error| error.to_string())?;
                     if !response.status().is_success() {
-                        return Err(format!("concurrent completion returned {}", response.status()));
+                        return Err(format!(
+                            "concurrent completion returned {}",
+                            response.status()
+                        ));
                     }
                     let body: serde_json::Value =
                         response.json().await.map_err(|error| error.to_string())?;
-                    if body.pointer("/choices/0/message/content")
-                        .and_then(|value| value.as_str()) != Some("Qwark fixture")
+                    if body
+                        .pointer("/choices/0/message/content")
+                        .and_then(|value| value.as_str())
+                        != Some("Qwark fixture")
                     {
-                        return Err("concurrent completion returned an unexpected response".to_owned());
+                        return Err(
+                            "concurrent completion returned an unexpected response".to_owned()
+                        );
                     }
                     Ok::<(), String>(())
                 }
@@ -2724,9 +2731,13 @@ mod tests {
                 .map_err(|error| format!("unable to open client-cancellation stream: {error}"))?;
             timeout(Duration::from_secs(5), cancelled_stream.chunk())
                 .await
-                .map_err(|_| "client-cancellation stream did not produce its first chunk".to_owned())?
+                .map_err(|_| {
+                    "client-cancellation stream did not produce its first chunk".to_owned()
+                })?
                 .map_err(|error| error.to_string())?
-                .ok_or_else(|| "client-cancellation stream ended before its first chunk".to_owned())?;
+                .ok_or_else(|| {
+                    "client-cancellation stream ended before its first chunk".to_owned()
+                })?;
             drop(cancelled_stream);
             tokio::time::sleep(Duration::from_millis(100)).await;
             let after_cancel = concurrent_client
@@ -2740,7 +2751,10 @@ mod tests {
                 .await
                 .map_err(|error| format!("proxy failed after client cancellation: {error}"))?;
             if !after_cancel.status().is_success() {
-                return Err(format!("request after client cancellation returned {}", after_cancel.status()));
+                return Err(format!(
+                    "request after client cancellation returned {}",
+                    after_cancel.status()
+                ));
             }
 
             // Keep a real streaming request open while stopping the container.
