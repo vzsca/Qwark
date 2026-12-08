@@ -59,7 +59,7 @@ The image must remain functional under these restrictions. Do not weaken the Cor
 
 ## Candidate CPU reference image
 
-The repository includes a candidate CPU image recipe under `images/llama-cpp`. It builds `llama-server` from the full, verified upstream source commit `6e782a1e679bc9dcc1d9ea65b0f97baa97666008`, includes the fixed loopback stdio helper, and uses a fixed local model path. Docker CI builds the image and exercises it with a tiny GGUF model pinned to the Hugging Face revision `0e8b54c27132609f0815c59857fc9ad16af0ccd5`. This is a real model-loading/API smoke test, not a quality or performance benchmark. The recipe remains a candidate until the CI test passes and an immutable production image digest is published.
+The repository includes a candidate CPU image recipe under `images/llama-cpp`. It builds `llama-server` from the full, verified upstream source commit `6e782a1e679bc9dcc1d9ea65b0f97baa97666008`, includes the fixed loopback stdio helper, and uses a fixed local model path. Docker CI builds the image and exercises it with `SmolLM2-135M-Instruct-Q4_K_M.gguf` from `unsloth/SmolLM2-135M-Instruct-GGUF`, pinned to revision `9e6855bc4be717fca1ef21360a1db4b29d5c559a` and checked against a committed SHA-256. The passing real-GGUF smoke test verifies model loading, non-streaming and streaming chat, and container restart/stop/removal. It does not measure response quality or performance, test cancellation under load, or validate other host/runtime combinations. The recipe remains a candidate until an immutable production image digest is published and the remaining release checks below are completed.
 
 ## CI fixture scope
 
