@@ -54,7 +54,7 @@ pub fn create_network_args(
         "create".into(),
         "--driver=bridge".into(),
         "--internal".into(),
-        "--opt=com.docker.network.bridge.gateway_mode_ipv4=nat".into(),
+        "--opt=com.docker.network.bridge.gateway_mode_ipv4=isolated".into(),
         "--label=qwark.managed=true".into(),
         format!("--label=qwark.component={component_id}"),
         format!("--label=qwark.approval={approval_id}"),
@@ -93,7 +93,7 @@ pub fn validate_network_inspect_json(
             .get("Options")
             .and_then(|options| options.get("com.docker.network.bridge.gateway_mode_ipv4"))
             .and_then(Value::as_str)
-            == Some("nat")
+            == Some("isolated")
         && label_matches("qwark.managed", "true")
         && label_matches("qwark.component", component_id)
         && label_matches("qwark.approval", approval_id)
@@ -200,7 +200,7 @@ mod tests {
         assert!(args.iter().any(|arg| arg == "--internal"));
         assert!(
             args.iter()
-                .any(|arg| { arg == "--opt=com.docker.network.bridge.gateway_mode_ipv4=nat" })
+                .any(|arg| { arg == "--opt=com.docker.network.bridge.gateway_mode_ipv4=isolated" })
         );
         assert!(!args.iter().any(|arg| arg == "--attachable"));
         assert_eq!(args.last().unwrap(), &network_name(APPROVAL).unwrap());
