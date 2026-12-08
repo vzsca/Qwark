@@ -6,7 +6,7 @@ import { modelActions } from "./system.js";
 
 const pageRoot = $("page");
 const activePage = pageRoot?.dataset.page || "chat";
-const activeChat = pageRoot?.dataset.conversationId || null;
+const activeChat = () => pageRoot?.dataset.conversationId || null;
 
 export async function loadConversations() {
   state.conversations = await (await api("/v1/conversations")).json();
@@ -18,7 +18,7 @@ export function renderConversations() {
   for (const c of state.conversations) {
     const link = document.createElement("a");
     link.href = "/chat/" + encodeURIComponent(c.id);
-    link.className = "conversation-item" + (activePage === "chat" && c.id === activeChat ? " active" : "");
+    link.className = "conversation-item" + (activePage === "chat" && c.id === activeChat() ? " active" : "");
     link.textContent = c.title; link.title = c.title;
     root.append(link);
   }
