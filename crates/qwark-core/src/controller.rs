@@ -236,14 +236,18 @@ impl RuntimeController {
                 continue;
             }
 
-            let lease = self.resources.restore(ResourceRequest {
-                component_id: record.component_id.clone(),
-                resources: record.resources,
-            })?;
-            self.container_leases
+            let mut container_leases = self
+                .container_leases
                 .lock()
-                .map_err(|_| ControllerError::ResourceLeaseLockPoisoned)?
-                .insert(record.container_id.clone(), lease.id);
+                .map_err(|_| ControllerError::ResourceLeaseLockPoisoned)?;
+            if !container_leases.contains_key(&record.container_id) {
+                let lease = self.resources.restore(ResourceRequest {
+                    component_id: record.component_id.clone(),
+                    resources: record.resources,
+                })?;
+                container_leases.insert(record.container_id.clone(), lease.id);
+            }
+            drop(container_leases);
             if let Some(model_id) = record.model_id {
                 match model_candidates.entry(model_id) {
                     std::collections::btree_map::Entry::Vacant(entry) => {
@@ -1435,6 +1439,11 @@ mod tests {
                 .unwrap(),
             Some(records[0].container_id.clone())
         );
+
+        // Reconciliation may be retried in-process; it must not reserve the
+        // same container's resources more than once.
+        controller.reconcile_managed_containers().await.unwrap();
+        assert_eq!(controller.resources.snapshot().unwrap().active_leases, 1);
 
         drop(controller);
         drop(storage);
