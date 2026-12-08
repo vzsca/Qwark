@@ -33,6 +33,8 @@ pub enum AuthError {
     Crypto,
     #[error("local account has already been created")]
     AlreadyConfigured,
+    #[error("invalid first-run setup token")]
+    InvalidBootstrapToken,
     #[error("local account is not configured")]
     NotConfigured,
     #[error("invalid username, display name or password")]
@@ -71,6 +73,7 @@ pub struct AuthIdentity {
 pub struct LocalAuth {
     connection: Arc<Mutex<Connection>>,
     failures: Arc<Mutex<VecDeque<Instant>>>,
+    bootstrap_token: Arc<Mutex<Option<String>>>,
 }
 
 impl LocalAuth {
@@ -108,9 +111,16 @@ impl LocalAuth {
                 created_at INTEGER NOT NULL
              );",
         )?;
+        let setup_required: bool = connection.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM local_account WHERE singleton=1)",
+            [],
+            |row| row.get(0),
+        )?;
+        let bootstrap_token = setup_required.then(|| random_hex(TOKEN_BYTES)).transpose()?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
             failures: Arc::new(Mutex::new(VecDeque::new())),
+            bootstrap_token: Arc::new(Mutex::new(bootstrap_token)),
         })
     }
 
@@ -138,7 +148,35 @@ impl LocalAuth {
         Ok(!exists)
     }
 
-    pub fn register(
+    /// Returns the one-time setup token for display by the local CLI only.
+    pub fn bootstrap_token_for_terminal(&self) -> Result<Option<String>, AuthError> {
+        self.bootstrap_token
+            .lock()
+            .map(|token| token.clone())
+            .map_err(|_| AuthError::Unavailable)
+    }
+
+    /// Creates the first owner account only when the process-local bootstrap token matches.
+    pub fn register_with_bootstrap_token(
+        &self,
+        supplied_token: &str,
+        username: &str,
+        display_name: &str,
+        password: &str,
+    ) -> Result<AuthCredentials, AuthError> {
+        let mut token = self.bootstrap_token.lock().map_err(|_| AuthError::Unavailable)?;
+        let Some(expected_token) = token.as_deref() else {
+            return Err(AuthError::InvalidBootstrapToken);
+        };
+        if !constant_time_eq(supplied_token.as_bytes(), expected_token.as_bytes()) {
+            return Err(AuthError::InvalidBootstrapToken);
+        }
+        let credentials = self.register(username, display_name, password)?;
+        *token = None;
+        Ok(credentials)
+    }
+
+    fn register(
         &self,
         username: &str,
         display_name: &str,
