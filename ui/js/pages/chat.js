@@ -65,9 +65,11 @@ async function sendMessage(content) {
     const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = "";
     while (true) {
       const part = await reader.read(); if (part.done) break;
-      buffer += decoder.decode(part.value, { stream: true }); let cut;
-      while ((cut = buffer.indexOf("\n\n")) !== -1) {
-        const block = buffer.slice(0, cut); buffer = buffer.slice(cut + 2);
+      buffer += decoder.decode(part.value, { stream: true });
+      let boundary;
+      while ((boundary = /\r?\n\r?\n/.exec(buffer)) !== null) {
+        const block = buffer.slice(0, boundary.index);
+        buffer = buffer.slice(boundary.index + boundary[0].length);
         const data = block.split("\n").filter(x => x.startsWith("data:")).map(x => x.slice(5).trim()).join("\n");
         if (!data) continue;
         const e = JSON.parse(data);
