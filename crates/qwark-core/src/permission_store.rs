@@ -112,6 +112,7 @@ impl PermissionStore {
                 ));
             }
         }
+        restrict_file_permissions(&lock_path)?;
         FileExt::lock_exclusive(&file)?;
         Ok(file)
     }
