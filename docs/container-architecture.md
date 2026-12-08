@@ -194,7 +194,7 @@ Baseline controls, subject to engine compatibility:
 - no privileged mode, host PID/network/IPC, Docker socket mount or host device access by default;
 - explicit CPU, memory, PID and storage limits; GPU device access is opt-in and narrowly scoped;
 - only required read-only model mount or dedicated memory data volume;
-- private internal Docker network and explicit egress policy; the inference transport uses only a Core-controlled ephemeral `127.0.0.1` binding, never a wildcard or LAN-facing host bind;
+- private internal Docker network with NAT gateway mode and no ordinary external-network route; the inference transport uses only a Core-controlled ephemeral `127.0.0.1` binding, never a wildcard or LAN-facing host bind. The NAT bridge gateway remains reachable from the workload, so host APIs must bind to loopback rather than the bridge or wildcard interfaces;
 - bounded logs, health checks, startup/shutdown deadlines and container labels for ownership;
 - image digest pinning, provenance and vulnerability review;
 - container ownership verification before every lifecycle mutation.
