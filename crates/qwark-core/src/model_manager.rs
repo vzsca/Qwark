@@ -164,6 +164,36 @@ impl ModelManager {
         Ok(root.join(format!(".upload-{}.tmp", Uuid::new_v4())))
     }
 
+    /// Remove abandoned upload files left by an interrupted Core process.
+    /// This runs during startup, before the API accepts new uploads.
+    pub fn cleanup_staged_uploads(&self) -> Result<usize, ModelManagerError> {
+        let root = self.model_mount_path()?;
+        let mut removed = 0;
+        for entry in fs::read_dir(&root)? {
+            let entry = entry?;
+            let path = entry.path();
+            let filename = entry.file_name();
+            let filename = filename.to_string_lossy();
+            if !filename.starts_with(".upload-") || !filename.ends_with(".tmp") {
+                continue;
+            }
+
+            let metadata = fs::symlink_metadata(&path)?;
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                continue;
+            }
+            let mut options = OpenOptions::new();
+            options.read(true);
+            configure_no_follow(&mut options);
+            let file = options.open(&path)?;
+            validate_regular_file(&file)?;
+            drop(file);
+            fs::remove_file(path)?;
+            removed += 1;
+        }
+        Ok(removed)
+    }
+
     /// Validate and atomically adopt an uploaded staging file. The staging
     /// file must be a direct child of the private model directory.
     pub fn import_staged_gguf(
@@ -478,6 +508,27 @@ mod tests {
         manager.remove(&imported.id).unwrap();
         assert!(manager.list().unwrap().is_empty());
         assert!(!paths.models.join(&imported.relative_path).exists());
+
+        drop(manager);
+        drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn removes_abandoned_staging_files_without_touching_models() {
+        let root = temp_root();
+        fs::create_dir_all(&root).unwrap();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let manager = ModelManager::new(paths.clone(), storage.clone());
+        let abandoned = paths.models.join(".upload-interrupted.tmp");
+        let unrelated = paths.models.join("notes.txt");
+        fs::write(&abandoned, b"partial upload").unwrap();
+        fs::write(&unrelated, b"keep").unwrap();
+
+        assert_eq!(manager.cleanup_staged_uploads().unwrap(), 1);
+        assert!(!abandoned.exists());
+        assert_eq!(fs::read(unrelated).unwrap(), b"keep");
 
         drop(manager);
         drop(storage);
