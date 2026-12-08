@@ -116,7 +116,9 @@ impl LocalAuth {
             [],
             |row| row.get(0),
         )?;
-        let bootstrap_token = setup_required.then(|| random_hex(TOKEN_BYTES)).transpose()?;
+        let bootstrap_token = setup_required
+            .then(|| random_hex(TOKEN_BYTES))
+            .transpose()?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
             failures: Arc::new(Mutex::new(VecDeque::new())),
@@ -179,7 +181,7 @@ impl LocalAuth {
         Ok(credentials)
     }
 
-    fn register(
+    pub(crate) fn register(
         &self,
         username: &str,
         display_name: &str,
@@ -721,12 +723,7 @@ mod tests {
             Err(AuthError::InvalidBootstrapToken)
         ));
         let credentials = auth
-            .register_with_bootstrap_token(
-                &token,
-                "owner",
-                "Owner",
-                "correct-horse-battery-staple",
-            )
+            .register_with_bootstrap_token(&token, "owner", "Owner", "correct-horse-battery-staple")
             .unwrap();
         assert!(auth.validate(&credentials.token, None));
         assert!(auth.bootstrap_token_for_terminal().unwrap().is_none());
