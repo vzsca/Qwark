@@ -595,35 +595,6 @@ impl DockerRuntime {
         Ok(())
     }
 
-    async fn ensure_inference_network(
-        &self,
-        component_id: &str,
-        approval_id: &str,
-    ) -> Result<String, RuntimeError> {
-        let name = crate::inference_network::network_name(approval_id)
-            .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
-        let args = crate::inference_network::create_network_args(component_id, approval_id)
-            .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
-        let create_result = self.run(&args).await;
-        let inspect = self
-            .run(&["network".into(), "inspect".into(), name.clone()])
-            .await;
-        if let Err(create_error) = create_result
-            && inspect.is_err()
-        {
-            return Err(create_error);
-        }
-        let inspect = inspect?;
-        crate::inference_network::validate_network_inspect_json(
-            &inspect,
-            &name,
-            component_id,
-            approval_id,
-        )
-        .map_err(|error| RuntimeError::InvalidContainerSpec(error.to_string()))?;
-        Ok(name)
-    }
-
     async fn remove_inference_network(
         &self,
         component_id: &str,
@@ -1214,7 +1185,6 @@ impl DockerRuntime {
                 "invalid component or approval identifier".into(),
             ));
         }
-        self.require_secure_inference_engine().await?;
         let args =
             Self::build_inference_workload_args(profile, model_file, component_id, approval_id)?;
         let create_result = match self.run(&args).await {
@@ -1763,6 +1733,7 @@ impl DockerRuntime {
     ) -> Result<(), RuntimeError> {
         Self::require_container_permission(permissions)?;
         self.verify_owner(id, component_id).await?;
+        self.stop_exec_proxy(id)?;
         self.run(&["stop".into(), "--time".into(), "10".into(), id.into()])
             .await?;
         Ok(())
@@ -1776,11 +1747,15 @@ impl DockerRuntime {
     ) -> Result<(), RuntimeError> {
         Self::require_container_permission(permissions)?;
         self.verify_owner(id, component_id).await?;
-        let inference_network = self.inference_container_network(id).await?;
+        let transport = self.inference_container_transport(id).await?;
+        self.stop_exec_proxy(id)?;
         // Deliberately omit --force and --volumes: removal must not silently
         // terminate a running workload or delete data stored in anonymous volumes.
         self.run(&["rm".into(), id.into()]).await?;
-        if let Some((approval_id, network_name)) = inference_network
+        if let Some(InferenceContainerTransport::LegacyNetwork {
+            approval_id,
+            network_name,
+        }) = transport
             && let Err(error) = self
                 .remove_inference_network(component_id, &approval_id)
                 .await
@@ -1789,7 +1764,7 @@ impl DockerRuntime {
                 component = %component_id,
                 network = %network_name,
                 error = %error,
-                "Inference container was removed but its dedicated network cleanup failed"
+                "Legacy inference container was removed but its network cleanup failed"
             );
         }
         Ok(())
