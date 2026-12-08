@@ -1,9 +1,23 @@
-use std::{net::IpAddr, path::Path, process::Stdio, time::Duration};
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    path::Path,
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::{io::AsyncReadExt, process::Command, time::timeout};
+use tokio::{
+    io::{self, AsyncReadExt},
+    net::{TcpListener, TcpStream},
+    process::Command,
+    sync::watch,
+    task::JoinHandle,
+    time::timeout,
+};
 
 use crate::{manifest::Permission, permission::PermissionSet, resource_manager::ResourceVector};
 
@@ -365,12 +379,29 @@ fn validate_local_docker_endpoint(endpoint: &str) -> Result<(), RuntimeError> {
     }
 }
 
+#[derive(Debug)]
+struct InferenceProxyHandle {
+    endpoint: String,
+    shutdown: watch::Sender<bool>,
+    task: JoinHandle<()>,
+}
+
+#[derive(Debug)]
+enum InferenceContainerTransport {
+    ExecStdio,
+    LegacyNetwork {
+        approval_id: String,
+        network_name: String,
+    },
+}
+
 /// Docker CLI adapter. It never invokes a shell and accepts only validated
 /// container IDs for lifecycle operations. New containers receive a fixed,
 /// restrictive security profile; callers cannot override it.
 #[derive(Debug, Clone)]
 pub struct DockerRuntime {
     executable: String,
+    inference_proxies: Arc<Mutex<HashMap<String, InferenceProxyHandle>>>,
 }
 
 impl Default for DockerRuntime {
@@ -394,6 +425,7 @@ impl DockerRuntime {
     pub fn new(executable: impl Into<String>) -> Self {
         Self {
             executable: executable.into(),
+            inference_proxies: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
