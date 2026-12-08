@@ -325,7 +325,6 @@ fn run_backup(command: BackupCommand) -> Result<(), Box<dyn Error>> {
             );
         }
         BackupCommand::Restore(id) => {
-            let _process_lock = AppProcessLock::acquire(&paths.root)?;
             manager.restore(&id)?;
             println!("Restored backup {id}. Start Qwark again.");
         }
