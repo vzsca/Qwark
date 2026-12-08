@@ -1481,8 +1481,26 @@ impl DockerRuntime {
                 )
                 .map(Some)
                 .map_err(|error| {
+                    let port_details = serde_json::from_str::<serde_json::Value>(&inspect)
+                        .ok()
+                        .and_then(|documents| {
+                            documents.as_array()?.first().map(|container| {
+                                let host = container
+                                    .pointer("/HostConfig/PortBindings")
+                                    .cloned()
+                                    .unwrap_or(serde_json::Value::Null);
+                                let effective = container
+                                    .pointer("/NetworkSettings/Ports")
+                                    .cloned()
+                                    .unwrap_or(serde_json::Value::Null);
+                                format!(
+                                    " (HostConfig.PortBindings={host}, NetworkSettings.Ports={effective})"
+                                )
+                            })
+                        })
+                        .unwrap_or_default();
                     RuntimeError::InvalidContainerSpec(format!(
-                        "started inference container failed endpoint verification: {error}"
+                        "started inference container failed endpoint verification: {error}{port_details}"
                     ))
                 }),
                 Err(error) => Err(error),
