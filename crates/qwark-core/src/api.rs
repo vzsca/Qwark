@@ -707,10 +707,8 @@ async fn auth_register(
     let username = request.username;
     let display_name = request.display_name;
     let password = request.password;
-    match tokio::task::spawn_blocking(move || {
-        auth.register(&username, &display_name, &password)
-    })
-    .await
+    match tokio::task::spawn_blocking(move || auth.register(&username, &display_name, &password))
+        .await
     {
         Ok(Ok(credentials)) => credentials_response(credentials, StatusCode::CREATED),
         Ok(Err(error)) => (auth_error_status(&error), error.to_string()).into_response(),
@@ -818,10 +816,8 @@ async fn auth_two_factor_enable(
     };
     let password = request.password;
     let code = request.code;
-    match tokio::task::spawn_blocking(move || {
-        auth.confirm_two_factor_setup(&password, &code)
-    })
-    .await
+    match tokio::task::spawn_blocking(move || auth.confirm_two_factor_setup(&password, &code))
+        .await
     {
         Ok(Ok(recovery_codes)) => Json(RecoveryCodesResponse { recovery_codes }).into_response(),
         Ok(Err(error)) => (auth_error_status(&error), error.to_string()).into_response(),
