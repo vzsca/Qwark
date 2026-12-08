@@ -798,4 +798,62 @@ mod tests {
         drop(storage);
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn startup_recovers_a_model_file_quarantined_before_catalogue_deletion() {
+        let root = temp_root();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let manager = ModelManager::new(paths.clone(), storage.clone());
+        let source = root.join("tiny.gguf");
+        let mut fixture = Vec::from(&b"GGUF"[..]);
+        fixture.extend_from_slice(&3_u32.to_le_bytes());
+        fixture.extend_from_slice(&[0_u8; 16]);
+        fs::write(&source, fixture).unwrap();
+
+        let imported = manager.import_gguf(&source, "Tiny model", None).unwrap();
+        let original = paths.models.join(format!("{}.gguf", imported.id));
+        let quarantine = paths
+            .models
+            .join(format!(".delete-{}-{}.tmp", imported.id, Uuid::new_v4()));
+        fs::rename(&original, &quarantine).unwrap();
+
+        assert_eq!(manager.cleanup_stale_deletions().unwrap(), 1);
+        assert!(original.is_file());
+        assert!(!quarantine.exists());
+        assert_eq!(manager.list().unwrap().len(), 1);
+
+        drop(manager);
+        drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn startup_finishes_removal_when_catalogue_entry_is_already_gone() {
+        let root = temp_root();
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let manager = ModelManager::new(paths.clone(), storage.clone());
+        let source = root.join("tiny.gguf");
+        let mut fixture = Vec::from(&b"GGUF"[..]);
+        fixture.extend_from_slice(&3_u32.to_le_bytes());
+        fixture.extend_from_slice(&[0_u8; 16]);
+        fs::write(&source, fixture).unwrap();
+
+        let imported = manager.import_gguf(&source, "Tiny model", None).unwrap();
+        let original = paths.models.join(format!("{}.gguf", imported.id));
+        let quarantine = paths
+            .models
+            .join(format!(".delete-{}-{}.tmp", imported.id, Uuid::new_v4()));
+        fs::rename(&original, &quarantine).unwrap();
+        assert!(storage.delete_model(&imported.id).unwrap());
+
+        assert_eq!(manager.cleanup_stale_deletions().unwrap(), 1);
+        assert!(!quarantine.exists());
+        assert!(manager.list().unwrap().is_empty());
+
+        drop(manager);
+        drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+
 }
