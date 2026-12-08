@@ -1499,6 +1499,32 @@ mod tests {
         restarted.reconcile_managed_containers().await.unwrap();
         assert_eq!(restarted.resources.snapshot().unwrap().active_leases, 1);
 
+        // Also cover the other terminal outcome: Docker later confirms that
+        // the interrupted create never produced a container. Its conservative
+        // pending reservation must be released without disturbing the
+        // reservation belonging to the recovered container.
+        let missing_approval_id = "ap-fedcba9876543210fedcba9876543210";
+        storage
+            .upsert_pending_container_creation(&PendingContainerCreation {
+                approval_id: missing_approval_id.into(),
+                component_id: "controller-test".into(),
+                model_id: None,
+                resources: requested_resources,
+            })
+            .unwrap();
+        *runtime.list_error.lock().unwrap() = true;
+        restarted.reconcile_managed_containers().await.unwrap();
+        assert_eq!(restarted.resources.snapshot().unwrap().active_leases, 2);
+        *runtime.list_error.lock().unwrap() = false;
+        restarted.reconcile_managed_containers().await.unwrap();
+        assert!(
+            storage
+                .list_pending_container_creations()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(restarted.resources.snapshot().unwrap().active_leases, 1);
+
         drop(restarted);
         drop(storage);
         std::fs::remove_dir_all(paths.root).unwrap();
