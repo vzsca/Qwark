@@ -222,7 +222,10 @@ impl ModelManager {
                 "staged upload must be inside the managed model directory",
             ));
         }
-        let filename = staged.file_name().and_then(|value| value.to_str()).unwrap_or("");
+        let filename = staged
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("");
         if !filename.starts_with(".upload-") || !filename.ends_with(".tmp") {
             return Err(ModelManagerError::InvalidInput(
                 "staged upload has an invalid filename",
