@@ -8,7 +8,7 @@ RUN apt-get update \
 WORKDIR /src
 COPY server.rs ./server.rs
 RUN rustc --edition=2024 --target x86_64-unknown-linux-musl \
-    --opt-level=2 --strip=symbols -C linker=musl-gcc server.rs -o /qwark-inference-fixture
+    -C opt-level=2 -C strip=symbols -C linker=musl-gcc server.rs -o /qwark-inference-fixture
 
 FROM scratch
 COPY --from=build /qwark-inference-fixture /qwark-inference-fixture
