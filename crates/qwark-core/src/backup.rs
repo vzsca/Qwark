@@ -265,8 +265,10 @@ impl BackupManager {
             .paths
             .root
             .join(format!(".rollback-{}", Uuid::new_v4()));
-        fs::create_dir(&stage)?;
-        fs::create_dir(&rollback)?;
+        // These directories temporarily contain both the incoming backup and
+        // the previous installation. Restrict them before copying any data.
+        create_private_directory(&stage)?;
+        create_private_directory(&rollback)?;
         let names = ["state.sqlite3", "models", "logs", "cache"];
         let mut moved_old: Vec<&str> = Vec::new();
         let mut installed: Vec<&str> = Vec::new();
@@ -363,6 +365,15 @@ impl BackupManager {
         }
         Ok(path)
     }
+}
+
+fn create_private_directory(path: &Path) -> Result<(), BackupError> {
+    fs::create_dir(path)?;
+    if let Err(error) = restrict_directory_permissions(path) {
+        let _ = fs::remove_dir(path);
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 fn read_manifest(directory: &Path) -> Result<BackupManifest, BackupError> {
@@ -494,6 +505,24 @@ fn now_unix() -> u64 {
 mod tests {
     use super::*;
     use crate::storage::AppPaths;
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_work_directories_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("qwark-private-restore-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let private = root.join("restore-stage");
+        create_private_directory(&private).unwrap();
+
+        assert_eq!(
+            fs::metadata(&private).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn backup_can_be_created_verified_and_restored() {
