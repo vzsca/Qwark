@@ -85,7 +85,9 @@ pub fn encrypt<R: Read, W: Write>(
             .map_err(|_| CryptoBackupError::Authentication)?;
         output.write_all(&length.to_be_bytes())?;
         output.write_all(&encrypted)?;
-        counter = counter.checked_add(1).ok_or(CryptoBackupError::InvalidEnvelope)?;
+        counter = counter
+            .checked_add(1)
+            .ok_or(CryptoBackupError::InvalidEnvelope)?;
     }
     // An explicit terminator distinguishes a complete stream from truncation.
     output.write_all(&0u32.to_be_bytes())?;
