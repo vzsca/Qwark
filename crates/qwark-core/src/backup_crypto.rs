@@ -264,6 +264,17 @@ mod tests {
     }
 
     #[test]
+    fn header_is_authenticated_even_for_empty_payloads() {
+        let mut encrypted = Vec::new();
+        encrypt(&b""[..], &mut encrypted, PASSWORD).unwrap();
+        encrypted[15] ^= 0x01;
+        assert!(matches!(
+            decrypt(encrypted.as_slice(), Vec::new(), PASSWORD),
+            Err(CryptoBackupError::Authentication)
+        ));
+    }
+
+    #[test]
     fn truncation_and_trailing_data_are_rejected() {
         let mut encrypted = Vec::new();
         encrypt(b"payload".as_slice(), &mut encrypted, PASSWORD).unwrap();
