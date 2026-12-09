@@ -87,7 +87,8 @@ fn valid_image_repository(repository: &str) -> bool {
         &components[..]
     };
 
-    path.iter().all(|component| valid_repository_component(component))
+    path.iter()
+        .all(|component| valid_repository_component(component))
 }
 
 fn valid_image_digest(image: &str) -> bool {
