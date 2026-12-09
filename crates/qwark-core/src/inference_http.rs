@@ -268,7 +268,9 @@ impl InferenceBackend for LocalOpenAiBackend {
 /// treated as one delimiter; a CR at the end of a non-final chunk is held
 /// until the next chunk determines whether it is CRLF or a CR-only delimiter.
 fn take_sse_line(pending: &mut Vec<u8>, final_chunk: bool) -> Option<Vec<u8>> {
-    let index = pending.iter().position(|byte| matches!(byte, b'\r' | b'\n'))?;
+    let index = pending
+        .iter()
+        .position(|byte| matches!(byte, b'\r' | b'\n'))?;
     let delimiter = pending[index];
     if delimiter == b'\r' && index + 1 == pending.len() && !final_chunk {
         return None;
