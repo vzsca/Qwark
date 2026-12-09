@@ -109,7 +109,12 @@ impl LocalAuth {
              CREATE TABLE IF NOT EXISTS local_recovery_codes (
                 code_hash BLOB PRIMARY KEY,
                 created_at INTEGER NOT NULL
-             );",
+             );
+             CREATE TABLE IF NOT EXISTS local_login_failures (
+                failed_at INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_local_login_failures_time
+                ON local_login_failures(failed_at);",
         )?;
         let setup_required: bool = connection.query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM local_account WHERE singleton=1)",
