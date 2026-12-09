@@ -41,21 +41,13 @@ pub fn export_encrypted(
     let plaintext = work.join("package.tmp");
     let mut created_output = false;
     let result = (|| {
-        let mut package = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&plaintext)?;
-        restrict_file_permissions(&plaintext)?;
+        let mut package = create_private_file(&plaintext)?;
         write_package(&source, &mut package)?;
         package.sync_all()?;
 
         let mut input = File::open(&plaintext)?;
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(destination)?;
+        let mut output = create_private_file(destination)?;
         created_output = true;
-        restrict_file_permissions(destination)?;
         if let Err(error) = backup_crypto::encrypt(&mut input, &mut output, password) {
             let _ = fs::remove_file(destination);
             return Err(BackupError::Crypto(error));
@@ -95,11 +87,7 @@ pub fn import_encrypted(
     let imported = root.join(format!("backup-import-{}", Uuid::new_v4().simple()));
     let result = (|| {
         let mut input = File::open(source)?;
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&plaintext)?;
-        restrict_file_permissions(&plaintext)?;
+        let mut output = create_private_file(&plaintext)?;
         {
             let mut limited = LimitedWriter {
                 inner: &mut output,
@@ -213,11 +201,7 @@ fn read_package(source: &Path, destination: &Path) -> Result<(), BackupError> {
             .ok_or(BackupError::Invalid("invalid backup path"))?;
         fs::create_dir_all(parent)?;
         restrict_directory_permissions(parent)?;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target)?;
-        restrict_file_permissions(&target)?;
+        let mut file = create_private_file(&target)?;
         let mut hasher = Sha256::new();
         let mut remaining = item.size_bytes;
         while remaining > 0 {
@@ -244,13 +228,9 @@ fn read_package(source: &Path, destination: &Path) -> Result<(), BackupError> {
         ));
     }
     let manifest_path = destination.join("manifest.json");
-    let mut output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&manifest_path)?;
+    let mut output = create_private_file(&manifest_path)?;
     output.write_all(&manifest_bytes)?;
     output.sync_all()?;
-    restrict_file_permissions(&manifest_path)?;
     Ok(())
 }
 
@@ -298,6 +278,25 @@ fn validate_manifest(manifest: &BackupManifest) -> Result<(), BackupError> {
         return Err(BackupError::Invalid("backup database is missing"));
     }
     Ok(())
+}
+
+fn create_private_file(path: &Path) -> Result<File, BackupError> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    // Set restrictive Unix permissions in open(2) itself. Applying chmod
+    // after creation leaves a window where local users may read the file.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    if let Err(error) = restrict_file_permissions(path) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(error.into());
+    }
+    Ok(file)
 }
 
 fn create_private_directory(path: &Path) -> Result<(), BackupError> {
@@ -369,6 +368,25 @@ mod tests {
         assert!(import_encrypted(&manager, &encrypted, b"wrong-password").is_err());
 
         drop(storage);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn newly_created_backup_files_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("qwark-private-file-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("secret.qwarkenc");
+        let file = create_private_file(&path).unwrap();
+
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        drop(file);
         fs::remove_dir_all(root).unwrap();
     }
 
