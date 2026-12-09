@@ -601,7 +601,9 @@ async fn protect_local_api(
         let Some(auth) = &state.local_auth else {
             return StatusCode::UNAUTHORIZED.into_response();
         };
-        let token = session_cookie(request.headers()).unwrap_or_default().to_owned();
+        let token = session_cookie(request.headers())
+            .unwrap_or_default()
+            .to_owned();
         let is_safe_method = matches!(request.method().as_str(), "GET" | "HEAD" | "OPTIONS");
         let csrf = if is_safe_method {
             None
