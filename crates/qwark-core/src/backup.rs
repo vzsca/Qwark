@@ -265,8 +265,12 @@ impl BackupManager {
             .paths
             .root
             .join(format!(".rollback-{}", Uuid::new_v4()));
+        // These directories temporarily contain both the incoming backup and
+        // the previous installation. Restrict them before copying any data.
         fs::create_dir(&stage)?;
+        restrict_directory_permissions(&stage)?;
         fs::create_dir(&rollback)?;
+        restrict_directory_permissions(&rollback)?;
         let names = ["state.sqlite3", "models", "logs", "cache"];
         let mut moved_old: Vec<&str> = Vec::new();
         let mut installed: Vec<&str> = Vec::new();
