@@ -329,7 +329,9 @@ impl LocalAuth {
                     |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
                 )
                 .optional()?;
-            if current_secret.as_ref() != Some(&(encrypted_secret.clone(), totp_salt.clone())) {
+            if current_secret.as_ref().is_none_or(|(stored_secret, stored_salt)| {
+                stored_secret != &encrypted_secret || stored_salt != &totp_salt
+            }) {
                 drop(connection);
                 self.record_auth_failure(&mut failures)?;
                 return Err(AuthError::InvalidTwoFactor);
