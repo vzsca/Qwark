@@ -55,3 +55,18 @@ test("ignores fields unrelated to event dispatch", () => {
     { event: "message", data: "ok" },
   ]);
 });
+
+test("handles a split UTF-8 BOM, CR-only line endings, and empty data events", () => {
+  const events = [];
+  const parser = createSseParser(event => events.push(event));
+  const bom = bytes("\uFEFF");
+  parser.push(bom.slice(0, 1));
+  parser.push(bom.slice(1));
+  parser.push(bytes("event: notice\rdata:\r\rdata: next\r\r"));
+  parser.finish();
+
+  assert.deepEqual(events, [
+    { event: "notice", data: "" },
+    { event: "message", data: "next" },
+  ]);
+});
