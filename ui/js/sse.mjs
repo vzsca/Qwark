@@ -33,15 +33,15 @@ export function createSseParser(onEvent) {
 
   function drain(final = false) {
     while (true) {
-      const match = /[\\r\\n]/.exec(buffer);
+      const match = /[\r\n]/.exec(buffer);
       if (!match) break;
 
       const index = match.index;
       const separator = buffer[index];
-      if (separator === "\\r" && index === buffer.length - 1 && !final) break;
+      if (separator === "\r" && index === buffer.length - 1 && !final) break;
 
       const line = buffer.slice(0, index);
-      const width = separator === "\\r" && buffer[index + 1] === "\\n" ? 2 : 1;
+      const width = separator === "\r" && buffer[index + 1] === "\n" ? 2 : 1;
       buffer = buffer.slice(index + width);
       consumeLine(line);
     }
