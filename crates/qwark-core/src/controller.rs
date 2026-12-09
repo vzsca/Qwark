@@ -154,6 +154,15 @@ impl RuntimeController {
                         created_at: String::new(),
                     };
                     storage.complete_pending_container_creation(&pending.approval_id, &record)?;
+                    let pending_key = format!("pending:{}", pending.approval_id);
+                    if let Some(lease_id) = self
+                        .container_leases
+                        .lock()
+                        .map_err(|_| ControllerError::ResourceLeaseLockPoisoned)?
+                        .remove(&pending_key)
+                    {
+                        self.resources.release(&lease_id)?;
+                    }
                     tracing::info!(
                         component = %pending.component_id,
                         container = %container_id,
@@ -162,6 +171,15 @@ impl RuntimeController {
                 }
                 Ok(None) => {
                     storage.delete_pending_container_creation(&pending.approval_id)?;
+                    let pending_key = format!("pending:{}", pending.approval_id);
+                    if let Some(lease_id) = self
+                        .container_leases
+                        .lock()
+                        .map_err(|_| ControllerError::ResourceLeaseLockPoisoned)?
+                        .remove(&pending_key)
+                    {
+                        self.resources.release(&lease_id)?;
+                    }
                 }
                 Err(error) => {
                     // The runtime could not tell us whether Docker completed
@@ -1379,8 +1397,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn startup_reconciliation_recovers_pending_container_creation() {
-        let (controller, runtime, _permissions, _permission_path, _audit_path) = setup();
+    async fn startup_reconciliation_recovers_pending_container_creation_after_core_restart() {
+        let (controller, runtime, permissions, permission_path, audit_path) = setup();
         let container_id = "f".repeat(64);
         let approval_id = "ap-0123456789abcdef0123456789abcdef";
         runtime.containers.lock().unwrap().push(ContainerSummary {
@@ -1399,7 +1417,7 @@ mod tests {
             crate::storage::AppPaths::under(path("pending-create-recovery").with_extension("data"))
                 .unwrap();
         let storage = AppStorage::open(&paths).unwrap();
-        let resources = crate::resource_manager::ResourceVector {
+        let requested_resources = crate::resource_manager::ResourceVector {
             cpu_millis: 1_000,
             memory_bytes: 512 * 1024 * 1024,
             storage_bytes: 0,
@@ -1411,17 +1429,54 @@ mod tests {
                 approval_id: approval_id.into(),
                 component_id: "controller-test".into(),
                 model_id: Some("recovered-model".into()),
-                resources,
+                resources: requested_resources,
             })
             .unwrap();
 
-        let controller = controller.with_storage(storage.clone());
-        controller.reconcile_managed_containers().await.unwrap();
+        // Simulate Core exiting after Docker created the container but before
+        // the managed-container record was committed. Reopen SQLite and build
+        // a fresh controller so no in-memory state can help the recovery.
+        drop(controller);
+        drop(storage);
+        let storage = AppStorage::open(&paths).unwrap();
+        assert_eq!(storage.list_pending_container_creations().unwrap().len(), 1);
+
+        let audit = AuditLog::open(&audit_path).unwrap();
+        let approvals = Arc::new(ApprovalQueue::new(audit.clone()));
+        let resources = Arc::new(
+            ResourceManager::new(crate::resource_manager::ResourceVector {
+                cpu_millis: 8_000,
+                memory_bytes: 8 * 1024 * 1024 * 1024,
+                storage_bytes: 100 * 1024 * 1024 * 1024,
+                pids: 4_096,
+                gpu_memory_bytes: 0,
+            })
+            .unwrap(),
+        );
+        let restarted = RuntimeController::new(
+            runtime.clone(),
+            permissions.clone(),
+            approvals,
+            audit,
+            resources,
+        )
+        .with_storage(storage.clone());
+
+        *runtime.list_error.lock().unwrap() = true;
+        restarted.reconcile_managed_containers().await.unwrap();
+        assert_eq!(storage.list_pending_container_creations().unwrap().len(), 1);
+        assert_eq!(restarted.resources.snapshot().unwrap().active_leases, 1);
+
+        // Docker becomes available on a later reconciliation. The temporary
+        // pending-intent lease must be transferred, not duplicated.
+        *runtime.list_error.lock().unwrap() = false;
+        restarted.reconcile_managed_containers().await.unwrap();
 
         let records = storage.list_managed_containers().unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].container_id, container_id);
         assert_eq!(records[0].model_id.as_deref(), Some("recovered-model"));
+        assert_eq!(records[0].resources, requested_resources);
         assert!(
             storage
                 .list_pending_container_creations()
@@ -1429,25 +1484,52 @@ mod tests {
                 .is_empty()
         );
         assert!(
-            controller
+            restarted
                 .has_container_lease(&records[0].container_id)
                 .unwrap()
         );
         assert_eq!(
-            controller
+            restarted
                 .inference_container_for_model("recovered-model")
                 .unwrap(),
             Some(records[0].container_id.clone())
         );
 
-        // Reconciliation may be retried in-process; it must not reserve the
-        // same container's resources more than once.
-        controller.reconcile_managed_containers().await.unwrap();
-        assert_eq!(controller.resources.snapshot().unwrap().active_leases, 1);
+        // A repeated startup reconciliation must not double-reserve resources.
+        restarted.reconcile_managed_containers().await.unwrap();
+        assert_eq!(restarted.resources.snapshot().unwrap().active_leases, 1);
 
-        drop(controller);
+        // Also cover the other terminal outcome: Docker later confirms that
+        // the interrupted create never produced a container. Its conservative
+        // pending reservation must be released without disturbing the
+        // reservation belonging to the recovered container.
+        let missing_approval_id = "ap-fedcba9876543210fedcba9876543210";
+        storage
+            .upsert_pending_container_creation(&PendingContainerCreation {
+                approval_id: missing_approval_id.into(),
+                component_id: "controller-test".into(),
+                model_id: None,
+                resources: requested_resources,
+            })
+            .unwrap();
+        *runtime.list_error.lock().unwrap() = true;
+        restarted.reconcile_managed_containers().await.unwrap();
+        assert_eq!(restarted.resources.snapshot().unwrap().active_leases, 2);
+        *runtime.list_error.lock().unwrap() = false;
+        restarted.reconcile_managed_containers().await.unwrap();
+        assert!(
+            storage
+                .list_pending_container_creations()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(restarted.resources.snapshot().unwrap().active_leases, 1);
+
+        drop(restarted);
         drop(storage);
         std::fs::remove_dir_all(paths.root).unwrap();
+        let _ = std::fs::remove_file(permission_path);
+        let _ = std::fs::remove_file(audit_path);
     }
 
     #[tokio::test]

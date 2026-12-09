@@ -82,7 +82,7 @@ This preview does not claim to provide:
 - a plugin marketplace or a complete plugin manager;
 - multi-user accounts, account recovery and account administration;
 - a maintained, preconfigured inference image;
-- recovery/reconciliation of inference containers after an unexpected Core restart;
+- full end-to-end validation of inference-container recovery after an unexpected Core restart on every supported Docker host; the Core persists create intents and reconciles uniquely labelled containers at startup, but this path still needs real-host release validation;
 - production-grade backup, migration or upgrade tooling.
 
 Check the release notes and the repository's public-beta readiness document before reporting a bug.
