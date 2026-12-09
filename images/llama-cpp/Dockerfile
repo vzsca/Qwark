@@ -6,7 +6,12 @@ FROM ubuntu:24.04 AS llama-build
 ARG DEBIAN_FRONTEND=noninteractive
 ARG LLAMA_CPP_REVISION=6e782a1e679bc9dcc1d9ea65b0f97baa97666008
 
-RUN apt-get update \
+RUN for attempt in 1 2 3 4 5; do \
+        rm -rf /var/lib/apt/lists/*; \
+        if apt-get -o Acquire::Retries=3 update; then break; fi; \
+        if [ "$attempt" -eq 5 ]; then exit 1; fi; \
+        sleep "$((attempt * 5))"; \
+    done \
     && apt-get install --yes --no-install-recommends \
         build-essential \
         ca-certificates \
@@ -40,7 +45,12 @@ RUN cmake -S . -B build \
 
 FROM rust:1.89-slim AS proxy-build
 
-RUN apt-get update \
+RUN for attempt in 1 2 3 4 5; do \
+        rm -rf /var/lib/apt/lists/*; \
+        if apt-get -o Acquire::Retries=3 update; then break; fi; \
+        if [ "$attempt" -eq 5 ]; then exit 1; fi; \
+        sleep "$((attempt * 5))"; \
+    done \
     && apt-get install --yes --no-install-recommends musl-tools \
     && rm -rf /var/lib/apt/lists/* \
     && rustup target add x86_64-unknown-linux-musl
@@ -55,7 +65,12 @@ FROM ubuntu:24.04 AS runtime
 
 ARG DEBIAN_FRONTEND=noninteractive
 
-RUN apt-get update \
+RUN for attempt in 1 2 3 4 5; do \
+        rm -rf /var/lib/apt/lists/*; \
+        if apt-get -o Acquire::Retries=3 update; then break; fi; \
+        if [ "$attempt" -eq 5 ]; then exit 1; fi; \
+        sleep "$((attempt * 5))"; \
+    done \
     && apt-get install --yes --no-install-recommends \
         ca-certificates \
         libgcc-s1 \
