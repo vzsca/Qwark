@@ -1402,18 +1402,30 @@ mod tests {
             return;
         }
 
-        let root = PathBuf::from(
-            std::env::var_os("QWARK_DOCKER_RESTART_ROOT")
-                .expect("process-restart test root must be configured"),
-        );
-        let approval_id = std::env::var("QWARK_DOCKER_RESTART_APPROVAL")
-            .expect("process-restart approval ID must be configured");
+        let is_child = std::env::var("QWARK_DOCKER_PROCESS_RESTART_CHILD").as_deref() == Ok("1");
+        let (root, approval_id) = if is_child {
+            (
+                PathBuf::from(
+                    std::env::var_os("QWARK_DOCKER_RESTART_ROOT")
+                        .expect("process-restart test root must be configured"),
+                ),
+                std::env::var("QWARK_DOCKER_RESTART_APPROVAL")
+                    .expect("process-restart approval ID must be configured"),
+            )
+        } else {
+            let root = std::env::temp_dir().join(format!(
+                "qwark-process-restart-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&root).expect("create process-restart test root");
+            (root, uuid::Uuid::new_v4().to_string())
+        };
         let component_id = "qwark-ci";
 
         // The child process persists the create intent, asks the real Docker
         // Engine to create the labelled container, then exits without running
         // destructors or writing the returned container ID to SQLite.
-        if std::env::var("QWARK_DOCKER_PROCESS_RESTART_CHILD").as_deref() == Ok("1") {
+        if is_child {
             let image = std::env::var("QWARK_DOCKER_INTEGRATION_IMAGE")
                 .expect("Docker integration image digest must be configured");
             let paths = crate::storage::AppPaths::under(root).unwrap();
@@ -1460,8 +1472,8 @@ mod tests {
         let storage = AppStorage::open(&paths).unwrap();
         assert_eq!(storage.list_pending_container_creations().unwrap().len(), 1);
 
-        let permissions = Arc::new(PermissionStore::open(&root.join("permissions.json")).unwrap());
-        let audit = AuditLog::open(&root.join("audit.jsonl")).unwrap();
+        let permissions = Arc::new(PermissionStore::open(root.join("permissions.json")).unwrap());
+        let audit = AuditLog::open(root.join("audit.jsonl")).unwrap();
         let approvals = Arc::new(ApprovalQueue::new(audit.clone()));
         let resources = Arc::new(
             ResourceManager::new(crate::resource_manager::ResourceVector {
