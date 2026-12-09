@@ -148,7 +148,9 @@ pub fn decrypt<R: Read, W: Write>(
             .open_in_place(nonce, Aad::from(aad.as_slice()), &mut encrypted)
             .map_err(|_| CryptoBackupError::Authentication)?;
         output.write_all(plaintext)?;
-        counter = counter.checked_add(1).ok_or(CryptoBackupError::InvalidEnvelope)?;
+        counter = counter
+            .checked_add(1)
+            .ok_or(CryptoBackupError::InvalidEnvelope)?;
     }
 }
 
