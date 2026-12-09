@@ -304,26 +304,30 @@ impl LocalAuth {
             return Err(AuthError::InvalidCredentials);
         }
 
-        let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
-        let encrypted_secret = connection
-            .query_row(
-                "SELECT secret,salt FROM local_totp WHERE singleton=1 AND enabled=1",
-                [],
-                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
-            )
-            .optional()?;
+        let encrypted_secret = {
+            let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+            connection
+                .query_row(
+                    "SELECT secret,salt FROM local_totp WHERE singleton=1 AND enabled=1",
+                    [],
+                    |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
+                )
+                .optional()?
+        };
         if let Some((encrypted_secret, totp_salt)) = encrypted_secret {
             let Some(code) = two_factor_code else {
                 return Err(AuthError::TwoFactorRequired);
             };
+            // Decryption derives a key with PBKDF2; never hold the SQLite
+            // connection mutex while doing that CPU-intensive work.
             let secret = decrypt_totp_secret(&encrypted_secret, password, &totp_salt)?;
+            let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
             if !verify_two_factor_code(&connection, &secret, code)? {
                 drop(connection);
                 self.record_auth_failure(&mut failures)?;
                 return Err(AuthError::InvalidTwoFactor);
             }
         }
-        drop(connection);
 
         self.clear_auth_failures(&mut failures)?;
         drop(failures);
