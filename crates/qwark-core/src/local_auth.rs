@@ -304,26 +304,47 @@ impl LocalAuth {
             return Err(AuthError::InvalidCredentials);
         }
 
-        let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
-        let encrypted_secret = connection
-            .query_row(
-                "SELECT secret,salt FROM local_totp WHERE singleton=1 AND enabled=1",
-                [],
-                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
-            )
-            .optional()?;
+        let encrypted_secret = {
+            let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+            connection
+                .query_row(
+                    "SELECT secret,salt FROM local_totp WHERE singleton=1 AND enabled=1",
+                    [],
+                    |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
+                )
+                .optional()?
+        };
         if let Some((encrypted_secret, totp_salt)) = encrypted_secret {
             let Some(code) = two_factor_code else {
                 return Err(AuthError::TwoFactorRequired);
             };
+            // Decryption derives a key with PBKDF2; never hold the SQLite
+            // connection mutex while doing that CPU-intensive work.
             let secret = decrypt_totp_secret(&encrypted_secret, password, &totp_salt)?;
+            let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+            let current_secret = connection
+                .query_row(
+                    "SELECT secret,salt FROM local_totp WHERE singleton=1 AND enabled=1",
+                    [],
+                    |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
+                )
+                .optional()?;
+            if current_secret
+                .as_ref()
+                .is_none_or(|(stored_secret, stored_salt)| {
+                    stored_secret != &encrypted_secret || stored_salt != &totp_salt
+                })
+            {
+                drop(connection);
+                self.record_auth_failure(&mut failures)?;
+                return Err(AuthError::InvalidTwoFactor);
+            }
             if !verify_two_factor_code(&connection, &secret, code)? {
                 drop(connection);
                 self.record_auth_failure(&mut failures)?;
                 return Err(AuthError::InvalidTwoFactor);
             }
         }
-        drop(connection);
 
         self.clear_auth_failures(&mut failures)?;
         drop(failures);
@@ -346,38 +367,69 @@ impl LocalAuth {
     pub fn begin_two_factor_setup(&self, password: &str) -> Result<(String, String), AuthError> {
         let mut failures = self.begin_auth_attempt()?;
         let secret = totp::generate_secret().map_err(|_| AuthError::Random)?;
-        let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let enabled: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM local_totp WHERE singleton=1 AND enabled=1)",
-            [],
-            |row| row.get(0),
-        )?;
-        if enabled {
-            return Err(AuthError::TwoFactorAlreadyEnabled);
-        }
-        let (username, salt, expected): (String, Vec<u8>, Vec<u8>) = transaction
-            .query_row(
-                "SELECT username,salt,password_hash FROM local_account WHERE singleton=1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?
-            .ok_or(AuthError::NotConfigured)?;
-        if password.is_empty()
-            || password.len() > 1024
-            || !constant_time_eq(&hash_password(password, &salt), &expected)
-        {
-            drop(transaction);
-            drop(connection);
-            self.record_auth_failure(&mut failures)?;
-            return Err(AuthError::InvalidCredentials);
-        }
         let mut totp_salt = [0_u8; PASSWORD_SALT_BYTES];
         SystemRandom::new()
             .fill(&mut totp_salt)
             .map_err(|_| AuthError::Random)?;
+
+        // Read the account snapshot under the connection lock, then perform
+        // PBKDF2 and secret encryption without holding SQLite's mutex.
+        let (username, account_salt, expected_hash, enabled) = {
+            let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+            let enabled: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM local_totp WHERE singleton=1 AND enabled=1)",
+                [],
+                |row| row.get(0),
+            )?;
+            let account = connection
+                .query_row(
+                    "SELECT username,salt,password_hash FROM local_account WHERE singleton=1",
+                    [],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, Vec<u8>>(1)?,
+                            row.get::<_, Vec<u8>>(2)?,
+                        ))
+                    },
+                )
+                .optional()?
+                .ok_or(AuthError::NotConfigured)?;
+            (account.0, account.1, account.2, enabled)
+        };
+        if enabled {
+            return Err(AuthError::TwoFactorAlreadyEnabled);
+        }
+        if password.is_empty()
+            || password.len() > 1024
+            || !constant_time_eq(&hash_password(password, &account_salt), &expected_hash)
+        {
+            self.record_auth_failure(&mut failures)?;
+            return Err(AuthError::InvalidCredentials);
+        }
+
         let encrypted_secret = encrypt_totp_secret(&secret, password, &totp_salt)?;
+        let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current_enabled: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_totp WHERE singleton=1 AND enabled=1)",
+            [],
+            |row| row.get(0),
+        )?;
+        if current_enabled {
+            return Err(AuthError::TwoFactorAlreadyEnabled);
+        }
+        let current_hash: Vec<u8> = transaction
+            .query_row(
+                "SELECT password_hash FROM local_account WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(AuthError::NotConfigured)?;
+        if current_hash != expected_hash {
+            return Err(AuthError::InvalidCredentials);
+        }
         transaction.execute(
             "INSERT INTO local_totp(singleton,secret,salt,enabled,created_at)
              VALUES(1,?1,?2,0,?3)
@@ -401,40 +453,45 @@ impl LocalAuth {
         code: &str,
     ) -> Result<Vec<String>, AuthError> {
         let mut failures = self.begin_auth_attempt()?;
-        let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (encrypted_secret, totp_salt, enabled): (Vec<u8>, Vec<u8>, bool) = transaction
-            .query_row(
-                "SELECT secret,salt,enabled FROM local_totp WHERE singleton=1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        let (encrypted_secret, totp_salt, enabled, account_salt, expected_hash) = {
+            let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+            let (encrypted_secret, totp_salt, enabled): (Vec<u8>, Vec<u8>, bool) = connection
+                .query_row(
+                    "SELECT secret,salt,enabled FROM local_totp WHERE singleton=1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?
+                .ok_or(AuthError::InvalidTwoFactor)?;
+            let (account_salt, expected_hash): (Vec<u8>, Vec<u8>) = connection
+                .query_row(
+                    "SELECT salt,password_hash FROM local_account WHERE singleton=1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?
+                .ok_or(AuthError::NotConfigured)?;
+            (
+                encrypted_secret,
+                totp_salt,
+                enabled,
+                account_salt,
+                expected_hash,
             )
-            .optional()?
-            .ok_or(AuthError::InvalidTwoFactor)?;
+        };
         if enabled {
             return Err(AuthError::TwoFactorAlreadyEnabled);
         }
-        let (account_salt, expected): (Vec<u8>, Vec<u8>) = transaction
-            .query_row(
-                "SELECT salt,password_hash FROM local_account WHERE singleton=1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?
-            .ok_or(AuthError::NotConfigured)?;
         if password.is_empty()
             || password.len() > 1024
-            || !constant_time_eq(&hash_password(password, &account_salt), &expected)
+            || !constant_time_eq(&hash_password(password, &account_salt), &expected_hash)
         {
-            drop(transaction);
-            drop(connection);
             self.record_auth_failure(&mut failures)?;
             return Err(AuthError::InvalidCredentials);
         }
+        // PBKDF2-based decryption is deliberately outside the connection lock.
         let secret = decrypt_totp_secret(&encrypted_secret, password, &totp_salt)?;
         if !totp::verify(&secret, code, now_unix() as u64) {
-            drop(transaction);
-            drop(connection);
             self.record_auth_failure(&mut failures)?;
             return Err(AuthError::InvalidTwoFactor);
         }
@@ -442,6 +499,34 @@ impl LocalAuth {
         let recovery_codes = (0..10)
             .map(|_| random_hex(16).map(|code| code.to_ascii_uppercase()))
             .collect::<Result<Vec<_>, _>>()?;
+        let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (current_secret, current_salt, current_enabled): (Vec<u8>, Vec<u8>, bool) = transaction
+            .query_row(
+                "SELECT secret,salt,enabled FROM local_totp WHERE singleton=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?
+            .ok_or(AuthError::InvalidTwoFactor)?;
+        let current_hash: Vec<u8> = transaction
+            .query_row(
+                "SELECT password_hash FROM local_account WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(AuthError::NotConfigured)?;
+        if current_enabled {
+            return Err(AuthError::TwoFactorAlreadyEnabled);
+        }
+        if current_secret != encrypted_secret
+            || current_salt != totp_salt
+            || current_hash != expected_hash
+        {
+            return Err(AuthError::InvalidTwoFactor);
+        }
+
         for recovery_code in &recovery_codes {
             let normalized = recovery_code.to_ascii_lowercase();
             transaction.execute(
@@ -459,26 +544,46 @@ impl LocalAuth {
 
     pub fn disable_two_factor(&self, password: &str, code: &str) -> Result<(), AuthError> {
         let mut failures = self.begin_auth_attempt()?;
-        let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (salt, expected): (Vec<u8>, Vec<u8>) = transaction
-            .query_row(
-                "SELECT salt,password_hash FROM local_account WHERE singleton=1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?
-            .ok_or(AuthError::NotConfigured)?;
+        let (account_salt, expected_hash, encrypted_secret, totp_salt) = {
+            let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+            let (account_salt, expected_hash): (Vec<u8>, Vec<u8>) = connection
+                .query_row(
+                    "SELECT salt,password_hash FROM local_account WHERE singleton=1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?
+                .ok_or(AuthError::NotConfigured)?;
+            let (encrypted_secret, totp_salt): (Vec<u8>, Vec<u8>) = connection
+                .query_row(
+                    "SELECT secret,salt FROM local_totp WHERE singleton=1 AND enabled=1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?
+                .ok_or(AuthError::InvalidTwoFactor)?;
+            (account_salt, expected_hash, encrypted_secret, totp_salt)
+        };
         if password.is_empty()
             || password.len() > 1024
-            || !constant_time_eq(&hash_password(password, &salt), &expected)
+            || !constant_time_eq(&hash_password(password, &account_salt), &expected_hash)
         {
-            drop(transaction);
-            drop(connection);
             self.record_auth_failure(&mut failures)?;
             return Err(AuthError::InvalidCredentials);
         }
-        let (encrypted_secret, totp_salt): (Vec<u8>, Vec<u8>) = transaction
+        let secret = decrypt_totp_secret(&encrypted_secret, password, &totp_salt)?;
+
+        let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current_hash: Vec<u8> = transaction
+            .query_row(
+                "SELECT password_hash FROM local_account WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(AuthError::NotConfigured)?;
+        let (current_secret, current_salt): (Vec<u8>, Vec<u8>) = transaction
             .query_row(
                 "SELECT secret,salt FROM local_totp WHERE singleton=1 AND enabled=1",
                 [],
@@ -486,7 +591,14 @@ impl LocalAuth {
             )
             .optional()?
             .ok_or(AuthError::InvalidTwoFactor)?;
-        let secret = decrypt_totp_secret(&encrypted_secret, password, &totp_salt)?;
+        if current_hash != expected_hash
+            || current_secret != encrypted_secret
+            || current_salt != totp_salt
+        {
+            return Err(AuthError::InvalidTwoFactor);
+        }
+        // TOTP verification is cheap; recovery-code consumption must remain
+        // transactional so a code cannot be used twice.
         if !verify_two_factor_code(&transaction, &secret, code)? {
             drop(transaction);
             drop(connection);

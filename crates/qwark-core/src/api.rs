@@ -601,7 +601,9 @@ async fn protect_local_api(
         let Some(auth) = &state.local_auth else {
             return StatusCode::UNAUTHORIZED.into_response();
         };
-        let token = session_cookie(request.headers()).unwrap_or_default();
+        let token = session_cookie(request.headers())
+            .unwrap_or_default()
+            .to_owned();
         let is_safe_method = matches!(request.method().as_str(), "GET" | "HEAD" | "OPTIONS");
         let csrf = if is_safe_method {
             None
@@ -610,8 +612,14 @@ async fn protect_local_api(
                 .headers()
                 .get("x-qwark-csrf")
                 .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
         };
-        if !auth.validate(token, csrf) || (!is_safe_method && csrf.is_none()) {
+        let csrf_missing = csrf.is_none();
+        let auth = Arc::clone(auth);
+        let valid = tokio::task::spawn_blocking(move || auth.validate(&token, csrf.as_deref()))
+            .await
+            .unwrap_or(false);
+        if !valid || (!is_safe_method && csrf_missing) {
             return StatusCode::UNAUTHORIZED.into_response();
         }
     }
