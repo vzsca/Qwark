@@ -1547,6 +1547,11 @@ const UI_ASSETS: &[(&str, &str, &str)] = &[
         include_str!("../../../ui/js/navigation-state.mjs"),
     ),
     (
+        "js/sse.mjs",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/sse.mjs"),
+    ),
+    (
         "js/pages/chat.js",
         "text/javascript; charset=utf-8",
         include_str!("../../../ui/js/pages/chat.js"),
