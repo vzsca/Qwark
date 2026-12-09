@@ -43,7 +43,7 @@ async function load(id) {
   }
 }
 
-function titleFrom(content) { return content.replace(/\\s+/g, " ").trim().slice(0, 60) || "New conversation"; }
+function titleFrom(content) { return content.replace(/\s+/g, " ").trim().slice(0, 60) || "New conversation"; }
 
 async function sendMessage(content) {
   const model = selectedModel();
