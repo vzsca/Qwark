@@ -20,17 +20,85 @@ pub struct RuntimeConfig {
     pub inference_image: Option<String>,
 }
 
+fn valid_repository_component(component: &str) -> bool {
+    let bytes = component.as_bytes();
+    !bytes.is_empty()
+        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.iter().all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || matches!(*byte, b'.' | b'_' | b'-')
+        })
+        && !component.contains("..")
+}
+
+fn valid_registry_authority(authority: &str) -> bool {
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if !host.contains(']') => (host, Some(port)),
+        _ => (authority, None),
+    };
+    if host.is_empty()
+        || !host.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'-')
+        })
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+    {
+        return false;
+    }
+    if host.split('.').any(|label| {
+        label.is_empty()
+            || !label.as_bytes()[0].is_ascii_alphanumeric()
+            || !label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
+    }) {
+        return false;
+    }
+    port.is_none_or(|value| {
+        !value.is_empty()
+            && value.bytes().all(|byte| byte.is_ascii_digit())
+            && value.parse::<u16>().is_ok_and(|number| number != 0)
+    })
+}
+
+fn valid_image_repository(repository: &str) -> bool {
+    if repository.is_empty()
+        || repository.len() > 255
+        || !repository.is_ascii()
+        || repository.contains('@')
+    {
+        return false;
+    }
+
+    let components: Vec<&str> = repository.split('/').collect();
+    if components.iter().any(|component| component.is_empty()) {
+        return false;
+    }
+
+    let first = components[0];
+    let has_registry = first == "localhost" || first.contains('.') || first.contains(':');
+    let path = if has_registry {
+        if !valid_registry_authority(first) || components.len() < 2 {
+            return false;
+        }
+        &components[1..]
+    } else {
+        &components[..]
+    };
+
+    path.iter().all(|component| valid_repository_component(component))
+}
+
 fn valid_image_digest(image: &str) -> bool {
     let Some((repository, digest)) = image.rsplit_once("@sha256:") else {
         return false;
     };
-    !repository.is_empty()
-        && repository.len() <= 255
-        && repository.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._/-:".contains(&byte)
-        })
+    valid_image_repository(repository)
         && digest.len() == 64
-        && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 impl RuntimeConfig {
@@ -170,6 +238,54 @@ mod tests {
                 .unwrap()
                 .ends_with(&"a".repeat(64))
         );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rejects_malformed_or_noncanonical_inference_image_repositories() {
+        for repository in [
+            "",
+            "/ghcr.io/qwark/image",
+            "ghcr.io/qwark/image/",
+            "ghcr.io//qwark/image",
+            "ghcr.io/qwark/../image",
+            "GHCR.IO/qwark/image",
+            "ghcr.io/qwark/image:latest",
+            "ghcr.io/qwark/image:0",
+            "ghcr..io/qwark/image",
+        ] {
+            let path = temp_file("invalid-image-reference");
+            let contents = serde_json::json!({
+                "inference_image": format!("{repository}@sha256:{}", "a".repeat(64)),
+            });
+            fs::write(&path, serde_json::to_vec(&contents).unwrap()).unwrap();
+            assert!(
+                RuntimeConfig::load(&path).is_err(),
+                "accepted invalid image repository: {repository:?}"
+            );
+            fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn rejects_noncanonical_uppercase_sha256_digest() {
+        let path = temp_file("uppercase-digest");
+        let contents = serde_json::json!({
+            "inference_image": format!("ghcr.io/vzsca/qwark/image@sha256:{}", "A".repeat(64)),
+        });
+        fs::write(&path, serde_json::to_vec(&contents).unwrap()).unwrap();
+        assert!(RuntimeConfig::load(&path).is_err());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn accepts_registry_with_explicit_port_and_valid_repository_path() {
+        let path = temp_file("registry-port");
+        let contents = serde_json::json!({
+            "inference_image": format!("registry.example:5000/qwark/image@sha256:{}", "b".repeat(64)),
+        });
+        fs::write(&path, serde_json::to_vec(&contents).unwrap()).unwrap();
+        assert!(RuntimeConfig::load(&path).is_ok());
         fs::remove_file(path).unwrap();
     }
 
