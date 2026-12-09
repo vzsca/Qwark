@@ -2,7 +2,7 @@ pub mod api;
 pub mod approval;
 pub mod audit;
 pub mod backup;
-mod backup_crypto;
+pub mod backup_crypto;
 pub mod chat;
 pub mod controller;
 pub mod data_lock;
