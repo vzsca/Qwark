@@ -329,9 +329,12 @@ impl LocalAuth {
                     |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
                 )
                 .optional()?;
-            if current_secret.as_ref().is_none_or(|(stored_secret, stored_salt)| {
-                stored_secret != &encrypted_secret || stored_salt != &totp_salt
-            }) {
+            if current_secret
+                .as_ref()
+                .is_none_or(|(stored_secret, stored_salt)| {
+                    stored_secret != &encrypted_secret || stored_salt != &totp_salt
+                })
+            {
                 drop(connection);
                 self.record_auth_failure(&mut failures)?;
                 return Err(AuthError::InvalidTwoFactor);
@@ -450,13 +453,7 @@ impl LocalAuth {
         code: &str,
     ) -> Result<Vec<String>, AuthError> {
         let mut failures = self.begin_auth_attempt()?;
-        let (
-                encrypted_secret,
-                totp_salt,
-                enabled,
-                account_salt,
-                expected_hash,
-            ) = {
+        let (encrypted_secret, totp_salt, enabled, account_salt, expected_hash) = {
             let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
             let (encrypted_secret, totp_salt, enabled): (Vec<u8>, Vec<u8>, bool) = connection
                 .query_row(
@@ -474,7 +471,13 @@ impl LocalAuth {
                 )
                 .optional()?
                 .ok_or(AuthError::NotConfigured)?;
-            (encrypted_secret, totp_salt, enabled, account_salt, expected_hash)
+            (
+                encrypted_secret,
+                totp_salt,
+                enabled,
+                account_salt,
+                expected_hash,
+            )
         };
         if enabled {
             return Err(AuthError::TwoFactorAlreadyEnabled);
@@ -506,11 +509,14 @@ impl LocalAuth {
             )
             .optional()?
             .ok_or(AuthError::InvalidTwoFactor)?;
-        let current_hash: Vec<u8> = transaction.query_row(
-            "SELECT password_hash FROM local_account WHERE singleton=1",
-            [],
-            |row| row.get(0),
-        ).optional()?.ok_or(AuthError::NotConfigured)?;
+        let current_hash: Vec<u8> = transaction
+            .query_row(
+                "SELECT password_hash FROM local_account WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(AuthError::NotConfigured)?;
         if current_enabled {
             return Err(AuthError::TwoFactorAlreadyEnabled);
         }
@@ -569,11 +575,14 @@ impl LocalAuth {
 
         let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current_hash: Vec<u8> = transaction.query_row(
-            "SELECT password_hash FROM local_account WHERE singleton=1",
-            [],
-            |row| row.get(0),
-        ).optional()?.ok_or(AuthError::NotConfigured)?;
+        let current_hash: Vec<u8> = transaction
+            .query_row(
+                "SELECT password_hash FROM local_account WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(AuthError::NotConfigured)?;
         let (current_secret, current_salt): (Vec<u8>, Vec<u8>) = transaction
             .query_row(
                 "SELECT secret,salt FROM local_totp WHERE singleton=1 AND enabled=1",
