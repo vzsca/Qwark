@@ -1396,7 +1396,6 @@ mod tests {
         std::fs::remove_dir_all(paths.root).unwrap();
     }
 
-
     #[tokio::test]
     async fn docker_integration_recovers_pending_create_after_process_restart() {
         if std::env::var("QWARK_DOCKER_INTEGRATION").as_deref() != Ok("1") {
@@ -1461,9 +1460,7 @@ mod tests {
         let storage = AppStorage::open(&paths).unwrap();
         assert_eq!(storage.list_pending_container_creations().unwrap().len(), 1);
 
-        let permissions = Arc::new(
-            PermissionStore::open(&root.join("permissions.json")).unwrap(),
-        );
+        let permissions = Arc::new(PermissionStore::open(&root.join("permissions.json")).unwrap());
         let audit = AuditLog::open(&root.join("audit.jsonl")).unwrap();
         let approvals = Arc::new(ApprovalQueue::new(audit.clone()));
         let resources = Arc::new(
@@ -1478,14 +1475,9 @@ mod tests {
         );
         let runtime = Arc::new(crate::runtime::DockerRuntime::default());
         let runtime_adapter: Arc<dyn ContainerRuntimeAdapter> = runtime.clone();
-        let restarted = RuntimeController::new(
-            runtime_adapter,
-            permissions,
-            approvals,
-            audit,
-            resources,
-        )
-        .with_storage(storage.clone());
+        let restarted =
+            RuntimeController::new(runtime_adapter, permissions, approvals, audit, resources)
+                .with_storage(storage.clone());
 
         let reconciliation = restarted.reconcile_managed_containers().await;
         let recovered_id = runtime
@@ -1507,8 +1499,16 @@ mod tests {
         let records = storage.list_managed_containers().unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].container_id, recovered_id.unwrap());
-        assert_eq!(records[0].model_id.as_deref(), Some("process-restart-model"));
-        assert!(storage.list_pending_container_creations().unwrap().is_empty());
+        assert_eq!(
+            records[0].model_id.as_deref(),
+            Some("process-restart-model")
+        );
+        assert!(
+            storage
+                .list_pending_container_creations()
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(restarted.resources.snapshot().unwrap().active_leases, 1);
 
         drop(restarted);
