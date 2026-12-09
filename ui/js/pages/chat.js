@@ -2,6 +2,7 @@
 // the conversation is created when the first message is sent.
 import { $, state, api, notice, setTitle, emit, postJson } from "../core.js";
 import { containerOf, isRunning, selectedModel } from "../model-control.js";
+import { createSseParser } from "../sse.mjs";
 
 let activeId = null, requestId = null, generating = false, controller = null, loadTicket = 0;
 
@@ -42,7 +43,7 @@ async function load(id) {
   }
 }
 
-function titleFrom(content) { return content.replace(/\s+/g, " ").trim().slice(0, 60) || "New conversation"; }
+function titleFrom(content) { return content.replace(/\\s+/g, " ").trim().slice(0, 60) || "New conversation"; }
 
 async function sendMessage(content) {
   const model = selectedModel();
@@ -63,25 +64,22 @@ async function sendMessage(content) {
   try {
     const response = await api("/v1/conversations/" + encodeURIComponent(activeId) + "/messages", { method: "POST", body: JSON.stringify({ model_id: model.id, content }), signal: controller.signal });
     requestId = response.headers.get("x-qwark-request-id");
-    const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = "";
+    const parser = createSseParser(event => {
+      let payload;
+      try { payload = JSON.parse(event.data); }
+      catch { return; }
+      if (payload.type === "token") output.textContent += payload.content;
+      if (payload.type === "error") notice(payload.message);
+      if (payload.type === "cancelled") notice("Generation stopped.");
+      $("messages").scrollTop = $("messages").scrollHeight;
+    });
+    const reader = response.body.getReader();
     while (true) {
-      const part = await reader.read(); if (part.done) break;
-      buffer += decoder.decode(part.value, { stream: true });
-      let boundary;
-      while ((boundary = /\r?\n\r?\n/.exec(buffer)) !== null) {
-        const block = buffer.slice(0, boundary.index);
-        buffer = buffer.slice(boundary.index + boundary[0].length);
-        const data = block.split("\n").filter(x => x.startsWith("data:")).map(x => x.slice(5).trim()).join("\n");
-        if (!data) continue;
-        let e;
-        try { e = JSON.parse(data); }
-        catch { continue; }
-        if (e.type === "token") output.textContent += e.content;
-        if (e.type === "error") notice(e.message);
-        if (e.type === "cancelled") notice("Generation stopped.");
-        $("messages").scrollTop = $("messages").scrollHeight;
-      }
+      const part = await reader.read();
+      if (part.done) break;
+      parser.push(part.value);
     }
+    parser.finish();
     if (!output.textContent && $("notice").classList.contains("hidden")) notice("Inference returned an empty response.");
     emit("conversations-changed");
   } catch (error) { if (error.name !== "AbortError") notice(error.message); }
