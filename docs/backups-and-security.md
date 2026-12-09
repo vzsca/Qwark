@@ -17,7 +17,7 @@ A backup contains:
 
 The backup is verified after creation. Verification checks the manifest, exact file set, file sizes, SHA-256 hashes and SQLite `integrity_check`. Symbolic links and special files are rejected. The cache and existing backup directory are excluded. A short-lived application data lock serializes backup snapshots with GGUF imports, model removals and restore operations. Incomplete multipart upload staging files are not included.
 
-The current backup scope does **not** include installed components, the external component permission file, the runtime configuration file or operating-system settings. Backups are uncompressed directory trees, not encrypted archives. They contain the local account database and must be treated as sensitive. Keep the backup directory private and copy it only to storage protected by appropriate access controls or full-disk encryption.
+The current backup scope does **not** include installed components, the external component permission file, the runtime configuration file or operating-system settings. Local backups are uncompressed directory trees and contain the local account database, so the local backup directory must remain private. For portable copies, Qwark supports authenticated encrypted export/import using AES-256-GCM and PBKDF2-HMAC-SHA256 (600,000 iterations). The passphrase must be 12–1024 bytes.
 
 Create and inspect backups from the Settings page, or use the CLI:
 
@@ -25,7 +25,11 @@ Create and inspect backups from the Settings page, or use the CLI:
 qwark backup create
 qwark backup list
 qwark backup verify <backup-id>
+qwark backup export-encrypted <backup-id> <file.qwarkenc>
+qwark backup import-encrypted <file.qwarkenc>
 ```
+
+Encrypted import/export reads the passphrase from standard input, not command-line arguments or logs. Supply it through a protected input pipe or file descriptor; the CLI refuses interactive terminal input because it cannot safely disable terminal echo. Export writes an authenticated encrypted package. Import decrypts into a private, temporary staging directory, validates every path, size and SHA-256 digest, verifies the SQLite database, and only then registers the imported backup. Temporary plaintext staging is removed on success or failure. Keep the passphrase separate from the encrypted file; losing it makes the export unrecoverable.
 
 To restore, stop Qwark completely first, then run:
 
@@ -35,7 +39,7 @@ qwark backup restore <backup-id>
 
 Restore verifies the backup before touching current data, stages replacement files, clears the cache, and preserves the previous database/models/logs/cache for rollback if installation fails. Model removal uses a same-directory recovery marker so startup can restore a model if the catalogue update was interrupted, or finish deleting it if the catalogue update already committed. If rollback itself fails, Qwark leaves the recovery directory in place and reports its path. Do not start Qwark until you have resolved that recovery state.
 
-Backups are currently manual. Automatic scheduling, retention policies, compression and encrypted export are not implemented yet.
+Backups are currently manual. Automatic scheduling, retention policies and compression are not implemented yet.
 
 ## Optional two-factor authentication
 

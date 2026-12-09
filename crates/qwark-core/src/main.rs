@@ -1,7 +1,7 @@
 use std::{
     env,
     error::Error,
-    io,
+    io::{self, BufRead, IsTerminal},
     net::SocketAddr,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -35,6 +35,13 @@ enum BackupCommand {
     Create,
     Verify(String),
     Restore(String),
+    ExportEncrypted {
+        backup_id: String,
+        destination: String,
+    },
+    ImportEncrypted {
+        source: String,
+    },
 }
 
 enum ModelsCommand {
@@ -141,10 +148,18 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
                 "create" if args.len() == 2 => BackupCommand::Create,
                 "verify" if args.len() == 3 => BackupCommand::Verify(args[2].clone()),
                 "restore" if args.len() == 3 => BackupCommand::Restore(args[2].clone()),
-                "list" | "create" | "verify" | "restore" => {
+                "export-encrypted" if args.len() == 4 => BackupCommand::ExportEncrypted {
+                    backup_id: args[2].clone(),
+                    destination: args[3].clone(),
+                },
+                "import-encrypted" if args.len() == 3 => BackupCommand::ImportEncrypted {
+                    source: args[2].clone(),
+                },
+                "list" | "create" | "verify" | "restore" | "export-encrypted"
+                | "import-encrypted" => {
                     return Err(invalid(
                         "invalid arguments for backup command",
-                        "qwark backup <list|create|verify <backup-id>|restore <backup-id>>",
+                        "qwark backup <list|create|verify <backup-id>|restore <backup-id>|export-encrypted <backup-id> <file>|import-encrypted <file>",
                     ));
                 }
                 other => {
@@ -286,10 +301,26 @@ fn runtime_config_path() -> Result<PathBuf, Box<dyn Error>> {
     Ok(path)
 }
 
+fn read_backup_passphrase() -> Result<String, Box<dyn Error>> {
+    let stdin = io::stdin();
+    if stdin.is_terminal() {
+        return Err("encrypted backup passphrases must be supplied through stdin redirection; interactive terminal input is refused to prevent echoing the secret".into());
+    }
+    let mut password = String::new();
+    stdin.lock().read_line(&mut password)?;
+    while password.ends_with('\n') || password.ends_with('\r') {
+        password.pop();
+    }
+    if !(12..=1024).contains(&password.len()) {
+        return Err("backup passphrase must contain between 12 and 1024 bytes".into());
+    }
+    Ok(password)
+}
+
 fn run_backup(command: BackupCommand) -> Result<(), Box<dyn Error>> {
     if let BackupCommand::Help = &command {
         println!(
-            "Usage:\n  qwark backup list\n  qwark backup create\n  qwark backup verify <backup-id>\n  qwark backup restore <backup-id>\n\nRestore requires Qwark to be fully stopped first. Backups contain the SQLite database, models and logs."
+            "Usage:\n  qwark backup list\n  qwark backup create\n  qwark backup verify <backup-id>\n  qwark backup restore <backup-id>\n  qwark backup export-encrypted <backup-id> <file>\n  qwark backup import-encrypted <file>\n\nEncrypted import/export reads its passphrase from piped stdin (never from command-line arguments). Restore requires Qwark to be fully stopped first. Backups contain the SQLite database, models and logs."
         );
         return Ok(());
     }
@@ -327,6 +358,30 @@ fn run_backup(command: BackupCommand) -> Result<(), Box<dyn Error>> {
         BackupCommand::Restore(id) => {
             manager.restore(&id)?;
             println!("Restored backup {id}. Start Qwark again.");
+        }
+        BackupCommand::ExportEncrypted {
+            backup_id,
+            destination,
+        } => {
+            let password = read_backup_passphrase()?;
+            qwark_core::backup_archive::export_encrypted(
+                &manager,
+                &backup_id,
+                Path::new(&destination),
+                password.as_bytes(),
+            )?;
+            println!("Exported encrypted backup to {destination}.");
+        }
+        BackupCommand::ImportEncrypted { source } => {
+            let password = read_backup_passphrase()?;
+            let id = qwark_core::backup_archive::import_encrypted(
+                &manager,
+                Path::new(&source),
+                password.as_bytes(),
+            )?;
+            println!(
+                "Imported and verified backup {id}. Restore it with: qwark backup restore {id}"
+            );
         }
     }
     Ok(())

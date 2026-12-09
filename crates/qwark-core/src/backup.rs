@@ -29,6 +29,8 @@ pub enum BackupError {
     #[error("backup manifest is invalid: {0}")]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
+    Crypto(#[from] crate::backup_crypto::CryptoBackupError),
+    #[error(transparent)]
     ProcessLock(#[from] ProcessLockError),
     #[error(transparent)]
     DataLock(#[from] AppDataLockError),
@@ -341,6 +343,14 @@ impl BackupManager {
                 }
             }
         }
+    }
+
+    pub(crate) fn backup_root(&self) -> PathBuf {
+        self.root()
+    }
+
+    pub(crate) fn verified_backup_path(&self, id: &str) -> Result<PathBuf, BackupError> {
+        self.backup_path(id)
     }
 
     fn backup_path(&self, id: &str) -> Result<PathBuf, BackupError> {
