@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::resource_manager::ResourceVector;
+use crate::{
+    file_security::{restrict_directory_permissions, restrict_file_permissions},
+    resource_manager::ResourceVector,
+};
 
 const SCHEMA_VERSION: i64 = 3;
 
@@ -108,28 +111,6 @@ impl AppPaths {
         }
         Ok(paths)
     }
-}
-
-#[cfg(unix)]
-fn restrict_directory_permissions(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-}
-
-#[cfg(not(unix))]
-fn restrict_directory_permissions(_path: &Path) -> std::io::Result<()> {
-    Ok(())
-}
-
-#[cfg(unix)]
-fn restrict_file_permissions(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-}
-
-#[cfg(not(unix))]
-fn restrict_file_permissions(_path: &Path) -> std::io::Result<()> {
-    Ok(())
 }
 
 #[derive(Clone)]
