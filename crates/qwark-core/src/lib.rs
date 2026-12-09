@@ -2,6 +2,7 @@ pub mod api;
 pub mod approval;
 pub mod audit;
 pub mod backup;
+pub mod backup_archive;
 pub mod backup_crypto;
 pub mod chat;
 pub mod controller;
