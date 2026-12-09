@@ -195,7 +195,34 @@ jobs:
 
       - name: Generate SHA-256 checksums
         working-directory: dist
-        run: sha256sum qwark-* > SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t packages < <(find . -maxdepth 1 -type f \( -name 'qwark-*-linux-x86_64.tar.gz' -o -name 'qwark-*-windows-x86_64.zip' \) -printf '%f\n' | sort)
+          if (( ${#packages[@]} != 2 )); then
+            printf 'Expected exactly two platform archives, found %s\n' "${#packages[@]}" >&2
+            printf '%s\n' "${packages[@]}" >&2
+            exit 1
+          fi
+          for package in "${packages[@]}"; do
+            test -s "$package"
+          done
+          sha256sum -- "${packages[@]}" > SHA256SUMS.txt
+
+      - name: Verify release artifacts and checksum manifest
+        working-directory: dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(wc -l < SHA256SUMS.txt)" -eq 2
+          sha256sum --check --strict SHA256SUMS.txt
+          while read -r digest filename; do
+            [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+            case "$filename" in
+              qwark-*-linux-x86_64.tar.gz|qwark-*-windows-x86_64.zip) ;;
+              *) echo "Unexpected checksum manifest entry: $filename" >&2; exit 1 ;;
+            esac
+          done < SHA256SUMS.txt
 
       - name: Create GitHub draft prerelease
         env:
