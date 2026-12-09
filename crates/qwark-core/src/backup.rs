@@ -516,7 +516,10 @@ mod tests {
         let private = root.join("restore-stage");
         create_private_directory(&private).unwrap();
 
-        assert_eq!(fs::metadata(&private).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::metadata(&private).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
 
         fs::remove_dir_all(root).unwrap();
     }
