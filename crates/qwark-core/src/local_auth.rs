@@ -132,16 +132,17 @@ impl LocalAuth {
         let mut failures = self.failures.lock().map_err(|_| AuthError::Unavailable)?;
         let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
         let cutoff = now_unix() - LOGIN_WINDOW.as_secs() as i64;
-        connection.execute("DELETE FROM local_login_failures WHERE failed_at <= ?1", params![cutoff])?;
-        let mut statement = connection.prepare(
-            "SELECT failed_at FROM local_login_failures ORDER BY failed_at"
+        connection.execute(
+            "DELETE FROM local_login_failures WHERE failed_at <= ?1",
+            params![cutoff],
         )?;
+        let mut statement =
+            connection.prepare("SELECT failed_at FROM local_login_failures ORDER BY failed_at")?;
         let rows = statement.query_map([], |row| row.get::<_, i64>(0))?;
         failures.clear();
         for row in rows {
             failures.push_back(row?);
         }
-        drop(rows);
         drop(statement);
         drop(connection);
         if failures.len() >= MAX_LOGIN_FAILURES {
