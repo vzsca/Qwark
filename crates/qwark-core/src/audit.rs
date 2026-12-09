@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    file_security::{configure_no_follow, validate_regular_file},
+    file_security::{configure_no_follow, restrict_file_permissions, validate_regular_file},
     manifest::valid_id,
 };
 
@@ -130,6 +130,8 @@ pub struct AuditLog {
 
 impl AuditLog {
     /// Opens an append-only JSONL audit log. The parent directory must already exist.
+    /// On Windows, the log receives a protected owner-only DACL with system
+    /// recovery access; Unix logs retain their owner-only mode.
     /// Segments rotate automatically at 64 MiB while preserving one hash chain.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, AuditError> {
         let path = resolve_file_path(path.into())?;
@@ -153,6 +155,7 @@ impl AuditLog {
             }
             Err(error) => return Err(error.into()),
         }
+        restrict_file_permissions(&path)?;
         let log = Self { path };
         log.verify_chain()?;
         Ok(log)
@@ -186,11 +189,12 @@ impl AuditLog {
             options.mode(0o600);
         }
         configure_no_follow(&mut options);
-        let file = options.open(lock_path)?;
+        let file = options.open(&lock_path)?;
         let metadata = validate_regular_file(&file)?;
         // Lock files are security-sensitive coordination objects too: do not
         // accept a pre-created group/world-accessible empty file.
         Self::validate_metadata(&metadata)?;
+        restrict_file_permissions(&lock_path)?;
         file.lock()?;
         Ok(file)
     }
@@ -272,6 +276,7 @@ impl AuditLog {
             configure_no_follow(&mut create);
             let fresh = create.open(&self.path)?;
             validate_regular_file(&fresh)?;
+            restrict_file_permissions(&self.path)?;
             fresh.sync_all()?;
         }
 
