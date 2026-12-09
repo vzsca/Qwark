@@ -612,11 +612,12 @@ async fn protect_local_api(
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned)
         };
+        let csrf_missing = csrf.is_none();
         let auth = Arc::clone(auth);
         let valid = tokio::task::spawn_blocking(move || auth.validate(&token, csrf.as_deref()))
             .await
             .unwrap_or(false);
-        if !valid || (!is_safe_method && csrf.is_none()) {
+        if !valid || (!is_safe_method && csrf_missing) {
             return StatusCode::UNAUTHORIZED.into_response();
         }
     }
