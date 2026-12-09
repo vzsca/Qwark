@@ -322,6 +322,18 @@ impl LocalAuth {
             // connection mutex while doing that CPU-intensive work.
             let secret = decrypt_totp_secret(&encrypted_secret, password, &totp_salt)?;
             let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+            let current_secret = connection
+                .query_row(
+                    "SELECT secret,salt FROM local_totp WHERE singleton=1 AND enabled=1",
+                    [],
+                    |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
+                )
+                .optional()?;
+            if current_secret.as_ref() != Some(&(encrypted_secret.clone(), totp_salt.clone())) {
+                drop(connection);
+                self.record_auth_failure(&mut failures)?;
+                return Err(AuthError::InvalidTwoFactor);
+            }
             if !verify_two_factor_code(&connection, &secret, code)? {
                 drop(connection);
                 self.record_auth_failure(&mut failures)?;
