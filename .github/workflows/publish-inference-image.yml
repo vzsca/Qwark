@@ -6,6 +6,7 @@ on:
       - "v*"
 
 permissions:
+  actions: read
   contents: read
   packages: write
 
@@ -38,6 +39,51 @@ jobs:
             echo "Refusing to publish an image from a commit outside main." >&2
             exit 1
           }
+
+      - name: Require successful CI for the exact release commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          runs_url="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=100"
+
+          for attempt in {1..120}; do
+            response="$(curl --fail --silent --show-error \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "$runs_url")"
+
+            mapfile -t run_fields < <(jq -r --arg sha "$GITHUB_SHA" '
+              [.workflow_runs[]
+                | select(.head_sha == $sha and .event == "push" and .head_branch == "main")]
+              | sort_by(.run_started_at)
+              | last // empty
+              | if . == null then empty else .id, .status, (.conclusion // "") end
+            ' <<<"$response")
+
+            if (( ${#run_fields[@]} == 3 )); then
+              run_id="${run_fields[0]}"
+              status="${run_fields[1]}"
+              conclusion="${run_fields[2]}"
+              if [[ "$status" == "completed" ]]; then
+                if [[ "$conclusion" != "success" ]]; then
+                  echo "Rust CI run $run_id for $GITHUB_SHA concluded: $conclusion" >&2
+                  exit 1
+                fi
+                echo "Verified successful Rust CI run $run_id for release commit $GITHUB_SHA."
+                exit 0
+              fi
+              echo "Waiting for Rust CI run $run_id (status: $status)..."
+            else
+              echo "Waiting for the main-branch Rust CI run for $GITHUB_SHA to appear..."
+            fi
+            sleep 15
+          done
+
+          echo "Timed out waiting for successful Rust CI on release commit $GITHUB_SHA." >&2
+          exit 1
 
       - name: Initialize Buildx
         run: |
@@ -85,10 +131,10 @@ jobs:
           {
             echo "## Published Qwark inference image"
             echo
-            echo "- Image: `$image`"
-            echo "- Version tag: `$version_tag`"
-            echo "- Source commit tag: `$source_tag`"
-            echo "- Immutable reference: `$image@$digest`"
+            echo "- Image: \`$image\`"
+            echo "- Version tag: \`$version_tag\`"
+            echo "- Source commit tag: \`$source_tag\`"
+            echo "- Immutable reference: \`$image@$digest\`"
             echo
             echo "Use the immutable reference in trusted runtime configuration; do not use a mutable tag."
           } >> "$GITHUB_STEP_SUMMARY"
