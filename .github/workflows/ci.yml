@@ -75,6 +75,10 @@ jobs:
         env:
           QWARK_DOCKER_INTEGRATION: "1"
         run: cargo test --locked -p qwark-core docker_integration_recovers_container_by_durable_approval_label -- --nocapture
+      - name: Exercise Core process restart recovery against real Docker
+        env:
+          QWARK_DOCKER_INTEGRATION: "1"
+        run: cargo test --locked -p qwark-core docker_integration_recovers_pending_create_after_process_restart -- --nocapture
       - name: Exercise real Docker inference lifecycle and chat streaming
         env:
           QWARK_DOCKER_INTEGRATION: "1"
