@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     audit::{AuditEvent, AuditLog},
-    file_security::{configure_no_follow, validate_regular_file},
+    file_security::{configure_no_follow, restrict_file_permissions, validate_regular_file},
     manifest::{ComponentManifest, Permission, valid_id},
     permission::PermissionSet,
 };
@@ -52,8 +52,8 @@ pub struct PermissionStore {
 
 impl PermissionStore {
     /// Opens a local JSON permission database. Existing files must be regular,
-    /// small, non-symlink files. On Unix, the database must not be accessible
-    /// by group or other users.
+    /// small, non-symlink files. On Unix they are owner-only; on Windows their
+    /// protected DACL is restricted to the owner, Local System, and Administrators.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, PermissionStoreError> {
         let path = Self::resolve_store_path(path.into())?;
         let audit_path = path.with_extension("audit.jsonl");
@@ -112,6 +112,7 @@ impl PermissionStore {
                 ));
             }
         }
+        restrict_file_permissions(&lock_path)?;
         FileExt::lock_exclusive(&file)?;
         Ok(file)
     }
@@ -127,6 +128,8 @@ impl PermissionStore {
                 "store path must be a regular file, not a symlink".into(),
             ));
         }
+        // Correct inherited or pre-existing Windows permissions before reading secrets.
+        restrict_file_permissions(path)?;
         if metadata.len() > MAX_STORE_BYTES {
             return Err(PermissionStoreError::InvalidStore(
                 "store exceeds the 1 MiB size limit".into(),
@@ -490,6 +493,7 @@ impl PermissionStore {
             options.mode(0o600);
         }
         let mut file = options.open(&temporary)?;
+        restrict_file_permissions(&temporary)?;
         let write_result = (|| -> Result<(), std::io::Error> {
             file.write_all(&bytes)?;
             file.sync_all()?;

@@ -27,6 +27,9 @@ use tokio::{
 use uuid::Uuid;
 
 const MAX_MODEL_UPLOAD_BYTES: usize = 64 * 1024 * 1024 * 1024;
+const MAX_CONCURRENT_MODEL_UPLOADS: usize = 2;
+const MAX_MODEL_NAME_BYTES: usize = 256;
+const MAX_MODEL_LICENSE_BYTES: usize = 16 * 1024;
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 
 use crate::{
@@ -65,6 +68,7 @@ pub struct ApiState {
     chat: Option<Arc<ChatService>>,
     active_chat_requests: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
     chat_generation_slots: Arc<Semaphore>,
+    model_upload_slots: Arc<Semaphore>,
     api_port: u16,
     inference_image: Option<String>,
     backup_manager: Option<Arc<BackupManager>>,
@@ -139,6 +143,7 @@ impl ApiState {
             chat: None,
             active_chat_requests: Arc::new(Mutex::new(HashMap::new())),
             chat_generation_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_CHAT_GENERATIONS)),
+            model_upload_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_MODEL_UPLOADS)),
             api_port: 4317,
             inference_image: None,
             backup_manager: None,
@@ -1722,6 +1727,12 @@ async fn import_model(
     mut multipart: Multipart,
 ) -> Result<(StatusCode, Json<ModelRecord>), StatusCode> {
     let model_manager = state.model_manager.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let _upload_permit = state
+        .model_upload_slots
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let temp_path = model_manager
         .staging_path()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -1731,6 +1742,8 @@ async fn import_model(
         let mut uploaded_name: Option<String> = None;
         let mut output: Option<tokio::fs::File> = None;
         let mut total_bytes = 0_u64;
+        let mut seen_name = false;
+        let mut seen_license = false;
         while let Some(field) = multipart
             .next_field()
             .await
@@ -1739,10 +1752,20 @@ async fn import_model(
             let field_name = field.name().map(str::to_owned);
             match field_name.as_deref() {
                 Some("name") => {
-                    display_name = Some(field.text().await.map_err(|_| StatusCode::BAD_REQUEST)?)
+                    if seen_name {
+                        return Err(StatusCode::BAD_REQUEST);
+                    }
+                    seen_name = true;
+                    display_name =
+                        Some(read_bounded_multipart_text(field, MAX_MODEL_NAME_BYTES).await?);
                 }
                 Some("license") => {
-                    license = Some(field.text().await.map_err(|_| StatusCode::BAD_REQUEST)?)
+                    if seen_license {
+                        return Err(StatusCode::BAD_REQUEST);
+                    }
+                    seen_license = true;
+                    license =
+                        Some(read_bounded_multipart_text(field, MAX_MODEL_LICENSE_BYTES).await?);
                 }
                 Some("file") => {
                     if output.is_some() {
@@ -1813,6 +1836,20 @@ async fn import_model(
     .await;
     let _ = tokio::fs::remove_file(&temp_path).await;
     result
+}
+
+async fn read_bounded_multipart_text(
+    mut field: axum::extract::multipart::Field<'_>,
+    max_bytes: usize,
+) -> Result<String, StatusCode> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = field.chunk().await.map_err(|_| StatusCode::BAD_REQUEST)? {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes).map_err(|_| StatusCode::BAD_REQUEST)
 }
 
 async fn model_container(

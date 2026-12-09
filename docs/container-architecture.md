@@ -41,22 +41,18 @@ rechecks the persistent permission grant, reserves CPU/RAM/PID resources,
 and tracks the resulting container lease until removal. A controller test
 covers approval matching and lease release. The controller resolves the
 model mount directory through the Core-owned ModelManager at execution time
-and accepts only the fixed `managed-models` logical source ID. This path is
-not yet exposed by the public API or UI; the application does not yet launch
-inference workloads. The temporary `network=none` setting
-intentionally prevents service connectivity until a Core-owned private
-network lifecycle and a cross-platform Core-to-container communication design
-are implemented. There is no memory container,
-encrypted vault, OS-backed key store, service protocol, or
-per-model/per-workspace lifecycle lock in the running application yet.
-Do not interpret the target architecture below as a claim that those features
-are already operational.
+and accepts only the fixed `managed-models` logical source ID. The approved
+Inference lifecycle is exposed through the authenticated local API and UI.
+Inference uses Docker network mode `none`; the Core reaches the server through
+the fixed `docker exec` stdio helper and a host-loopback proxy. No container
+ports are published and the inference workload receives no network access.
+There is no running Memory container, encrypted vault, OS-backed key store,
+or memory service protocol yet. Do not interpret the target architecture
+below as a claim that those features are already operational.
 
-The next implementation work is to expose the approved Inference lifecycle
-through the local API and UI, design a cross-platform Core-to-Inference
-communication channel, and implement the Core-owned private network lifecycle.
-Memory remains blocked until encrypted vault storage and OS-backed key
-brokering are available.
+The next implementation work is to complete the published reference image
+and cross-platform inference acceptance, then design and implement encrypted
+Memory storage and OS-backed key brokering.
 
 ## System boundary
 

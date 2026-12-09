@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::{
     data_lock::{AppDataLock, AppDataLockError},
+    file_security::{restrict_directory_permissions, restrict_file_permissions},
     process_lock::{AppProcessLock, ProcessLockError},
     storage::AppPaths,
 };
@@ -487,26 +488,6 @@ fn now_unix() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
-}
-
-#[cfg(unix)]
-fn restrict_directory_permissions(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-}
-#[cfg(not(unix))]
-fn restrict_directory_permissions(_path: &Path) -> std::io::Result<()> {
-    Ok(())
-}
-
-#[cfg(unix)]
-fn restrict_file_permissions(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-}
-#[cfg(not(unix))]
-fn restrict_file_permissions(_path: &Path) -> std::io::Result<()> {
-    Ok(())
 }
 
 #[cfg(test)]
