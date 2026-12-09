@@ -1396,6 +1396,126 @@ mod tests {
         std::fs::remove_dir_all(paths.root).unwrap();
     }
 
+
+    #[tokio::test]
+    async fn docker_integration_recovers_pending_create_after_process_restart() {
+        if std::env::var("QWARK_DOCKER_INTEGRATION").as_deref() != Ok("1") {
+            return;
+        }
+
+        let root = PathBuf::from(
+            std::env::var_os("QWARK_DOCKER_RESTART_ROOT")
+                .expect("process-restart test root must be configured"),
+        );
+        let approval_id = std::env::var("QWARK_DOCKER_RESTART_APPROVAL")
+            .expect("process-restart approval ID must be configured");
+        let component_id = "qwark-ci";
+
+        // The child process persists the create intent, asks the real Docker
+        // Engine to create the labelled container, then exits without running
+        // destructors or writing the returned container ID to SQLite.
+        if std::env::var("QWARK_DOCKER_PROCESS_RESTART_CHILD").as_deref() == Ok("1") {
+            let image = std::env::var("QWARK_DOCKER_INTEGRATION_IMAGE")
+                .expect("Docker integration image digest must be configured");
+            let paths = crate::storage::AppPaths::under(root).unwrap();
+            let storage = AppStorage::open(&paths).unwrap();
+            let requested_resources = spec().resources;
+            storage
+                .upsert_pending_container_creation(&PendingContainerCreation {
+                    approval_id: approval_id.clone(),
+                    component_id: component_id.into(),
+                    model_id: Some("process-restart-model".into()),
+                    resources: requested_resources,
+                })
+                .unwrap();
+
+            let runtime = crate::runtime::DockerRuntime::default();
+            let mut permissions = crate::permission::PermissionSet::default();
+            permissions.grant(Permission::ContainerManagement);
+            let mut create_spec = spec();
+            create_spec.name = format!("qwark-process-restart-{}", uuid::Uuid::new_v4().simple());
+            create_spec.image = image;
+            runtime
+                .create_container(&create_spec, &permissions, component_id, &approval_id)
+                .await
+                .unwrap();
+
+            // Deliberately bypass Rust destructors to model an abrupt Core exit.
+            std::process::exit(0);
+        }
+
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("controller::tests::docker_integration_recovers_pending_create_after_process_restart")
+            .arg("--nocapture")
+            .env("QWARK_DOCKER_PROCESS_RESTART_CHILD", "1")
+            .env("QWARK_DOCKER_RESTART_ROOT", &root)
+            .env("QWARK_DOCKER_RESTART_APPROVAL", &approval_id)
+            .status()
+            .expect("spawn child Core process");
+        assert!(child.success(), "child Core process failed: {child}");
+
+        // Reopening the same on-disk database in this fresh process proves
+        // that recovery does not depend on the previous controller's memory.
+        let paths = crate::storage::AppPaths::under(root.clone()).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        assert_eq!(storage.list_pending_container_creations().unwrap().len(), 1);
+
+        let permissions = Arc::new(
+            PermissionStore::open(&root.join("permissions.json")).unwrap(),
+        );
+        let audit = AuditLog::open(&root.join("audit.jsonl")).unwrap();
+        let approvals = Arc::new(ApprovalQueue::new(audit.clone()));
+        let resources = Arc::new(
+            ResourceManager::new(crate::resource_manager::ResourceVector {
+                cpu_millis: 8_000,
+                memory_bytes: 8 * 1024 * 1024 * 1024,
+                storage_bytes: 100 * 1024 * 1024 * 1024,
+                pids: 4_096,
+                gpu_memory_bytes: 0,
+            })
+            .unwrap(),
+        );
+        let runtime = Arc::new(crate::runtime::DockerRuntime::default());
+        let runtime_adapter: Arc<dyn ContainerRuntimeAdapter> = runtime.clone();
+        let restarted = RuntimeController::new(
+            runtime_adapter,
+            permissions,
+            approvals,
+            audit,
+            resources,
+        )
+        .with_storage(storage.clone());
+
+        let reconciliation = restarted.reconcile_managed_containers().await;
+        let recovered_id = runtime
+            .find_container_by_approval(component_id, &approval_id)
+            .await
+            .expect("query Docker for the recovered container");
+
+        // Clean up even when a reconciliation assertion fails.
+        if let Some(container_id) = recovered_id.as_deref() {
+            let mut permissions = crate::permission::PermissionSet::default();
+            permissions.grant(Permission::ContainerManagement);
+            runtime
+                .remove_container(container_id, &permissions, component_id)
+                .await
+                .expect("remove process-restart fixture container");
+        }
+
+        reconciliation.expect("Core startup reconciliation should recover the container");
+        let records = storage.list_managed_containers().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].container_id, recovered_id.unwrap());
+        assert_eq!(records[0].model_id.as_deref(), Some("process-restart-model"));
+        assert!(storage.list_pending_container_creations().unwrap().is_empty());
+        assert_eq!(restarted.resources.snapshot().unwrap().active_leases, 1);
+
+        drop(restarted);
+        drop(storage);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[tokio::test]
     async fn startup_reconciliation_recovers_pending_container_creation_after_core_restart() {
         let (controller, runtime, permissions, permission_path, audit_path) = setup();
