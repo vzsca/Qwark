@@ -64,6 +64,17 @@ pub fn encrypt<R: Read, W: Write>(
     output.write_all(&header)?;
 
     let key = derive_key(password, &salt, ITERATIONS)?;
+    // Authenticate the header even for an empty payload. The all-ones counter
+    // is reserved exclusively for this one-time envelope authentication tag.
+    let header_aad = chunk_aad(&header, u64::MAX, u32::MAX);
+    let mut header_tag = Vec::new();
+    key.seal_in_place_append_tag(
+        chunk_nonce(&nonce_prefix, u64::MAX),
+        Aad::from(header_aad.as_slice()),
+        &mut header_tag,
+    )
+    .map_err(|_| CryptoBackupError::Authentication)?;
+    output.write_all(&header_tag)?;
     let mut buffer = vec![0u8; CHUNK_SIZE];
     let mut counter = 0u64;
     loop {
@@ -123,6 +134,15 @@ pub fn decrypt<R: Read, W: Write>(
     let mut nonce_prefix = [0u8; NONCE_PREFIX_LEN];
     nonce_prefix.copy_from_slice(&header[15 + SALT_LEN..]);
     let key = derive_key(password, &salt, iterations)?;
+    let mut header_tag = vec![0u8; TAG_LEN];
+    input.read_exact(&mut header_tag).map_err(map_truncated)?;
+    let header_aad = chunk_aad(&header, u64::MAX, u32::MAX);
+    key.open_in_place(
+        chunk_nonce(&nonce_prefix, u64::MAX),
+        Aad::from(header_aad.as_slice()),
+        &mut header_tag,
+    )
+    .map_err(|_| CryptoBackupError::Authentication)?;
     let mut counter = 0u64;
 
     loop {
