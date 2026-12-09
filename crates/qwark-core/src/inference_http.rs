@@ -268,12 +268,12 @@ impl InferenceBackend for LocalOpenAiBackend {
 /// treated as one delimiter; a CR at the end of a non-final chunk is held
 /// until the next chunk determines whether it is CRLF or a CR-only delimiter.
 fn take_sse_line(pending: &mut Vec<u8>, final_chunk: bool) -> Option<Vec<u8>> {
-    let index = pending.iter().position(|byte| matches!(byte, b'\\r' | b'\\n'))?;
+    let index = pending.iter().position(|byte| matches!(byte, b'\r' | b'\n'))?;
     let delimiter = pending[index];
-    if delimiter == b'\\r' && index + 1 == pending.len() && !final_chunk {
+    if delimiter == b'\r' && index + 1 == pending.len() && !final_chunk {
         return None;
     }
-    let width = if delimiter == b'\\r' && pending.get(index + 1) == Some(&b'\\n') {
+    let width = if delimiter == b'\r' && pending.get(index + 1) == Some(&b'\n') {
         2
     } else {
         1
@@ -301,7 +301,7 @@ async fn process_sse_line(
     // SSE comments and fields other than data are intentionally ignored.
     if let Some(data) = line.strip_prefix(b"data:") {
         if !event_data.is_empty() {
-            event_data.push(b'\\n');
+            event_data.push(b'\n');
         }
         event_data.extend_from_slice(data.strip_prefix(b" ").unwrap_or(data));
         if event_data.len() > MAX_RESPONSE_BYTES {
@@ -510,13 +510,13 @@ mod tests {
     #[tokio::test]
     async fn openai_backend_accepts_cr_only_sse_line_endings() {
         let body = concat!(
-            "data: {\\"choices\\":[{\\"delta\\":{\\"content\\":\\"Hello over CR-only\\"}}]}\r",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hello over CR-only\"}}]}\r",
             "\r",
             "data: [DONE]\r",
             "\r"
         );
         let response = format!(
-            "HTTP/1.1 200 OK\\r\\nContent-Type: text/event-stream\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n{body}",
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         let endpoint = serve_one_response(response).await;
