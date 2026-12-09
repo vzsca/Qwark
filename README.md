@@ -353,10 +353,12 @@ A successful CI build or fixture-backed lifecycle test is not sufficient to call
 ### Phase 2 — Harden local operations and distribution
 
 1. Enforce that backup restore only runs while the Core is stopped, rather than relying solely on operator instructions.
-2. Add explicit restrictive Windows ACL handling for application data, backups, logs and other sensitive files; Unix mode bits are already restricted.
-3. Add encrypted backup export, retention controls and a tested recovery workflow.
-4. Make login throttling resilient to Core restarts and document its local threat model.
-5. Add clean install/upgrade/uninstall flows, platform packaging and release smoke tests on clean Windows and Linux machines.
+2. Add encrypted backup export, retention controls and a tested recovery workflow.
+3. Add clean install/upgrade/uninstall flows, platform packaging and release smoke tests on clean Windows and Linux machines.
+
+Completed in the current Core:
+- Restrictive Windows ACL handling for private application data, backups, logs and other sensitive files; Unix permissions remain restricted.
+- Persistent login throttling stored in SQLite, so failed-login history survives Core restarts.
 
 ### Phase 3 — Add document memory and RAG
 
