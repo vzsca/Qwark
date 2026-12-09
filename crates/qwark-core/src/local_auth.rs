@@ -3,7 +3,7 @@ use std::{
     num::NonZeroU32,
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use ring::{
@@ -72,7 +72,7 @@ pub struct AuthIdentity {
 #[derive(Clone)]
 pub struct LocalAuth {
     connection: Arc<Mutex<Connection>>,
-    failures: Arc<Mutex<VecDeque<Instant>>>,
+    failures: Arc<Mutex<VecDeque<i64>>>,
     bootstrap_token: Arc<Mutex<Option<String>>>,
 }
 
@@ -126,18 +126,47 @@ impl LocalAuth {
         })
     }
 
-    fn begin_auth_attempt(&self) -> Result<MutexGuard<'_, VecDeque<Instant>>, AuthError> {
+    fn begin_auth_attempt(&self) -> Result<MutexGuard<'_, VecDeque<i64>>, AuthError> {
+        // The mutex serializes attempts within this process; SQLite makes the
+        // window survive restarts. The app's process lock prevents parallel Core instances.
         let mut failures = self.failures.lock().map_err(|_| AuthError::Unavailable)?;
-        while failures
-            .front()
-            .is_some_and(|time| time.elapsed() >= LOGIN_WINDOW)
-        {
-            failures.pop_front();
+        let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+        let cutoff = now_unix() - LOGIN_WINDOW.as_secs() as i64;
+        connection.execute(
+            "DELETE FROM local_login_failures WHERE failed_at <= ?1",
+            params![cutoff],
+        )?;
+        let mut statement =
+            connection.prepare("SELECT failed_at FROM local_login_failures ORDER BY failed_at")?;
+        let rows = statement.query_map([], |row| row.get::<_, i64>(0))?;
+        failures.clear();
+        for row in rows {
+            failures.push_back(row?);
         }
+        drop(statement);
+        drop(connection);
         if failures.len() >= MAX_LOGIN_FAILURES {
             return Err(AuthError::RateLimited);
         }
         Ok(failures)
+    }
+
+    fn record_auth_failure(&self, failures: &mut VecDeque<i64>) -> Result<(), AuthError> {
+        let failed_at = now_unix();
+        let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+        connection.execute(
+            "INSERT INTO local_login_failures(failed_at) VALUES(?1)",
+            params![failed_at],
+        )?;
+        failures.push_back(failed_at);
+        Ok(())
+    }
+
+    fn clear_auth_failures(&self, failures: &mut VecDeque<i64>) -> Result<(), AuthError> {
+        let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+        connection.execute("DELETE FROM local_login_failures", [])?;
+        failures.clear();
+        Ok(())
     }
 
     pub fn setup_required(&self) -> Result<bool, AuthError> {
@@ -260,13 +289,13 @@ impl LocalAuth {
         }.ok_or(AuthError::NotConfigured)?;
 
         if password.is_empty() || password.len() > 1024 {
-            failures.push_back(Instant::now());
+            self.record_auth_failure(&mut failures)?;
             return Err(AuthError::InvalidCredentials);
         }
 
         let candidate = hash_password(password, &account.2);
         if account.0 != username || !constant_time_eq(&candidate, &account.3) {
-            failures.push_back(Instant::now());
+            self.record_auth_failure(&mut failures)?;
             return Err(AuthError::InvalidCredentials);
         }
 
@@ -284,13 +313,14 @@ impl LocalAuth {
             };
             let secret = decrypt_totp_secret(&encrypted_secret, password, &totp_salt)?;
             if !verify_two_factor_code(&connection, &secret, code)? {
-                failures.push_back(Instant::now());
+                drop(connection);
+                self.record_auth_failure(&mut failures)?;
                 return Err(AuthError::InvalidTwoFactor);
             }
         }
         drop(connection);
 
-        failures.clear();
+        self.clear_auth_failures(&mut failures)?;
         drop(failures);
         self.create_session(account.0, account.1)
     }
@@ -333,7 +363,9 @@ impl LocalAuth {
             || password.len() > 1024
             || !constant_time_eq(&hash_password(password, &salt), &expected)
         {
-            failures.push_back(Instant::now());
+            drop(transaction);
+            drop(connection);
+            self.record_auth_failure(&mut failures)?;
             return Err(AuthError::InvalidCredentials);
         }
         let mut totp_salt = [0_u8; PASSWORD_SALT_BYTES];
@@ -349,6 +381,7 @@ impl LocalAuth {
         )?;
         transaction.execute("DELETE FROM local_recovery_codes", [])?;
         transaction.commit()?;
+        connection.execute("DELETE FROM local_login_failures", [])?;
         failures.clear();
         drop(failures);
         Ok((
@@ -388,12 +421,16 @@ impl LocalAuth {
             || password.len() > 1024
             || !constant_time_eq(&hash_password(password, &account_salt), &expected)
         {
-            failures.push_back(Instant::now());
+            drop(transaction);
+            drop(connection);
+            self.record_auth_failure(&mut failures)?;
             return Err(AuthError::InvalidCredentials);
         }
         let secret = decrypt_totp_secret(&encrypted_secret, password, &totp_salt)?;
         if !totp::verify(&secret, code, now_unix() as u64) {
-            failures.push_back(Instant::now());
+            drop(transaction);
+            drop(connection);
+            self.record_auth_failure(&mut failures)?;
             return Err(AuthError::InvalidTwoFactor);
         }
 
@@ -409,6 +446,7 @@ impl LocalAuth {
         }
         transaction.execute("UPDATE local_totp SET enabled=1 WHERE singleton=1", [])?;
         transaction.commit()?;
+        connection.execute("DELETE FROM local_login_failures", [])?;
         failures.clear();
         drop(failures);
         Ok(recovery_codes)
@@ -430,7 +468,9 @@ impl LocalAuth {
             || password.len() > 1024
             || !constant_time_eq(&hash_password(password, &salt), &expected)
         {
-            failures.push_back(Instant::now());
+            drop(transaction);
+            drop(connection);
+            self.record_auth_failure(&mut failures)?;
             return Err(AuthError::InvalidCredentials);
         }
         let (encrypted_secret, totp_salt): (Vec<u8>, Vec<u8>) = transaction
@@ -443,13 +483,16 @@ impl LocalAuth {
             .ok_or(AuthError::InvalidTwoFactor)?;
         let secret = decrypt_totp_secret(&encrypted_secret, password, &totp_salt)?;
         if !verify_two_factor_code(&transaction, &secret, code)? {
-            failures.push_back(Instant::now());
+            drop(transaction);
+            drop(connection);
+            self.record_auth_failure(&mut failures)?;
             return Err(AuthError::InvalidTwoFactor);
         }
         transaction.execute("DELETE FROM local_totp", [])?;
         transaction.execute("DELETE FROM local_recovery_codes", [])?;
         transaction.execute("DELETE FROM local_sessions", [])?;
         transaction.commit()?;
+        connection.execute("DELETE FROM local_login_failures", [])?;
         failures.clear();
         drop(failures);
         Ok(())
@@ -761,6 +804,32 @@ mod tests {
                 .is_ok()
         );
         drop(auth);
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
+        let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
+    }
+
+    #[test]
+    fn login_rate_limit_survives_process_restart() {
+        let path =
+            std::env::temp_dir().join(format!("qwark-auth-{}.sqlite3", random_hex(8).unwrap()));
+        let auth = LocalAuth::open(&path).unwrap();
+        auth.register("owner", "Owner", "correct-horse-battery-staple")
+            .unwrap();
+        for _ in 0..MAX_LOGIN_FAILURES {
+            assert!(matches!(
+                auth.login("owner", "wrong-password", None),
+                Err(AuthError::InvalidCredentials)
+            ));
+        }
+        drop(auth);
+
+        let reopened = LocalAuth::open(&path).unwrap();
+        assert!(matches!(
+            reopened.login("owner", "correct-horse-battery-staple", None),
+            Err(AuthError::RateLimited)
+        ));
+        drop(reopened);
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
         let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
