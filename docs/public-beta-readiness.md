@@ -21,6 +21,12 @@ This checklist defines the release gates for the first public GitHub prerelease.
 - [ ] Conversation creation, streaming, cancellation, history and deletion work end to end.
 - [ ] Application data survives a normal Core restart.
 - [ ] Errors are actionable when Docker/Podman is absent, unavailable or too old.
+- [ ] Create, list, verify and restore a backup from the Settings UI and CLI.
+- [ ] Confirm backup contents include the account database, managed models and logs, and document excluded configuration.
+- [ ] Export a backup to an encrypted portable package, import it into a clean data directory and verify the restored contents.
+- [ ] Reject a wrong passphrase, truncated or modified encrypted package, unsafe manifest paths, oversized archives and hash mismatches without registering partial backups.
+- [ ] Confirm temporary plaintext staging is removed after both successful and failed encrypted imports.
+- [ ] Confirm the CLI passphrase workflow does not expose the passphrase in process arguments, terminal echo or logs.
 
 ## Inference acceptance — release blocker for a chat-capable beta
 
