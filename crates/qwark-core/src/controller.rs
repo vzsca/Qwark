@@ -1418,7 +1418,7 @@ mod tests {
                 uuid::Uuid::new_v4().simple()
             ));
             std::fs::create_dir_all(&root).expect("create process-restart test root");
-            (root, uuid::Uuid::new_v4().to_string())
+            (root, format!("ap-{}", uuid::Uuid::new_v4().simple()))
         };
         let component_id = "qwark-ci";
 
