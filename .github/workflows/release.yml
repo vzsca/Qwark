@@ -198,10 +198,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t packages < <(find . -maxdepth 1 -type f \\( -name 'qwark-*-linux-x86_64.tar.gz' -o -name 'qwark-*-windows-x86_64.zip' \\) -printf '%f\\n' | sort)
+          mapfile -t packages < <(find . -maxdepth 1 -type f \( -name 'qwark-*-linux-x86_64.tar.gz' -o -name 'qwark-*-windows-x86_64.zip' \) -printf '%f\n' | sort)
           if (( ${#packages[@]} != 2 )); then
-            printf 'Expected exactly two platform archives, found %s\\n' "${#packages[@]}" >&2
-            printf '%s\\n' "${packages[@]}" >&2
+            printf 'Expected exactly two platform archives, found %s\n' "${#packages[@]}" >&2
+            printf '%s\n' "${packages[@]}" >&2
             exit 1
           fi
           for package in "${packages[@]}"; do
