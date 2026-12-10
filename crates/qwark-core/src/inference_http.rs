@@ -220,7 +220,9 @@ impl InferenceBackend for LocalOpenAiBackend {
             pending.extend_from_slice(&chunk);
 
             while let Some(line) = take_sse_line(&mut pending, false) {
-                finished = process_sse_line(&line, &mut event_data, &mut generated, events.as_ref()).await?;
+                finished =
+                    process_sse_line(&line, &mut event_data, &mut generated, events.as_ref())
+                        .await?;
                 if finished {
                     break;
                 }
@@ -239,14 +241,18 @@ impl InferenceBackend for LocalOpenAiBackend {
         // complete line ending at EOF, not an incomplete CRLF prefix.
         if !finished {
             while let Some(line) = take_sse_line(&mut pending, true) {
-                finished = process_sse_line(&line, &mut event_data, &mut generated, events.as_ref()).await?;
+                finished =
+                    process_sse_line(&line, &mut event_data, &mut generated, events.as_ref())
+                        .await?;
                 if finished {
                     break;
                 }
             }
             if !finished && !pending.is_empty() {
                 let line = std::mem::take(&mut pending);
-                finished = process_sse_line(&line, &mut event_data, &mut generated, events.as_ref()).await?;
+                finished =
+                    process_sse_line(&line, &mut event_data, &mut generated, events.as_ref())
+                        .await?;
             }
             if !finished && !event_data.is_empty() {
                 finished = process_sse_data(&event_data, &mut generated, events.as_ref()).await?;
