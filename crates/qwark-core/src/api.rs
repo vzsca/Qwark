@@ -1930,6 +1930,7 @@ mod tests {
                 }],
                 gpu: GpuResourceSnapshot {
                     detected: None,
+                    devices: Vec::new(),
                     telemetry_available: false,
                     note: "GPU telemetry unavailable in test provider.",
                 },
