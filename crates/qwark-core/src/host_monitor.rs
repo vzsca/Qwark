@@ -141,7 +141,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod gpu_inventory_tests {
     use super::*;
