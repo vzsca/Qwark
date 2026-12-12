@@ -47,51 +47,52 @@ Keep the existing CPU reference image as the portable baseline. Add separately v
 
 The image digest, backend identity, llama.cpp source revision and build options must be recorded together. A model must never cause the image to download executable code or select a mutable image tag at runtime.
 
-## 2. Multimodal projector as a Skill/Tool capability
+## 2. Multimodal projector as a model extension exposed through Skill/Tool
 
 ### Important distinction
 
-An mmproj file is model data consumed by the inference engine; it is not executable skill code. In Qwark's component model, the vision capability is represented by an installed Skill/Tool, and that component owns the metadata and lifecycle association for its projector artifact.
+An mmproj file is an auxiliary model artifact consumed by the inference engine. It is not a standalone model, an executable skill, or an independently selectable inference target. It extends a compatible base model with a capability such as image understanding.
 
-This preserves the skill/tool abstraction without pretending that a GGUF projector is an executable plugin.
+Qwark should therefore represent it as a **model extension** attached to the base model. The extension's metadata and lifecycle can be installed, enabled and exposed through the existing Skill/Tool system, but the extension must retain an explicit parent-model relationship. A Skill/Tool is the user-facing capability and authorization boundary; the mmproj remains a typed data artifact belonging to that model extension.
 
 ### Skill declaration and compatibility
 
-A multimodal skill should declare, using a versioned and validated manifest extension:
+A model-extension descriptor, validated by Core and optionally surfaced by a Skill/Tool, should declare:
 
-- capability identifier, initially vision.image-input;
-- supported model IDs or architecture/family identifiers;
+- extension identifier and capability identifier, initially vision.image-input;
+- exactly one compatible base-model ID (or a tightly validated compatibility family where explicitly supported);
 - projector artifact identifier, format, exact size and SHA-256;
+- extension version and compatibility constraints;
 - provenance and declared licence metadata;
 - compatible inference engine/backend requirements;
 - optional, bounded processing settings supported by the engine.
 
-The skill must not declare arbitrary host paths, shell commands, Docker flags, environment variables, network endpoints or writable mount targets.
+The extension descriptor must not declare arbitrary host paths, shell commands, Docker flags, environment variables, network endpoints or writable mount targets.
 
-The Core verifies the artifact hash and format, confirms that the skill is installed and explicitly enabled for the conversation/workload, and checks compatibility with the selected model and inference image before creating the container. A mismatch fails closed with an actionable diagnostic.
+The Core verifies the artifact hash and format, confirms that the extension is installed and enabled for the selected base model and conversation/workload, and checks compatibility with the selected inference image before creating the container. A mismatched parent model, missing extension or unsupported backend fails closed with an actionable diagnostic.
 
 ### Artifact placement and runtime binding
 
-Keep the primary language model in the existing model catalogue at /model.gguf. Store the projector as a separately catalogued, immutable skill/tool artifact. When the approved skill is attached, Core resolves its internal artifact ID and mounts only that file read-only at a fixed, derived location such as:
+Keep the primary language model in the existing model catalogue at /model.gguf. Store the projector as a separately hashed artifact **within the base model's extension set**, not as another model record. When the extension is enabled, Core resolves its internal artifact ID and mounts only that file read-only at a fixed, Core-defined location such as:
 
-    /qwark/skills/<validated-skill-id>/mmproj.gguf
+    /qwark/extensions/<validated-extension-id>/mmproj.gguf
 
-The path is derived by Core from a validated component ID; it is never accepted from UI input or model-generated output. The inference adapter constructs the supported llama.cpp argument --mmproj from this trusted binding. Skills cannot inject arbitrary inference arguments.
+The path is derived by Core from a validated extension ID; it is never accepted from UI input or model-generated output. The inference adapter constructs the supported llama.cpp argument --mmproj from this trusted binding. Skills cannot inject arbitrary inference arguments.
 
-If no compatible vision skill is attached, the projector is not mounted and image input is rejected or clearly reported as unsupported. The skill does not receive general filesystem access. Image bytes supplied to a conversation are handled as bounded request data and are not persisted by the projector skill unless a separate, explicit storage feature is designed.
+If no compatible vision extension is enabled for the selected base model, the projector is not mounted and image input is rejected or clearly reported as unsupported. The Skill/Tool does not receive general filesystem access. Image bytes supplied to a conversation are handled as bounded request data and are not persisted by the extension unless a separate, explicit storage feature is designed.
 
 ### User-facing tool behavior
 
-The installed skill/tool exposes a capability such as image understanding to the chat orchestrator. It can describe which models it supports and whether the capability is ready. The inference engine still performs the actual image encoding through its multimodal implementation; Qwark's skill layer handles discovery, compatibility, approval, artifact binding and policy.
+The installed Skill/Tool exposes a capability such as image understanding to the chat orchestrator. It can report whether a compatible extension is installed and ready for the selected model. The inference engine performs the actual image encoding; Qwark's extension layer handles model association and artifact integrity, while the Skill/Tool layer handles discovery, user approval and policy.
 
-This is preferable to treating mmproj as a second independent language model or as an arbitrary generic volume.
+This is preferable to treating mmproj as a second independent language model, an unrelated skill payload, or an arbitrary generic volume.
 
 ## 3. Workload and security changes
 
 The future workload contract should express:
 
 - one required primary model artifact;
-- zero or more explicitly approved skill/tool artifacts, each with a typed role;
+- zero or more explicitly enabled model extensions, each with a typed role and a required parent-model association;
 - read-only mounts only, at Core-defined targets;
 - requested GPU identity and estimated VRAM budget;
 - backend/image compatibility requirements.
@@ -115,15 +116,15 @@ GPU device assignment is an explicit exception to the current no-device-passthro
 2. Runtime capability contract: add explicit GPU discovery/assignment capabilities and fail-closed adapter behavior.
 3. Admission control: connect per-device VRAM estimates and reservations to inference start/stop/recovery; document that reservations are not hard quotas.
 4. GPU image variants: build and test backend-specific immutable images, beginning with one supported host/runtime combination.
-5. Skill artifact catalogue: add a typed, hash-verified artifact store for non-primary model assets, with component ownership and cleanup rules.
-6. Vision skill: add a validated skill manifest capability, model compatibility checks and trusted --mmproj binding.
+5. Model extension catalogue: add typed, hash-verified auxiliary artifacts attached to a parent model, with extension ownership and cleanup rules.
+6. Vision capability: expose the model's installed vision extension through the Skill/Tool system, with compatibility checks and trusted --mmproj binding.
 7. Acceptance tests: exercise unsupported GPU, unavailable telemetry, wrong device, insufficient VRAM, hash mismatch, incompatible model, missing skill, image request without vision capability, start/stop/restart and Windows Docker Desktop.
 
 Do not advertise GPU or multimodal support as available until the corresponding runtime/image and real-model acceptance tests pass.
 
 ## 5. llama.cpp interface reference
 
-The current llama.cpp multimodal interface loads a primary model with -m and an associated projector with --mmproj; the projector can be offloaded separately to a supported GPU device. This confirms that the projector is a distinct model asset, while Qwark's Skill/Tool component should own its association and authorization.
+The current llama.cpp multimodal interface loads a primary model with -m and an associated projector with --mmproj; the projector can be offloaded separately to a supported GPU device. This confirms that the projector is an auxiliary artifact used alongside the base model. In Qwark it should be a model extension; the Skill/Tool layer exposes and authorizes the resulting capability.
 
 References:
 - https://github.com/ggml-org/llama.cpp/blob/master/docs/multimodal.md
