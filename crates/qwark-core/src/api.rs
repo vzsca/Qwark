@@ -3390,12 +3390,13 @@ mod tests {
         state.chat = Some(chat);
         let app = router_with_state(state);
 
-        let call = |method: &str,
-                    uri: String,
-                    cookie: String,
-                    csrf: String,
-                    body: Option<serde_json::Value>| {
-            let app = app.clone();
+        let call_app = app.clone();
+        let call = move |method: &str,
+                         uri: String,
+                         cookie: String,
+                         csrf: String,
+                         body: Option<serde_json::Value>| {
+            let app = call_app.clone();
             let method = method.to_owned();
             async move {
                 let mut builder = Request::builder()
