@@ -3589,7 +3589,10 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
 
+        drop(call);
         drop(app);
+        drop(local_auth);
+
         fs::remove_dir_all(root).unwrap();
     }
 
