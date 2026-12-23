@@ -1893,9 +1893,14 @@ impl RuntimeAdapter for DockerRuntime {
     }
 }
 
-/// Read-only Podman probe. Lifecycle operations are intentionally not exposed
-/// until Podman receives the same ownership, approval and resource controls
-/// as the Docker adapter.
+/// Podman CLI adapter. It mirrors the Docker adapter's controls for generic
+/// containers: no shell, validated IDs, one-time approval labels, ownership
+/// verification before every lifecycle operation, and a fixed restrictive
+/// security profile. Remote Podman connections are rejected.
+///
+/// Inference workloads are not created by this adapter: they depend on the
+/// Docker exec stdio tunnel and its post-create verification, which have no
+/// Podman equivalent yet, so those operations report `NotImplemented`.
 #[derive(Debug, Clone)]
 pub struct PodmanRuntime {
     executable: String,
@@ -1928,7 +1933,7 @@ impl PodmanRuntime {
         }
     }
 
-    async fn probe(&self) -> Result<String, RuntimeError> {
+    async fn run_cli(&self, args: &[String]) -> Result<String, RuntimeError> {
         if !std::path::Path::new(&self.executable).is_absolute() {
             return Err(RuntimeError::Operation(
                 "Podman executable must be configured with an absolute path".into(),
@@ -1938,9 +1943,7 @@ impl PodmanRuntime {
         command_environment(&mut command, &self.executable);
         let mut child = command
             .stdin(Stdio::null())
-            .arg("info")
-            .arg("--format")
-            .arg("json")
+            .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
@@ -1968,18 +1971,244 @@ impl PodmanRuntime {
         .map_err(|_| RuntimeError::Timeout)??;
         if !status.success() {
             return Err(RuntimeError::Operation(format!(
-                "Podman info failed ({status}): {}",
+                "Podman command failed ({status}): {}",
                 String::from_utf8_lossy(&stderr).trim()
             )));
         }
-        let info: serde_json::Value = serde_json::from_slice(&stdout).map_err(|error| {
+        String::from_utf8(stdout).map_err(|error| {
+            RuntimeError::Operation(format!("Podman returned non-UTF-8 output: {error}"))
+        })
+    }
+
+    /// Returns the engine version after confirming the engine is local.
+    async fn probe(&self) -> Result<String, RuntimeError> {
+        let output = self
+            .run_cli(&["info".into(), "--format".into(), "json".into()])
+            .await?;
+        Self::parse_info(&output)
+    }
+
+    fn parse_info(output: &str) -> Result<String, RuntimeError> {
+        let info: serde_json::Value = serde_json::from_str(output).map_err(|error| {
             RuntimeError::Operation(format!("Podman returned invalid info JSON: {error}"))
         })?;
+        if info
+            .pointer("/host/serviceIsRemote")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+        {
+            return Err(RuntimeError::Operation(
+                "Podman is configured with a remote connection; remote engines are disabled".into(),
+            ));
+        }
         Ok(info
             .pointer("/version/Version")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("unknown")
             .to_owned())
+    }
+
+    /// Every operation re-checks that the engine is local before running.
+    async fn run(&self, args: &[String]) -> Result<String, RuntimeError> {
+        self.probe().await?;
+        self.run_cli(args).await
+    }
+
+    async fn verify_owner(&self, id: &str, component_id: &str) -> Result<(), RuntimeError> {
+        DockerRuntime::validate_container_id(id)?;
+        if !crate::manifest::valid_id(component_id) {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "invalid component ID".into(),
+            ));
+        }
+        let template = r#"{{ index .Config.Labels "qwark.managed" }}|{{ index .Config.Labels "qwark.component" }}"#;
+        let output = self
+            .run(&[
+                "inspect".into(),
+                "--format".into(),
+                template.into(),
+                id.into(),
+            ])
+            .await?;
+        if output.trim() != format!("true|{component_id}") {
+            return Err(RuntimeError::NotOwned);
+        }
+        Ok(())
+    }
+
+    fn require_container_permission(permissions: &PermissionSet) -> Result<(), RuntimeError> {
+        if permissions.allows(&Permission::ContainerManagement) {
+            Ok(())
+        } else {
+            Err(RuntimeError::PermissionDenied(
+                "container_management permission has not been granted".into(),
+            ))
+        }
+    }
+
+    fn parse_listing(output: &str) -> Result<Vec<ContainerSummary>, RuntimeError> {
+        output
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let fields: Vec<&str> = line.splitn(4, '\t').collect();
+                if fields.len() != 4 {
+                    return Err(RuntimeError::Operation(
+                        "unexpected Podman container listing format".into(),
+                    ));
+                }
+                Ok(ContainerSummary {
+                    id: fields[0].to_owned(),
+                    name: fields[1].to_owned(),
+                    state: fields[2].to_owned(),
+                    status: fields[3].to_owned(),
+                })
+            })
+            .collect()
+    }
+}
+
+#[async_trait]
+impl ContainerRuntimeAdapter for PodmanRuntime {
+    async fn list_containers(
+        &self,
+        component_id: &str,
+    ) -> Result<Vec<ContainerSummary>, RuntimeError> {
+        if !crate::manifest::valid_id(component_id) {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "invalid component ID".into(),
+            ));
+        }
+        let output = self
+            .run(&[
+                "ps".into(),
+                "-a".into(),
+                "--filter".into(),
+                "label=qwark.managed=true".into(),
+                "--filter".into(),
+                format!("label=qwark.component={component_id}"),
+                "--no-trunc".into(),
+                "--format".into(),
+                "{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Status}}".into(),
+            ])
+            .await?;
+        Self::parse_listing(&output)
+    }
+
+    async fn find_container_by_approval(
+        &self,
+        component_id: &str,
+        approval_id: &str,
+    ) -> Result<Option<String>, RuntimeError> {
+        if !crate::manifest::valid_id(component_id) || !valid_approval_id(approval_id) {
+            return Err(RuntimeError::InvalidContainerSpec(
+                "invalid component or approval ID".into(),
+            ));
+        }
+        let output = self
+            .run(&[
+                "ps".into(),
+                "-aq".into(),
+                "--no-trunc".into(),
+                "--filter".into(),
+                "label=qwark.managed=true".into(),
+                "--filter".into(),
+                format!("label=qwark.component={component_id}"),
+                "--filter".into(),
+                format!("label=qwark.approval={approval_id}"),
+            ])
+            .await?;
+        let mut ids = output.lines().map(str::trim).filter(|id| !id.is_empty());
+        let Some(id) = ids.next() else {
+            return Ok(None);
+        };
+        DockerRuntime::validate_container_id(id)?;
+        if ids.next().is_some() {
+            return Err(RuntimeError::Operation(
+                "multiple containers match the same Qwark approval; refusing automatic recovery"
+                    .into(),
+            ));
+        }
+        Ok(Some(id.to_owned()))
+    }
+
+    async fn create_container(
+        &self,
+        spec: &ContainerCreateSpec,
+        permissions: &PermissionSet,
+        component_id: &str,
+        approval_id: &str,
+    ) -> Result<String, RuntimeError> {
+        Self::require_container_permission(permissions)?;
+        // Podman accepts the same hardened argument set as Docker.
+        let args = DockerRuntime::build_create_args(spec, component_id, approval_id)?;
+        let output = match self.run(&args).await {
+            Ok(output) => output,
+            Err(RuntimeError::Timeout) => {
+                // Creation may have completed after the CLI was killed; the
+                // one-time approval label makes the result discoverable.
+                return match self
+                    .find_container_by_approval(component_id, approval_id)
+                    .await
+                {
+                    Ok(Some(id)) => Ok(id),
+                    _ => Err(RuntimeError::Timeout),
+                };
+            }
+            Err(error) => return Err(error),
+        };
+        let id = output.trim();
+        DockerRuntime::validate_container_id(id)?;
+        Ok(id.to_owned())
+    }
+
+    async fn create_inference_container(
+        &self,
+        _profile: &crate::workload::WorkloadProfile,
+        _model_file: &Path,
+        _permissions: &PermissionSet,
+        _component_id: &str,
+        _approval_id: &str,
+    ) -> Result<String, RuntimeError> {
+        Err(RuntimeError::NotImplemented(RuntimeKind::Podman))
+    }
+
+    async fn start_container(
+        &self,
+        id: &str,
+        permissions: &PermissionSet,
+        component_id: &str,
+    ) -> Result<Option<String>, RuntimeError> {
+        Self::require_container_permission(permissions)?;
+        self.verify_owner(id, component_id).await?;
+        self.run(&["start".into(), id.into()]).await?;
+        Ok(None)
+    }
+
+    async fn stop_container(
+        &self,
+        id: &str,
+        permissions: &PermissionSet,
+        component_id: &str,
+    ) -> Result<(), RuntimeError> {
+        Self::require_container_permission(permissions)?;
+        self.verify_owner(id, component_id).await?;
+        self.run(&["stop".into(), "--time".into(), "10".into(), id.into()])
+            .await?;
+        Ok(())
+    }
+
+    async fn remove_container(
+        &self,
+        id: &str,
+        permissions: &PermissionSet,
+        component_id: &str,
+    ) -> Result<(), RuntimeError> {
+        Self::require_container_permission(permissions)?;
+        self.verify_owner(id, component_id).await?;
+        // Deliberately omit --force and --volumes, as in the Docker adapter.
+        self.run(&["rm".into(), id.into()]).await?;
+        Ok(())
     }
 }
 
@@ -1990,7 +2219,12 @@ impl RuntimeAdapter for PodmanRuntime {
     }
 
     fn capabilities(&self) -> RuntimeCapabilities {
-        RuntimeCapabilities::default()
+        RuntimeCapabilities {
+            container_lifecycle: true,
+            resource_limits: true,
+            isolated_network: true,
+            read_only_rootfs: true,
+        }
     }
 
     async fn health(&self) -> Result<RuntimeInfo, RuntimeError> {
@@ -3417,5 +3651,138 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[cfg(unix)]
+    mod podman_fake {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+
+        const ID: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+        /// Writes a fake `podman` that logs its arguments and answers the
+        /// commands the adapter issues.
+        fn fake_podman(remote: bool, owner: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+            let dir =
+                std::env::temp_dir().join(format!("qwark-fake-podman-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let log = dir.join("calls.log");
+            let script = dir.join("podman");
+            let body = format!(
+                r#"#!/bin/sh
+echo "$@" >> '{log}'
+case "$1" in
+  info) echo '{{"host":{{"serviceIsRemote":{remote}}},"version":{{"Version":"5.0.0"}}}}' ;;
+  inspect) echo '{owner}' ;;
+  create) echo '{ID}' ;;
+  ps) printf '{ID}\tqwark-demo\trunning\tUp 1 second\n' ;;
+  start|stop|rm) echo ok ;;
+  *) echo "unexpected: $@" >&2; exit 1 ;;
+esac
+"#,
+                log = log.display(),
+            );
+            std::fs::write(&script, body).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            (script, log)
+        }
+
+        fn granted() -> PermissionSet {
+            let mut permissions = PermissionSet::default();
+            permissions.grant(Permission::ContainerManagement);
+            permissions
+        }
+
+        #[tokio::test]
+        async fn podman_runs_the_owned_container_lifecycle() {
+            let (exe, log) = fake_podman(false, "true|demo");
+            let runtime = PodmanRuntime::new(exe.to_string_lossy().into_owned());
+            let approval = "ap-0123456789abcdef0123456789abcdef";
+            let id = runtime
+                .create_container(&spec(), &granted(), "demo", approval)
+                .await
+                .unwrap();
+            assert_eq!(id, ID);
+            assert_eq!(
+                runtime
+                    .start_container(&id, &granted(), "demo")
+                    .await
+                    .unwrap(),
+                None
+            );
+            runtime
+                .stop_container(&id, &granted(), "demo")
+                .await
+                .unwrap();
+            runtime
+                .remove_container(&id, &granted(), "demo")
+                .await
+                .unwrap();
+            let listed = runtime.list_containers("demo").await.unwrap();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].state, "running");
+            let calls = std::fs::read_to_string(log).unwrap();
+            assert!(calls.contains("--network=none"));
+            assert!(calls.contains("--cap-drop=ALL"));
+            assert!(calls.contains("rm "));
+            assert!(!calls.contains("--force"));
+        }
+
+        #[tokio::test]
+        async fn podman_refuses_containers_owned_by_another_component() {
+            let (exe, _) = fake_podman(false, "true|other");
+            let runtime = PodmanRuntime::new(exe.to_string_lossy().into_owned());
+            let error = runtime
+                .stop_container(ID, &granted(), "demo")
+                .await
+                .unwrap_err();
+            assert!(matches!(error, RuntimeError::NotOwned));
+        }
+
+        #[tokio::test]
+        async fn podman_requires_the_container_permission() {
+            let (exe, _) = fake_podman(false, "true|demo");
+            let runtime = PodmanRuntime::new(exe.to_string_lossy().into_owned());
+            let error = runtime
+                .start_container(ID, &PermissionSet::default(), "demo")
+                .await
+                .unwrap_err();
+            assert!(matches!(error, RuntimeError::PermissionDenied(_)));
+        }
+
+        #[tokio::test]
+        async fn podman_rejects_remote_engines() {
+            let (exe, log) = fake_podman(true, "true|demo");
+            let runtime = PodmanRuntime::new(exe.to_string_lossy().into_owned());
+            let health = runtime.health().await.unwrap();
+            assert_eq!(health.health, RuntimeHealth::Unavailable);
+            assert!(
+                runtime
+                    .stop_container(ID, &granted(), "demo")
+                    .await
+                    .is_err()
+            );
+            let calls = std::fs::read_to_string(log).unwrap();
+            assert!(!calls.contains("stop "));
+        }
+
+        #[tokio::test]
+        async fn podman_does_not_create_inference_containers() {
+            let runtime = PodmanRuntime::new("/nonexistent/podman");
+            let error = runtime
+                .create_inference_container(
+                    &inference_profile(),
+                    Path::new("/tmp/model.gguf"),
+                    &granted(),
+                    "demo",
+                    "ap-0123456789abcdef0123456789abcdef",
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                RuntimeError::NotImplemented(RuntimeKind::Podman)
+            ));
+        }
     }
 }

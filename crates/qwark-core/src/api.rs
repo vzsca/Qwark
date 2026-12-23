@@ -39,7 +39,7 @@ use crate::{
     chat::{ChatError, ChatService, ChatStreamEvent},
     controller::{ControllerError, RuntimeController},
     host_monitor::{HostResourceProvider, HostResourceSnapshot, SystemHostResourceProvider},
-    local_auth::{AuthCredentials, AuthError, LocalAuth},
+    local_auth::{AuthCredentials, AuthError, LocalAuth, Role},
     manifest::{ComponentManifest, INFERENCE_COMPONENT_ID, Permission},
     model_manager::ModelManager,
     permission_store::PermissionStore,
@@ -66,6 +66,7 @@ pub struct ApiState {
     controller: Option<Arc<RuntimeController>>,
     model_manager: Option<Arc<ModelManager>>,
     chat: Option<Arc<ChatService>>,
+    memory: Option<Arc<crate::memory::MemoryStore>>,
     active_chat_requests: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
     chat_generation_slots: Arc<Semaphore>,
     model_upload_slots: Arc<Semaphore>,
@@ -147,6 +148,7 @@ impl ApiState {
             api_port: 4317,
             inference_image: None,
             backup_manager: None,
+            memory: None,
         }
     }
 
@@ -167,6 +169,11 @@ impl ApiState {
 
     pub fn with_local_auth(mut self, auth: Arc<LocalAuth>) -> Self {
         self.local_auth = Some(auth);
+        self
+    }
+
+    pub fn with_memory(mut self, memory: Arc<crate::memory::MemoryStore>) -> Self {
+        self.memory = Some(memory);
         self
     }
 
@@ -367,6 +374,7 @@ pub async fn router_with_storage(
             format!("could not reconcile managed containers after startup: {error}")
         })?;
     let backup_manager = Arc::new(BackupManager::new(app_paths.clone()));
+    let database_path = app_paths.database.clone();
     let model_manager = Arc::new(ModelManager::new(app_paths, storage.clone()));
     let cleanup_manager = Arc::clone(&model_manager);
     match tokio::task::spawn_blocking(move || cleanup_manager.cleanup_staged_uploads()).await {
@@ -403,6 +411,10 @@ pub async fn router_with_storage(
     )
     .with_storage(storage)
     .with_local_auth(local_auth)
+    .with_memory(Arc::new(
+        crate::memory::MemoryStore::open(&database_path)
+            .map_err(|error| format!("could not open the document library: {error}"))?,
+    ))
     .with_backup_manager(backup_manager);
     state.controller = Some(controller);
     state.model_manager = Some(model_manager);
@@ -483,6 +495,42 @@ fn router_with_state(state: ApiState) -> Router {
         .route("/v1/backups", get(list_backups).post(create_backup))
         .route("/v1/backups/{backup_id}/verify", post(verify_backup))
         .route("/v1/auth/logout", post(auth_logout))
+        .route("/v1/auth/password", post(auth_change_password))
+        .route(
+            "/v1/library/documents",
+            get(list_library_documents)
+                .post(add_library_document)
+                .layer(DefaultBodyLimit::max(
+                    crate::memory::MAX_DOCUMENT_BYTES + 4 * 1024,
+                )),
+        )
+        .route(
+            "/v1/library/documents/{document_id}",
+            axum::routing::delete(delete_library_document),
+        )
+        .route("/v1/library/search", post(search_library))
+        .route("/v1/plugins", get(list_plugins).post(install_plugin))
+        .route(
+            "/v1/plugins/{plugin_id}",
+            axum::routing::delete(uninstall_plugin),
+        )
+        .route("/v1/plugins/{plugin_id}/enabled", post(set_plugin_enabled))
+        .route(
+            "/v1/plugins/{plugin_id}/permissions/{permission}",
+            axum::routing::delete(revoke_plugin_permission),
+        )
+        .route(
+            "/v1/plugins/{plugin_id}/permissions/{permission}/requests",
+            post(request_plugin_permission),
+        )
+        .route(
+            "/v1/plugins/{plugin_id}/permissions/{permission}/execute",
+            post(execute_plugin_permission),
+        )
+        .route("/v1/users", get(list_users).post(create_user))
+        .route("/v1/users/{username}", axum::routing::delete(delete_user))
+        .route("/v1/users/{username}/password", post(reset_user_password))
+        .route("/v1/users/{username}/disabled", post(set_user_disabled))
         .route("/v1/components", get(list_components))
         .route("/v1/models", get(list_models))
         .route(
@@ -616,11 +664,25 @@ async fn protect_local_api(
         };
         let csrf_missing = csrf.is_none();
         let auth = Arc::clone(auth);
-        let valid = tokio::task::spawn_blocking(move || auth.validate(&token, csrf.as_deref()))
-            .await
-            .unwrap_or(false);
+        let (valid, role) = tokio::task::spawn_blocking(move || {
+            let valid = auth.validate(&token, csrf.as_deref());
+            let role = valid
+                .then(|| auth.session_user(&token).map(|user| user.2))
+                .flatten();
+            (valid, role)
+        })
+        .await
+        .unwrap_or((false, None));
         if !valid || (!is_safe_method && csrf_missing) {
             return StatusCode::UNAUTHORIZED.into_response();
+        }
+        match role {
+            // Valid session whose account was disabled or removed.
+            None => return StatusCode::UNAUTHORIZED.into_response(),
+            Some(Role::Member) if !member_may_access(request.method().as_str(), path) => {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            Some(_) => {}
         }
     }
 
@@ -632,6 +694,23 @@ async fn protect_local_api(
     match tokio::time::timeout(request_timeout, next.run(request)).await {
         Ok(response) => response,
         Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
+}
+
+/// Member accounts may chat and read the model and component lists. Every
+/// administrative surface (approvals, backups, runtimes, containers, model
+/// import, user management, two-factor setup) is owner-only.
+fn member_may_access(method: &str, path: &str) -> bool {
+    let read_only = matches!(method, "GET" | "HEAD");
+    match path {
+        "/v1/auth/me" | "/v1/auth/logout" | "/v1/auth/password" | "/v1/conversations" => true,
+        "/v1/models" | "/v1/components" => read_only,
+        _ => {
+            path.starts_with("/v1/conversations/")
+                || path.starts_with("/v1/library/")
+                || path.starts_with("/v1/chat/requests/")
+                || !path.starts_with("/v1/")
+        }
     }
 }
 
@@ -702,7 +781,9 @@ fn auth_error_status(error: &AuthError) -> StatusCode {
         }
         AuthError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
         AuthError::TwoFactorRequired | AuthError::InvalidTwoFactor => StatusCode::UNAUTHORIZED,
-        AuthError::TwoFactorAlreadyEnabled => StatusCode::CONFLICT,
+        AuthError::TwoFactorAlreadyEnabled | AuthError::UserExists => StatusCode::CONFLICT,
+        AuthError::UserNotFound => StatusCode::NOT_FOUND,
+        AuthError::NotAllowed => StatusCode::FORBIDDEN,
         AuthError::Database(_) | AuthError::Random | AuthError::Crypto | AuthError::Unavailable => {
             StatusCode::INTERNAL_SERVER_ERROR
         }
@@ -944,6 +1025,154 @@ async fn auth_me(
         .map_err(|error| auth_error_status(&error))
 }
 
+#[derive(serde::Deserialize)]
+struct CreateUserRequest {
+    username: String,
+    display_name: String,
+    password: String,
+}
+
+#[derive(serde::Deserialize)]
+struct PasswordRequest {
+    password: String,
+}
+
+#[derive(serde::Deserialize)]
+struct DisabledRequest {
+    disabled: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct ChangePasswordRequest {
+    current_password: String,
+    new_password: String,
+}
+
+async fn list_users(
+    State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<Vec<crate::local_auth::UserSummary>>, StatusCode> {
+    require_owner(&state, &headers)?;
+    let auth = state.local_auth.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    tokio::task::spawn_blocking(move || auth.list_users())
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map(Json)
+        .map_err(|error| auth_error_status(&error))
+}
+
+async fn create_user(
+    State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<CreateUserRequest>,
+) -> Result<(StatusCode, Json<crate::local_auth::UserSummary>), StatusCode> {
+    require_owner(&state, &headers)?;
+    let auth = state.local_auth.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    tokio::task::spawn_blocking(move || {
+        auth.create_member(&request.username, &request.display_name, &request.password)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map(|user| (StatusCode::CREATED, Json(user)))
+    .map_err(|error| auth_error_status(&error))
+}
+
+async fn delete_user(
+    State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
+    Path(username): Path<String>,
+) -> StatusCode {
+    if let Err(status) = require_owner(&state, &headers) {
+        return status;
+    }
+    let (Some(auth), Some(chat)) = (state.local_auth, state.chat) else {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    };
+    let memory = state.memory;
+    let result = tokio::task::spawn_blocking(move || {
+        let normalized = username.trim().to_ascii_lowercase();
+        auth.delete_member(&normalized)?;
+        // The member's conversations are removed with the account.
+        let _ = chat.delete_conversations_owned_by(&normalized);
+        if let Some(memory) = memory {
+            let _ = memory.delete_all_for(&normalized);
+        }
+        Ok::<_, AuthError>(())
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => StatusCode::NO_CONTENT,
+        Ok(Err(error)) => auth_error_status(&error),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+async fn reset_user_password(
+    State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
+    Path(username): Path<String>,
+    Json(request): Json<PasswordRequest>,
+) -> StatusCode {
+    if let Err(status) = require_owner(&state, &headers) {
+        return status;
+    }
+    let Some(auth) = state.local_auth else {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    };
+    match tokio::task::spawn_blocking(move || {
+        auth.set_member_password(&username, &request.password)
+    })
+    .await
+    {
+        Ok(Ok(())) => StatusCode::NO_CONTENT,
+        Ok(Err(error)) => auth_error_status(&error),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+async fn set_user_disabled(
+    State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
+    Path(username): Path<String>,
+    Json(request): Json<DisabledRequest>,
+) -> StatusCode {
+    if let Err(status) = require_owner(&state, &headers) {
+        return status;
+    }
+    let Some(auth) = state.local_auth else {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    };
+    match tokio::task::spawn_blocking(move || auth.set_member_disabled(&username, request.disabled))
+        .await
+    {
+        Ok(Ok(())) => StatusCode::NO_CONTENT,
+        Ok(Err(error)) => auth_error_status(&error),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+async fn auth_change_password(
+    State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<ChangePasswordRequest>,
+) -> StatusCode {
+    let Some(auth) = state.local_auth else {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    };
+    let Some(token) = session_cookie(&headers).map(str::to_owned) else {
+        return StatusCode::UNAUTHORIZED;
+    };
+    match tokio::task::spawn_blocking(move || {
+        auth.change_own_password(&token, &request.current_password, &request.new_password)
+    })
+    .await
+    {
+        Ok(Ok(())) => StatusCode::NO_CONTENT,
+        Ok(Err(error)) => auth_error_status(&error),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
 async fn auth_logout(State(state): State<ApiState>, headers: axum::http::HeaderMap) -> Response {
     let Some(auth) = state.local_auth else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -1023,6 +1252,9 @@ struct ConversationCreateRequest {
 struct SendMessageRequest {
     model_id: String,
     content: String,
+    /// Retrieve passages from the user's library and give them to the model.
+    #[serde(default)]
+    use_library: bool,
 }
 
 fn controller_status(error: &ControllerError) -> StatusCode {
@@ -1270,34 +1502,377 @@ async fn execute_inference_remove(
     })))
 }
 
+trait PipeContext {
+    fn pipe_context(self) -> Option<String>;
+}
+
+impl PipeContext for Vec<crate::memory::SearchHit> {
+    fn pipe_context(self) -> Option<String> {
+        crate::memory::format_context(&self, 6_000)
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct AddDocumentRequest {
+    title: String,
+    text: String,
+}
+
+#[derive(serde::Deserialize)]
+struct SearchRequest {
+    query: String,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+fn memory_status(error: &crate::memory::MemoryError) -> StatusCode {
+    use crate::memory::MemoryError as M;
+    match error {
+        M::InvalidInput(_) => StatusCode::BAD_REQUEST,
+        M::QuotaExceeded => StatusCode::INSUFFICIENT_STORAGE,
+        M::Database(_) | M::LockPoisoned => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+async fn list_library_documents(
+    State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<Vec<crate::memory::Document>>, StatusCode> {
+    let (username, _) = session_user(&state, &headers)?;
+    let memory = state.memory.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    tokio::task::spawn_blocking(move || memory.list_documents(&username))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map(Json)
+        .map_err(|error| memory_status(&error))
+}
+
+async fn add_library_document(
+    State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<AddDocumentRequest>,
+) -> Result<(StatusCode, Json<crate::memory::Document>), StatusCode> {
+    let (username, _) = session_user(&state, &headers)?;
+    let memory = state.memory.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    tokio::task::spawn_blocking(move || {
+        memory.add_document(&username, &request.title, &request.text)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map(|document| (StatusCode::CREATED, Json(document)))
+    .map_err(|error| memory_status(&error))
+}
+
+async fn delete_library_document(
+    State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
+    Path(document_id): Path<String>,
+) -> StatusCode {
+    let (username, _) = match session_user(&state, &headers) {
+        Ok(user) => user,
+        Err(status) => return status,
+    };
+    let Some(memory) = state.memory else {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    };
+    match tokio::task::spawn_blocking(move || memory.delete_document(&username, &document_id)).await
+    {
+        Ok(Ok(true)) => StatusCode::NO_CONTENT,
+        Ok(Ok(false)) => StatusCode::NOT_FOUND,
+        Ok(Err(error)) => memory_status(&error),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+async fn search_library(
+    State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<SearchRequest>,
+) -> Result<Json<Vec<crate::memory::SearchHit>>, StatusCode> {
+    let (username, _) = session_user(&state, &headers)?;
+    let memory = state.memory.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let limit = request.limit.unwrap_or(5);
+    tokio::task::spawn_blocking(move || memory.search(&username, &request.query, limit))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map(Json)
+        .map_err(|error| memory_status(&error))
+}
+
+fn plugin_service(state: &ApiState) -> Result<crate::plugins::PluginService, StatusCode> {
+    match (&state.registry_root, &state.permissions, &state.storage) {
+        (Some(root), Some(permissions), Some(storage)) => Ok(crate::plugins::PluginService::new(
+            root.clone(),
+            Arc::clone(permissions),
+            storage.clone(),
+        )),
+        _ => Err(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+fn plugin_error_status(error: &crate::plugins::PluginError) -> StatusCode {
+    use crate::{manager::ComponentManagerError as M, plugins::PluginError as P};
+    match error {
+        P::InvalidManifest(_) => StatusCode::BAD_REQUEST,
+        P::NotFound(_) | P::Manager(M::NotInstalled(_)) => StatusCode::NOT_FOUND,
+        P::BuiltIn(_) => StatusCode::FORBIDDEN,
+        P::Disabled(_)
+        | P::NotRequested { .. }
+        | P::Manager(M::AlreadyInstalled(_) | M::InUse { .. }) => StatusCode::CONFLICT,
+        P::Manager(
+            M::InvalidManifest(_)
+            | M::MissingDependency { .. }
+            | M::DependencyCycle(_)
+            | M::UnsupportedEntry(_)
+            | M::PackageTooLarge
+            | M::ManifestTooLarge
+            | M::PackageTooDeep
+            | M::InvalidSource,
+        ) => StatusCode::BAD_REQUEST,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+fn parse_permission(value: &str) -> Result<crate::manifest::Permission, StatusCode> {
+    serde_json::from_value(serde_json::Value::String(value.to_owned()))
+        .map_err(|_| StatusCode::BAD_REQUEST)
+}
+
+#[derive(serde::Deserialize)]
+struct InstallPluginRequest {
+    manifest: String,
+}
+
+#[derive(serde::Deserialize)]
+struct EnabledRequest {
+    enabled: bool,
+}
+
+async fn list_plugins(
+    State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<Vec<crate::plugins::PluginInfo>>, StatusCode> {
+    require_owner(&state, &headers)?;
+    let service = plugin_service(&state)?;
+    tokio::task::spawn_blocking(move || service.list())
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map(Json)
+        .map_err(|error| plugin_error_status(&error))
+}
+
+async fn install_plugin(
+    State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<InstallPluginRequest>,
+) -> Result<(StatusCode, Json<crate::plugins::PluginInfo>), StatusCode> {
+    require_owner(&state, &headers)?;
+    let service = plugin_service(&state)?;
+    tokio::task::spawn_blocking(move || service.install_manifest(&request.manifest))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map(|info| (StatusCode::CREATED, Json(info)))
+        .map_err(|error| plugin_error_status(&error))
+}
+
+async fn uninstall_plugin(
+    State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
+    Path(plugin_id): Path<String>,
+) -> StatusCode {
+    if let Err(status) = require_owner(&state, &headers) {
+        return status;
+    }
+    let service = match plugin_service(&state) {
+        Ok(service) => service,
+        Err(status) => return status,
+    };
+    match tokio::task::spawn_blocking(move || service.uninstall(&plugin_id)).await {
+        Ok(Ok(())) => StatusCode::NO_CONTENT,
+        Ok(Err(error)) => plugin_error_status(&error),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+async fn set_plugin_enabled(
+    State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
+    Path(plugin_id): Path<String>,
+    Json(request): Json<EnabledRequest>,
+) -> StatusCode {
+    if let Err(status) = require_owner(&state, &headers) {
+        return status;
+    }
+    let service = match plugin_service(&state) {
+        Ok(service) => service,
+        Err(status) => return status,
+    };
+    match tokio::task::spawn_blocking(move || service.set_enabled(&plugin_id, request.enabled))
+        .await
+    {
+        Ok(Ok(())) => StatusCode::NO_CONTENT,
+        Ok(Err(error)) => plugin_error_status(&error),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+async fn revoke_plugin_permission(
+    State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
+    Path((plugin_id, permission)): Path<(String, String)>,
+) -> StatusCode {
+    if let Err(status) = require_owner(&state, &headers) {
+        return status;
+    }
+    let permission = match parse_permission(&permission) {
+        Ok(permission) => permission,
+        Err(status) => return status,
+    };
+    let service = match plugin_service(&state) {
+        Ok(service) => service,
+        Err(status) => return status,
+    };
+    match tokio::task::spawn_blocking(move || service.revoke(&plugin_id, &permission)).await {
+        Ok(Ok(true)) => StatusCode::NO_CONTENT,
+        Ok(Ok(false)) => StatusCode::NOT_FOUND,
+        Ok(Err(error)) => plugin_error_status(&error),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+async fn request_plugin_permission(
+    State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
+    Path((plugin_id, permission)): Path<(String, String)>,
+) -> Result<Json<crate::approval::PendingApproval>, StatusCode> {
+    require_owner(&state, &headers)?;
+    let permission = parse_permission(&permission)?;
+    let service = plugin_service(&state)?;
+    let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let id = plugin_id.clone();
+    let checked = permission.clone();
+    tokio::task::spawn_blocking(move || service.ensure_can_grant(&id, &checked))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|error| plugin_error_status(&error))?;
+    controller
+        .request_permission_grant(&plugin_id, permission, 5 * 60 * 1000)
+        .map(Json)
+        .map_err(|error| controller_status(&error))
+}
+
+async fn execute_plugin_permission(
+    State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
+    Path((plugin_id, permission)): Path<(String, String)>,
+    Json(request): Json<InferenceStartRequest>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    require_owner(&state, &headers)?;
+    let permission = parse_permission(&permission)?;
+    let service = plugin_service(&state)?;
+    let controller = state.controller.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    // Re-check at execution time: the plugin may have been disabled or
+    // removed after the approval was issued.
+    let id = plugin_id.clone();
+    let checked = permission.clone();
+    tokio::task::spawn_blocking(move || service.ensure_can_grant(&id, &checked))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|error| plugin_error_status(&error))?;
+    let approval_id = request.approval_id;
+    let task = tokio::spawn(async move {
+        controller
+            .execute_permission_grant(&approval_id, &plugin_id, permission)
+            .await
+    });
+    let result = task
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|error| controller_status(&error))?;
+    Ok(Json(serde_json::json!({
+        "granted": true,
+        "audit_warning": result.audit_warning
+    })))
+}
+
+fn session_user(
+    state: &ApiState,
+    headers: &axum::http::HeaderMap,
+) -> Result<(String, Role), StatusCode> {
+    let auth = state.local_auth.as_ref().ok_or(StatusCode::UNAUTHORIZED)?;
+    let token = session_cookie(headers).ok_or(StatusCode::UNAUTHORIZED)?;
+    auth.session_user(token)
+        .map(|(username, _, role)| (username, role))
+        .ok_or(StatusCode::UNAUTHORIZED)
+}
+
+fn require_owner(state: &ApiState, headers: &axum::http::HeaderMap) -> Result<(), StatusCode> {
+    match session_user(state, headers)? {
+        (_, Role::Owner) => Ok(()),
+        _ => Err(StatusCode::FORBIDDEN),
+    }
+}
+
+/// Returns NOT_FOUND, not FORBIDDEN, for conversations the user cannot see so
+/// that their existence is not revealed.
+async fn require_conversation_access(
+    state: &ApiState,
+    headers: &axum::http::HeaderMap,
+    conversation_id: &str,
+) -> Result<(), StatusCode> {
+    let (username, role) = session_user(state, headers)?;
+    let chat = state.chat.clone().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let id = conversation_id.to_owned();
+    let visible = tokio::task::spawn_blocking(move || {
+        chat.conversation_visible_to(&id, &username, role == Role::Owner)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if visible {
+        Ok(())
+    } else {
+        Err(StatusCode::NOT_FOUND)
+    }
+}
+
 async fn create_conversation(
     State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
     Json(request): Json<ConversationCreateRequest>,
 ) -> Result<(StatusCode, Json<Conversation>), StatusCode> {
+    let (username, _) = session_user(&state, &headers)?;
     let chat = state.chat.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let conversation =
-        tokio::task::spawn_blocking(move || chat.create_conversation(&request.title))
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-            .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let conversation = tokio::task::spawn_blocking(move || {
+        chat.create_conversation_owned_by(&username, &request.title)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::BAD_REQUEST)?;
     Ok((StatusCode::CREATED, Json(conversation)))
 }
 
 async fn list_conversations(
     State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<Vec<Conversation>>, StatusCode> {
+    let (username, role) = session_user(&state, &headers)?;
     let chat = state.chat.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let conversations = tokio::task::spawn_blocking(move || chat.list_conversations())
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let conversations = tokio::task::spawn_blocking(move || {
+        chat.list_conversations_visible_to(&username, role == Role::Owner)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(conversations))
 }
 
 async fn get_conversation(
     State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
     Path(conversation_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
+    require_conversation_access(&state, &headers, &conversation_id).await?;
     let chat = state.chat.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let result = tokio::task::spawn_blocking(move || chat.get_conversation(&conversation_id))
         .await
@@ -1314,9 +1889,13 @@ async fn get_conversation(
 
 async fn rename_conversation(
     State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
     Path(conversation_id): Path<String>,
     Json(request): Json<ConversationCreateRequest>,
 ) -> StatusCode {
+    if let Err(status) = require_conversation_access(&state, &headers, &conversation_id).await {
+        return status;
+    }
     let Some(chat) = state.chat else {
         return StatusCode::SERVICE_UNAVAILABLE;
     };
@@ -1334,8 +1913,12 @@ async fn rename_conversation(
 
 async fn delete_conversation(
     State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
     Path(conversation_id): Path<String>,
 ) -> StatusCode {
+    if let Err(status) = require_conversation_access(&state, &headers, &conversation_id).await {
+        return status;
+    }
     let Some(chat) = state.chat else {
         return StatusCode::SERVICE_UNAVAILABLE;
     };
@@ -1361,9 +1944,11 @@ impl Drop for ActiveChatRequestGuard {
 
 async fn send_message(
     State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
     Path(conversation_id): Path<String>,
     Json(request): Json<SendMessageRequest>,
 ) -> Result<Response, StatusCode> {
+    require_conversation_access(&state, &headers, &conversation_id).await?;
     if request.content.trim().is_empty() {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -1373,7 +1958,22 @@ async fn send_message(
     if request.model_id.is_empty() || request.model_id.len() > 128 {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let chat = state.chat.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let chat = state.chat.clone().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let library_context = if request.use_library {
+        let (username, _) = session_user(&state, &headers)?;
+        let memory = state
+            .memory
+            .clone()
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let query = request.content.clone();
+        tokio::task::spawn_blocking(move || memory.search(&username, &query, 4))
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .pipe_context()
+    } else {
+        None
+    };
     let generation_permit = Arc::clone(&state.chat_generation_slots)
         .try_acquire_owned()
         .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
@@ -1394,10 +1994,11 @@ async fn send_message(
         let _request_guard = request_guard;
         let _generation_permit = generation_permit;
         if let Err(error) = chat
-            .send_message_with_events(
+            .send_message_with_context(
                 &conversation_id,
                 &request.model_id,
                 &request.content,
+                library_context,
                 Some(events_tx.clone()),
                 Some(cancel_rx),
             )
@@ -1930,6 +2531,7 @@ mod tests {
                 }],
                 gpu: GpuResourceSnapshot {
                     detected: None,
+                    devices: Vec::new(),
                     telemetry_available: false,
                     note: "GPU telemetry unavailable in test provider.",
                 },
@@ -2716,10 +3318,8 @@ mod tests {
         assert!(runtimes[0].capabilities.resource_limits);
         assert!(runtimes[0].capabilities.isolated_network);
         assert!(runtimes[0].capabilities.read_only_rootfs);
-        assert_eq!(
-            runtimes[1].capabilities,
-            crate::runtime::RuntimeCapabilities::default()
-        );
+        assert!(runtimes[1].capabilities.container_lifecycle);
+        assert!(runtimes[1].capabilities.read_only_rootfs);
         assert!(runtimes.iter().all(|runtime| {
             matches!(
                 runtime.health,
@@ -2750,5 +3350,638 @@ mod tests {
         assert_eq!(snapshot.memory_available_bytes, 10_000);
         assert_eq!(snapshot.disks[0].used_bytes, 60);
         assert!(!snapshot.gpu.telemetry_available);
+    }
+
+    #[tokio::test]
+    async fn members_are_isolated_and_cannot_reach_administration() {
+        use std::fs;
+        use tower::ServiceExt;
+
+        struct NoBackend;
+        #[async_trait::async_trait]
+        impl crate::chat::InferenceBackend for NoBackend {
+            async fn generate(
+                &self,
+                _model: &ModelRecord,
+                _context: &[crate::storage::Message],
+                _events: Option<tokio::sync::mpsc::Sender<ChatStreamEvent>>,
+            ) -> Result<String, String> {
+                Ok("ok".into())
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!(
+            "qwark-api-members-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let legacy = storage.create_conversation("legacy").unwrap();
+        let chat = Arc::new(ChatService::new(storage.clone(), Arc::new(NoBackend)));
+        let local_auth = Arc::new(LocalAuth::open(&paths.database).unwrap());
+        let owner = local_auth
+            .register("test-owner", "Test Owner", "correct-horse-battery-staple")
+            .unwrap();
+        let owner_cookie = format!("qwark_session={}", owner.token);
+        let mut state = ApiState::new(Registry::default())
+            .with_storage(storage)
+            .with_local_auth(local_auth.clone());
+        state.chat = Some(chat);
+        let app = router_with_state(state);
+
+        let call_app = app.clone();
+        let call = move |method: &str,
+                         uri: String,
+                         cookie: String,
+                         csrf: String,
+                         body: Option<serde_json::Value>| {
+            let app = call_app.clone();
+            let method = method.to_owned();
+            async move {
+                let mut builder = Request::builder()
+                    .method(method.as_str())
+                    .uri(uri)
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .header(header::COOKIE, cookie)
+                    .header("x-qwark-csrf", csrf);
+                let body = match body {
+                    Some(value) => {
+                        builder = builder.header(header::CONTENT_TYPE, "application/json");
+                        Body::from(value.to_string())
+                    }
+                    None => Body::empty(),
+                };
+                let response = app.oneshot(builder.body(body).unwrap()).await.unwrap();
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                    .await
+                    .unwrap();
+                let json = serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .unwrap_or(serde_json::Value::Null);
+                (status, json)
+            }
+        };
+
+        // Owner creates a member through the API.
+        let (status, _) = call(
+            "POST",
+            "/v1/users".into(),
+            owner_cookie.clone(),
+            owner.csrf_token.clone(),
+            Some(serde_json::json!({
+                "username": "alice",
+                "display_name": "Alice",
+                "password": "another-long-password"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let member = local_auth
+            .login("alice", "another-long-password", None)
+            .unwrap();
+        let member_cookie = format!("qwark_session={}", member.token);
+
+        // Members are kept away from every administrative surface.
+        for (method, uri) in [
+            ("GET", "/v1/users"),
+            ("POST", "/v1/backups"),
+            ("GET", "/v1/approvals"),
+            ("GET", "/v1/runtimes"),
+            ("POST", "/v1/auth/2fa/setup"),
+        ] {
+            let (status, _) = call(
+                method,
+                uri.into(),
+                member_cookie.clone(),
+                member.csrf_token.clone(),
+                (method == "POST").then(|| serde_json::json!({})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+        }
+        let (status, me) = call(
+            "GET",
+            "/v1/auth/me".into(),
+            member_cookie.clone(),
+            member.csrf_token.clone(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(me["role"], "member");
+
+        // A member's conversations are private, in both directions.
+        let (status, created) = call(
+            "POST",
+            "/v1/conversations".into(),
+            member_cookie.clone(),
+            member.csrf_token.clone(),
+            Some(serde_json::json!({ "title": "alice chat" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let alice_conversation = created["id"].as_str().unwrap().to_owned();
+
+        let (_, listed) = call(
+            "GET",
+            "/v1/conversations".into(),
+            member_cookie.clone(),
+            member.csrf_token.clone(),
+            None,
+        )
+        .await;
+        assert_eq!(listed.as_array().unwrap().len(), 1);
+        let (_, listed) = call(
+            "GET",
+            "/v1/conversations".into(),
+            owner_cookie.clone(),
+            owner.csrf_token.clone(),
+            None,
+        )
+        .await;
+        let ids: Vec<_> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(ids, vec![legacy.id.clone()]);
+
+        for (cookie, csrf, id) in [
+            (&member_cookie, &member.csrf_token, &legacy.id),
+            (&owner_cookie, &owner.csrf_token, &alice_conversation),
+        ] {
+            let (status, _) = call(
+                "GET",
+                format!("/v1/conversations/{id}"),
+                cookie.clone(),
+                csrf.clone(),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            let (status, _) = call(
+                "PUT",
+                format!("/v1/conversations/{id}"),
+                cookie.clone(),
+                csrf.clone(),
+                Some(serde_json::json!({ "title": "stolen" })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            let (status, _) = call(
+                "DELETE",
+                format!("/v1/conversations/{id}"),
+                cookie.clone(),
+                csrf.clone(),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            let (status, _) = call(
+                "POST",
+                format!("/v1/conversations/{id}/messages"),
+                cookie.clone(),
+                csrf.clone(),
+                Some(serde_json::json!({ "model_id": "m", "content": "hi" })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+        }
+
+        // Disabling the member takes effect on their live session at once.
+        let (status, _) = call(
+            "POST",
+            "/v1/users/alice/disabled".into(),
+            owner_cookie.clone(),
+            owner.csrf_token.clone(),
+            Some(serde_json::json!({ "disabled": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = call(
+            "GET",
+            "/v1/conversations".into(),
+            member_cookie.clone(),
+            member.csrf_token.clone(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        // Deleting the member also deletes their conversations.
+        let (status, _) = call(
+            "DELETE",
+            "/v1/users/alice".into(),
+            owner_cookie.clone(),
+            owner.csrf_token.clone(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = call(
+            "GET",
+            format!("/v1/conversations/{alice_conversation}"),
+            owner_cookie.clone(),
+            owner.csrf_token.clone(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        drop(call);
+        drop(app);
+        drop(local_auth);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn plugin_routes_manage_declarative_plugins_for_the_owner_only() {
+        use tower::ServiceExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "qwark-api-plugins-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        let permissions = Arc::new(PermissionStore::open(root.join("permissions.json")).unwrap());
+        let local_auth = Arc::new(LocalAuth::open(&paths.database).unwrap());
+        let owner = local_auth
+            .register("test-owner", "Test Owner", "correct-horse-battery-staple")
+            .unwrap();
+        local_auth
+            .create_member("alice", "Alice", "another-long-password")
+            .unwrap();
+        let member = local_auth
+            .login("alice", "another-long-password", None)
+            .unwrap();
+        let state = ApiState::with_runtime_config_and_component_root_and_permissions(
+            Registry::default(),
+            RuntimeConfig::default(),
+            root.join("components"),
+            permissions,
+        )
+        .with_storage(storage)
+        .with_local_auth(local_auth);
+        let app = router_with_state(state);
+
+        let call =
+            |method: &str, uri: &str, who: &AuthCredentials, body: Option<serde_json::Value>| {
+                let app = app.clone();
+                let method = method.to_owned();
+                let uri = uri.to_owned();
+                let cookie = format!("qwark_session={}", who.token);
+                let csrf = who.csrf_token.clone();
+                async move {
+                    let mut builder = Request::builder()
+                        .method(method.as_str())
+                        .uri(uri)
+                        .header(header::HOST, "127.0.0.1:4317")
+                        .header(header::COOKIE, cookie)
+                        .header("x-qwark-csrf", csrf);
+                    let body = match body {
+                        Some(value) => {
+                            builder = builder.header(header::CONTENT_TYPE, "application/json");
+                            Body::from(value.to_string())
+                        }
+                        None => Body::empty(),
+                    };
+                    let response = app.oneshot(builder.body(body).unwrap()).await.unwrap();
+                    let status = response.status();
+                    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                        .await
+                        .unwrap();
+                    (
+                        status,
+                        serde_json::from_slice::<serde_json::Value>(&bytes)
+                            .unwrap_or(serde_json::Value::Null),
+                    )
+                }
+            };
+
+        let manifest = "api_version: qwark/v1\nid: demo-plugin\nname: Demo\nversion: 0.1.0\ndescription: demo\nkind: plugin\nruntime: remote\npermissions: [network]\n";
+
+        // Members never reach plugin management.
+        let (status, _) = call("GET", "/v1/plugins", &member, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = call(
+            "POST",
+            "/v1/plugins",
+            &member,
+            Some(serde_json::json!({ "manifest": manifest })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let (status, installed) = call(
+            "POST",
+            "/v1/plugins",
+            &owner,
+            Some(serde_json::json!({ "manifest": manifest })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(installed["manifest"]["id"], "demo-plugin");
+        assert_eq!(installed["enabled"], true);
+        assert_eq!(installed["requested"], serde_json::json!(["network"]));
+        assert_eq!(installed["granted"], serde_json::json!([]));
+
+        let (status, _) = call(
+            "POST",
+            "/v1/plugins",
+            &owner,
+            Some(serde_json::json!({ "manifest": manifest })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) = call(
+            "POST",
+            "/v1/plugins",
+            &owner,
+            Some(serde_json::json!({ "manifest": "garbage: [" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (status, listed) = call("GET", "/v1/plugins", &owner, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let ids: Vec<_> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["manifest"]["id"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(ids.contains(&"demo-plugin".to_owned()));
+        assert!(ids.contains(&INFERENCE_COMPONENT_ID.to_owned()));
+
+        // Requesting a grant needs the runtime controller, which this
+        // minimal state does not have; the built-in plugin is untouchable.
+        let (status, _) = call(
+            "POST",
+            "/v1/plugins/demo-plugin/permissions/network/requests",
+            &owner,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let (status, _) = call(
+            "POST",
+            &format!("/v1/plugins/{INFERENCE_COMPONENT_ID}/enabled"),
+            &owner,
+            Some(serde_json::json!({ "enabled": false })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = call(
+            "POST",
+            "/v1/plugins/demo-plugin/permissions/not_a_permission/requests",
+            &owner,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (status, _) = call(
+            "POST",
+            "/v1/plugins/demo-plugin/enabled",
+            &owner,
+            Some(serde_json::json!({ "enabled": false })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (_, listed) = call("GET", "/v1/plugins", &owner, None).await;
+        let demo = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["manifest"]["id"] == "demo-plugin")
+            .unwrap();
+        assert_eq!(demo["enabled"], false);
+
+        let (status, _) = call("DELETE", "/v1/plugins/demo-plugin", &owner, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = call("DELETE", "/v1/plugins/demo-plugin", &owner, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn library_routes_import_search_and_feed_chat_per_user() {
+        use tower::ServiceExt;
+
+        struct ContextBackend;
+        #[async_trait::async_trait]
+        impl crate::chat::InferenceBackend for ContextBackend {
+            async fn generate(
+                &self,
+                _model: &ModelRecord,
+                context: &[crate::storage::Message],
+                _events: Option<tokio::sync::mpsc::Sender<ChatStreamEvent>>,
+            ) -> Result<String, String> {
+                Ok(context
+                    .iter()
+                    .find(|m| m.role == "system")
+                    .map(|m| format!("CONTEXT:{}", m.content))
+                    .unwrap_or_else(|| "NO-CONTEXT".into()))
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!(
+            "qwark-api-library-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let storage = AppStorage::open(&paths).unwrap();
+        storage
+            .upsert_model(&ModelRecord {
+                id: "lib-model".into(),
+                name: "Lib".into(),
+                format: "gguf".into(),
+                relative_path: "lib.gguf".into(),
+                size_bytes: 1,
+                sha256: Some("c".repeat(64)),
+                license: None,
+                created_at: String::new(),
+            })
+            .unwrap();
+        let chat = Arc::new(ChatService::new(storage.clone(), Arc::new(ContextBackend)));
+        let local_auth = Arc::new(LocalAuth::open(&paths.database).unwrap());
+        let owner = local_auth
+            .register("test-owner", "Test Owner", "correct-horse-battery-staple")
+            .unwrap();
+        local_auth
+            .create_member("alice", "Alice", "another-long-password")
+            .unwrap();
+        let alice = local_auth
+            .login("alice", "another-long-password", None)
+            .unwrap();
+        let mut state = ApiState::new(Registry::default())
+            .with_storage(storage)
+            .with_local_auth(local_auth)
+            .with_memory(Arc::new(
+                crate::memory::MemoryStore::open(&paths.database).unwrap(),
+            ));
+        state.chat = Some(chat);
+        let app = router_with_state(state);
+
+        let call =
+            |method: &str, uri: &str, who: &AuthCredentials, body: Option<serde_json::Value>| {
+                let app = app.clone();
+                let method = method.to_owned();
+                let uri = uri.to_owned();
+                let cookie = format!("qwark_session={}", who.token);
+                let csrf = who.csrf_token.clone();
+                async move {
+                    let mut builder = Request::builder()
+                        .method(method.as_str())
+                        .uri(uri)
+                        .header(header::HOST, "127.0.0.1:4317")
+                        .header(header::COOKIE, cookie)
+                        .header("x-qwark-csrf", csrf);
+                    let body = match body {
+                        Some(value) => {
+                            builder = builder.header(header::CONTENT_TYPE, "application/json");
+                            Body::from(value.to_string())
+                        }
+                        None => Body::empty(),
+                    };
+                    let response = app.oneshot(builder.body(body).unwrap()).await.unwrap();
+                    let status = response.status();
+                    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                        .await
+                        .unwrap();
+                    (
+                        status,
+                        String::from_utf8_lossy(&bytes).into_owned(),
+                        serde_json::from_slice::<serde_json::Value>(&bytes)
+                            .unwrap_or(serde_json::Value::Null),
+                    )
+                }
+            };
+
+        // A document far larger than the default 16 KiB API body limit.
+        let big = format!(
+            "{} The warp coil requires quarterly calibration by a certified technician.",
+            "Filler sentence about nothing in particular. ".repeat(3_000)
+        );
+        let (status, _, doc) = call(
+            "POST",
+            "/v1/library/documents",
+            &owner,
+            Some(serde_json::json!({ "title": "Maintenance manual", "text": big })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert!(doc["chunk_count"].as_u64().unwrap() > 10);
+        let doc_id = doc["id"].as_str().unwrap().to_owned();
+
+        let (status, _, _) = call(
+            "POST",
+            "/v1/library/documents",
+            &owner,
+            Some(serde_json::json!({ "title": "", "text": "x" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // Search finds the passage for the owner and nothing for a member.
+        let (status, _, hits) = call(
+            "POST",
+            "/v1/library/search",
+            &owner,
+            Some(serde_json::json!({ "query": "warp coil calibration" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(hits[0]["title"], "Maintenance manual");
+        let (_, _, hits) = call(
+            "POST",
+            "/v1/library/search",
+            &alice,
+            Some(serde_json::json!({ "query": "warp coil calibration" })),
+        )
+        .await;
+        assert_eq!(hits.as_array().unwrap().len(), 0);
+        let (_, _, listed) = call("GET", "/v1/library/documents", &alice, None).await;
+        assert_eq!(listed.as_array().unwrap().len(), 0);
+        let (status, _, _) = call(
+            "DELETE",
+            &format!("/v1/library/documents/{doc_id}"),
+            &alice,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Chat uses the library only when asked, and only the user's own.
+        let (_, _, conversation) = call(
+            "POST",
+            "/v1/conversations",
+            &owner,
+            Some(serde_json::json!({ "title": "Ops" })),
+        )
+        .await;
+        let conversation_id = conversation["id"].as_str().unwrap().to_owned();
+        let ask = |use_library: bool| {
+            serde_json::json!({
+                "model_id": "lib-model",
+                "content": "How often does the warp coil need calibration?",
+                "use_library": use_library
+            })
+        };
+        let (status, with_library, _) = call(
+            "POST",
+            &format!("/v1/conversations/{conversation_id}/messages"),
+            &owner,
+            Some(ask(true)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(with_library.contains("CONTEXT:"), "{with_library}");
+        assert!(with_library.contains("quarterly calibration"));
+        assert!(with_library.contains("untrusted"));
+        let (_, without_library, _) = call(
+            "POST",
+            &format!("/v1/conversations/{conversation_id}/messages"),
+            &owner,
+            Some(ask(false)),
+        )
+        .await;
+        assert!(without_library.contains("NO-CONTEXT"), "{without_library}");
+
+        // The retrieved context is transient: it is not stored in the history.
+        let (_, _, history) = call(
+            "GET",
+            &format!("/v1/conversations/{conversation_id}"),
+            &owner,
+            None,
+        )
+        .await;
+        assert!(
+            history["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|m| m["role"] != "system")
+        );
+
+        let (status, _, _) = call(
+            "DELETE",
+            &format!("/v1/library/documents/{doc_id}"),
+            &owner,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

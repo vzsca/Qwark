@@ -49,3 +49,22 @@ Qwark is a single-operator local application for this milestone.
 - Missing/invalid CSRF is rejected for every state-changing API operation.
 - Login rate limiting is enforced.
 - UI shows sign-up only before setup and sign-in afterwards.
+
+## Member accounts
+
+The first account is the **owner**. The owner can create **member** accounts
+(`POST /v1/users`), disable, delete, or reset the password of a member, and
+members can change their own password (`POST /v1/auth/password`).
+
+- Sessions record their user. Disabling, deleting or resetting a member revokes
+  their sessions immediately; the API middleware also re-resolves the role on
+  every request.
+- Members may use chat, their own conversations and their own Library. Every
+  administrative route (approvals, backups, runtimes, containers, model import,
+  users, plugins, two-factor setup) returns `403` for members.
+- Conversations and library documents belong to one user. A user asking for
+  another user's conversation receives `404`, not `403`. Conversations created
+  before member accounts existed belong to the owner. Deleting a member deletes
+  their conversations and documents.
+- Two-factor authentication is currently owner-only, because it encrypts the
+  TOTP secret with the owner's password.

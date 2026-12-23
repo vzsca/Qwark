@@ -62,7 +62,7 @@ async function sendMessage(content) {
   $("message-input").value = ""; $("message-input").style.height = "auto";
   setGenerating(true); controller = new AbortController();
   try {
-    const response = await api("/v1/conversations/" + encodeURIComponent(activeId) + "/messages", { method: "POST", body: JSON.stringify({ model_id: model.id, content }), signal: controller.signal });
+    const response = await api("/v1/conversations/" + encodeURIComponent(activeId) + "/messages", { method: "POST", body: JSON.stringify({ model_id: model.id, content, use_library: Boolean($("use-library")?.checked) }), signal: controller.signal });
     requestId = response.headers.get("x-qwark-request-id");
     const parser = createSseParser(event => {
       let payload;

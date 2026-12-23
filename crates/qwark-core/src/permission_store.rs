@@ -438,6 +438,45 @@ impl PermissionStore {
         Ok(set)
     }
 
+    /// Permissions a component has declared in its manifest.
+    pub fn requested_for(
+        &self,
+        component_id: &str,
+    ) -> Result<Vec<Permission>, PermissionStoreError> {
+        if !valid_id(component_id) {
+            return Err(PermissionStoreError::InvalidComponentId);
+        }
+        let _file_lock = Self::acquire_file_lock(&self.path)?;
+        let mut data = self
+            .data
+            .lock()
+            .map_err(|_| PermissionStoreError::LockPoisoned)?;
+        self.reload_locked(&mut data)?;
+        Ok(data
+            .requested
+            .get(component_id)
+            .map(|set| set.iter().cloned().collect())
+            .unwrap_or_default())
+    }
+
+    /// Permissions currently granted to a component.
+    pub fn granted_for(&self, component_id: &str) -> Result<Vec<Permission>, PermissionStoreError> {
+        if !valid_id(component_id) {
+            return Err(PermissionStoreError::InvalidComponentId);
+        }
+        let _file_lock = Self::acquire_file_lock(&self.path)?;
+        let mut data = self
+            .data
+            .lock()
+            .map_err(|_| PermissionStoreError::LockPoisoned)?;
+        self.reload_locked(&mut data)?;
+        Ok(data
+            .granted
+            .get(component_id)
+            .map(|set| set.iter().cloned().collect())
+            .unwrap_or_default())
+    }
+
     pub fn pending_requests(
         &self,
     ) -> Result<BTreeMap<String, Vec<Permission>>, PermissionStoreError> {

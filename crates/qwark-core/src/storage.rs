@@ -14,7 +14,7 @@ use crate::{
     resource_manager::ResourceVector,
 };
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -205,6 +205,66 @@ impl AppStorage {
         get_conversation(&connection, &id)?.ok_or(StorageError::InvalidInput(
             "created conversation could not be read back",
         ))
+    }
+
+    /// Creates a conversation owned by `username`.
+    pub fn create_conversation_owned_by(
+        &self,
+        username: &str,
+        title: &str,
+    ) -> Result<Conversation, StorageError> {
+        let title = validate_text(title, 256, "conversation title")?;
+        let id = Uuid::new_v4().to_string();
+        let connection = self.lock()?;
+        connection.execute(
+            "INSERT INTO conversations (id, title, owner) VALUES (?1, ?2, ?3)",
+            params![id, title, username],
+        )?;
+        get_conversation(&connection, &id)?.ok_or(StorageError::InvalidInput(
+            "created conversation could not be read back",
+        ))
+    }
+
+    /// Removes every conversation owned by a deleted member account.
+    pub fn delete_conversations_owned_by(&self, username: &str) -> Result<usize, StorageError> {
+        let connection = self.lock()?;
+        Ok(connection.execute("DELETE FROM conversations WHERE owner = ?1", [username])?)
+    }
+
+    /// Lists conversations visible to a user. The owner account also sees
+    /// conversations created before multi-user support (NULL owner).
+    pub fn list_conversations_visible_to(
+        &self,
+        username: &str,
+        is_owner: bool,
+    ) -> Result<Vec<Conversation>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, title, created_at, updated_at
+             FROM conversations
+             WHERE owner = ?1 OR (?2 AND owner IS NULL)
+             ORDER BY updated_at DESC, id ASC",
+        )?;
+        let rows = statement.query_map(params![username, is_owner], map_conversation)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    /// True when the conversation exists and belongs to the user (or is a
+    /// legacy conversation and the user is the owner account).
+    pub fn conversation_visible_to(
+        &self,
+        id: &str,
+        username: &str,
+        is_owner: bool,
+    ) -> Result<bool, StorageError> {
+        let connection = self.lock()?;
+        let visible: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversations
+             WHERE id = ?1 AND (owner = ?2 OR (?3 AND owner IS NULL)))",
+            params![id, username, is_owner],
+            |row| row.get(0),
+        )?;
+        Ok(visible)
     }
 
     pub fn list_conversations(&self) -> Result<Vec<Conversation>, StorageError> {
@@ -713,7 +773,7 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
             CREATE INDEX managed_containers_component
                 ON managed_containers(component_id);",
         )?;
-        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        transaction.pragma_update(None, "user_version", 2)?;
         transaction.commit()?;
     }
     if current <= 2 {
@@ -728,6 +788,17 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
             );
             CREATE INDEX pending_container_creations_component
                 ON pending_container_creations(component_id);",
+        )?;
+        transaction.pragma_update(None, "user_version", 3)?;
+        transaction.commit()?;
+    }
+    if current <= 3 {
+        // Per-user conversation ownership. NULL marks conversations created
+        // before multi-user support; they belong to the owner account.
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(
+            "ALTER TABLE conversations ADD COLUMN owner TEXT;
+             CREATE INDEX conversations_owner ON conversations(owner);",
         )?;
         transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         transaction.commit()?;
@@ -1108,5 +1179,57 @@ mod tests {
         assert_eq!(storage.get_setting("ui").unwrap(), Some(value));
         drop(storage);
         fs::remove_dir_all(paths.root).unwrap();
+    }
+
+    #[test]
+    fn upgrades_a_version_three_database_and_keeps_conversations_with_the_owner() {
+        let root = std::env::temp_dir().join(format!("qwark-migrate-{}", uuid::Uuid::new_v4()));
+        let paths = AppPaths::under(root.join("app")).unwrap();
+        let legacy_id = {
+            let storage = AppStorage::open(&paths).unwrap();
+            let conversation = storage.create_conversation("legacy").unwrap();
+            conversation.id
+        };
+        // Rewind the database to the pre-multi-user schema.
+        {
+            let connection = Connection::open(&paths.database).unwrap();
+            connection
+                .execute_batch(
+                    "DROP INDEX conversations_owner;
+                     ALTER TABLE conversations DROP COLUMN owner;
+                     PRAGMA user_version = 3;",
+                )
+                .unwrap();
+        }
+        let storage = AppStorage::open(&paths).unwrap();
+        let version: i64 = Connection::open(&paths.database)
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert!(
+            storage
+                .conversation_visible_to(&legacy_id, "owner", true)
+                .unwrap()
+        );
+        assert!(
+            !storage
+                .conversation_visible_to(&legacy_id, "member", false)
+                .unwrap()
+        );
+        assert_eq!(
+            storage
+                .list_conversations_visible_to("owner", true)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            storage
+                .list_conversations_visible_to("member", false)
+                .unwrap()
+                .is_empty()
+        );
+        let _ = fs::remove_dir_all(root);
     }
 }

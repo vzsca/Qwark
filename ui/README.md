@@ -8,11 +8,11 @@ Qwark Core serves a multi-page local web application. Each URL is a separate HTM
 | `/dashboard` | Workspace dashboard |
 | `/` and `/chat/<uuid>` | New or existing conversation |
 | `/models` | Local model management |
-| `/library` | Knowledge base |
+| `/library` | Per-user document library (import, search, delete) |
 | `/skills` | Installed skills |
 | `/tools` | Installed tools |
 | `/health` | Core and host health |
-| `/settings` | Application settings |
+| `/settings` | Security, backups, and (owner only) users and plugins |
 
 Shared layout is in `index.html`; authentication has its own document under `signin/`. Each page has its own fragment, stylesheet and module. Some pages are UI workspaces whose backend functionality is not implemented yet.
 

@@ -471,6 +471,55 @@ impl RuntimeController {
             .map_err(Into::into)
     }
 
+    /// Requests one-time approval to grant a declared permission to a plugin.
+    /// The grant itself happens only in [`Self::execute_permission_grant`].
+    pub(crate) fn request_permission_grant(
+        &self,
+        component_id: &str,
+        permission: Permission,
+        ttl_ms: u64,
+    ) -> Result<PendingApproval, ControllerError> {
+        let payload = json!({"operation": "grant_permission", "permission": permission});
+        self.approvals
+            .request(
+                component_id,
+                permission.clone(),
+                &format!("grant permission {permission:?} to component {component_id}"),
+                payload,
+                ttl_ms,
+            )
+            .map_err(Into::into)
+    }
+
+    pub(crate) async fn execute_permission_grant(
+        &self,
+        approval_id: &str,
+        component_id: &str,
+        permission: Permission,
+    ) -> Result<ExecutionResult<()>, ControllerError> {
+        let expected = json!({"operation": "grant_permission", "permission": permission});
+        let approvals = self.approvals.clone();
+        let id = approval_id.to_owned();
+        let approved = tokio::task::spawn_blocking(move || approvals.take_approved(&id))
+            .await??
+            .ok_or(ControllerError::ApprovalUnavailable)?;
+        if approved.approval.component_id != component_id
+            || approved.approval.permission != permission
+            || approved.payload != expected
+        {
+            return Err(ControllerError::ApprovalMismatch);
+        }
+        self.audit_execution_start(&approved, "grant_permission")
+            .await?;
+        let store = self.permissions.clone();
+        let component = component_id.to_owned();
+        tokio::task::spawn_blocking(move || store.approve(&component, permission)).await??;
+        Ok(ExecutionResult {
+            value: (),
+            audit_warning: None,
+        })
+    }
+
     pub(crate) fn approve(
         &self,
         approval_id: &str,
@@ -1903,6 +1952,75 @@ mod tests {
             Err(ControllerError::ApprovalMismatch)
         ));
         assert!(runtime.calls.lock().unwrap().is_empty());
+        let _ = fs::remove_file(permission_path);
+        let _ = fs::remove_file(audit_path);
+    }
+
+    #[tokio::test]
+    async fn permission_grants_require_exact_one_time_approval() {
+        let (controller, _runtime, permissions, permission_path, audit_path) = setup();
+        let mut plugin = manifest();
+        plugin.id = "grant-test".into();
+        plugin.permissions = vec![Permission::Network];
+        permissions.request(&plugin).unwrap();
+
+        // Unapproved and unknown tickets cannot grant anything.
+        let request = controller
+            .request_permission_grant("grant-test", Permission::Network, 60_000)
+            .unwrap();
+        assert!(matches!(
+            controller
+                .execute_permission_grant(&request.id, "grant-test", Permission::Network)
+                .await,
+            Err(ControllerError::ApprovalUnavailable)
+        ));
+
+        // An approval for one permission cannot be replayed for another, and
+        // is consumed even when the mismatch is detected.
+        let request = controller
+            .request_permission_grant("grant-test", Permission::Network, 60_000)
+            .unwrap();
+        assert!(approve_for_test(&controller, &request.id));
+        assert!(matches!(
+            controller
+                .execute_permission_grant(&request.id, "grant-test", Permission::ProcessExecution)
+                .await,
+            Err(ControllerError::ApprovalMismatch)
+        ));
+        assert!(permissions.granted_for("grant-test").unwrap().is_empty());
+
+        // The exact approval grants once and cannot be reused.
+        let request = controller
+            .request_permission_grant("grant-test", Permission::Network, 60_000)
+            .unwrap();
+        assert!(approve_for_test(&controller, &request.id));
+        controller
+            .execute_permission_grant(&request.id, "grant-test", Permission::Network)
+            .await
+            .unwrap();
+        assert_eq!(
+            permissions.granted_for("grant-test").unwrap(),
+            vec![Permission::Network]
+        );
+        assert!(matches!(
+            controller
+                .execute_permission_grant(&request.id, "grant-test", Permission::Network)
+                .await,
+            Err(ControllerError::ApprovalUnavailable)
+        ));
+
+        // A permission the plugin never declared cannot be granted even with
+        // a valid approval.
+        let request = controller
+            .request_permission_grant("grant-test", Permission::VmManagement, 60_000)
+            .unwrap();
+        assert!(approve_for_test(&controller, &request.id));
+        assert!(matches!(
+            controller
+                .execute_permission_grant(&request.id, "grant-test", Permission::VmManagement)
+                .await,
+            Err(ControllerError::PermissionStore(_))
+        ));
         let _ = fs::remove_file(permission_path);
         let _ = fs::remove_file(audit_path);
     }
