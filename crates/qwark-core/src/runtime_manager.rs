@@ -356,7 +356,15 @@ mod tests {
             container_lifecycle: true,
             ..RuntimeRequirements::default()
         };
-        assert_eq!(manager.select(&statuses, requirements), None);
+        // Podman now supports generic container lifecycle, so it is the
+        // fallback while Docker is unavailable.
+        assert_eq!(
+            manager.select(&statuses, requirements),
+            Some(RuntimeKind::Podman)
+        );
+        let mut nothing_available = statuses.clone();
+        nothing_available[1].health = RuntimeHealth::Unavailable;
+        assert_eq!(manager.select(&nothing_available, requirements), None);
 
         let mut available = statuses;
         available[0].health = RuntimeHealth::Available;

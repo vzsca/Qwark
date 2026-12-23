@@ -81,6 +81,39 @@ impl ChatService {
         Ok(self.storage.create_conversation(title)?)
     }
 
+    pub fn create_conversation_owned_by(
+        &self,
+        username: &str,
+        title: &str,
+    ) -> Result<Conversation, ChatError> {
+        Ok(self.storage.create_conversation_owned_by(username, title)?)
+    }
+
+    pub fn delete_conversations_owned_by(&self, username: &str) -> Result<usize, ChatError> {
+        Ok(self.storage.delete_conversations_owned_by(username)?)
+    }
+
+    pub fn list_conversations_visible_to(
+        &self,
+        username: &str,
+        is_owner: bool,
+    ) -> Result<Vec<Conversation>, ChatError> {
+        Ok(self
+            .storage
+            .list_conversations_visible_to(username, is_owner)?)
+    }
+
+    pub fn conversation_visible_to(
+        &self,
+        conversation_id: &str,
+        username: &str,
+        is_owner: bool,
+    ) -> Result<bool, ChatError> {
+        Ok(self
+            .storage
+            .conversation_visible_to(conversation_id, username, is_owner)?)
+    }
+
     pub fn list_conversations(&self) -> Result<Vec<Conversation>, ChatError> {
         Ok(self.storage.list_conversations()?)
     }
@@ -123,9 +156,33 @@ impl ChatService {
         model_id: &str,
         content: &str,
         events: Option<mpsc::Sender<ChatStreamEvent>>,
+        cancellation: Option<watch::Receiver<bool>>,
+    ) -> Result<Message, ChatError> {
+        self.send_message_with_context(
+            conversation_id,
+            model_id,
+            content,
+            None,
+            events,
+            cancellation,
+        )
+        .await
+    }
+
+    /// Like [`Self::send_message_with_events`], with optional transient system
+    /// context (for example retrieved library passages). The context is given
+    /// to the model for this turn only and is never stored in the conversation.
+    pub async fn send_message_with_context(
+        &self,
+        conversation_id: &str,
+        model_id: &str,
+        content: &str,
+        extra_system_context: Option<String>,
+        events: Option<mpsc::Sender<ChatStreamEvent>>,
         mut cancellation: Option<watch::Receiver<bool>>,
     ) -> Result<Message, ChatError> {
         let storage = self.storage.clone();
+        let conversation_id_for_context = conversation_id.to_owned();
         let conversation_id_owned = conversation_id.to_owned();
         let model_id_owned = model_id.to_owned();
         let content_owned = content.to_owned();
@@ -150,7 +207,21 @@ impl ChatService {
                 MAX_CONTEXT_MESSAGES,
                 MAX_CONTEXT_BYTES,
             )?;
-            Ok::<_, ChatError>((model, bounded_context(&history)))
+            let mut context = bounded_context(&history);
+            if let Some(extra) = extra_system_context {
+                context.insert(
+                    0,
+                    Message {
+                        id: String::new(),
+                        conversation_id: conversation_id_for_context,
+                        sequence: 0,
+                        role: "system".into(),
+                        content: extra,
+                        created_at: String::new(),
+                    },
+                );
+            }
+            Ok::<_, ChatError>((model, context))
         })
         .await??;
 

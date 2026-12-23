@@ -24,9 +24,43 @@ pub struct HostResourceSnapshot {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct GpuResourceSnapshot {
+    /// None means detection has not been performed or is unsupported; it must
+    /// not be interpreted as false (no GPU present).
     pub detected: Option<bool>,
+    /// Device inventory is empty when no collector can enumerate GPUs.
+    pub devices: Vec<GpuDeviceSnapshot>,
+    /// True only when the collector obtained live telemetry, not merely a
+    /// device name or a configured capacity.
     pub telemetry_available: bool,
     pub note: &'static str,
+}
+
+/// Backend support reported by a host collector. This describes detected
+/// host/runtime capabilities; it does not guarantee that a given container
+/// image can use the backend.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuBackend {
+    Cuda,
+    Hip,
+    Vulkan,
+    DirectMl,
+    Metal,
+    Unknown,
+}
+
+/// Host GPU inventory entry. Memory values remain optional because many
+/// platform APIs expose device identity without reliable live VRAM telemetry.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct GpuDeviceSnapshot {
+    /// Stable host-collector identifier, never a user-supplied device path.
+    pub id: String,
+    pub name: String,
+    pub vendor: Option<String>,
+    pub backends: Vec<GpuBackend>,
+    pub memory_total_bytes: Option<u64>,
+    pub memory_available_bytes: Option<u64>,
+    pub driver_version: Option<String>,
 }
 
 /// Provider boundary allows the API to use another collector or a test double.
@@ -70,6 +104,7 @@ impl HostResourceProvider for SystemHostResourceProvider {
             disks,
             gpu: GpuResourceSnapshot {
                 detected: None,
+                devices: Vec::new(),
                 telemetry_available: false,
                 note: "GPU detection and VRAM telemetry are not implemented by this collector.",
             },
@@ -101,6 +136,39 @@ mod tests {
     fn gpu_telemetry_is_never_claimed_without_a_collector() {
         let snapshot = SystemHostResourceProvider.snapshot();
         assert_eq!(snapshot.gpu.detected, None);
+        assert!(snapshot.gpu.devices.is_empty());
         assert!(!snapshot.gpu.telemetry_available);
+    }
+}
+
+#[cfg(test)]
+mod gpu_inventory_tests {
+    use super::*;
+
+    #[test]
+    fn gpu_device_inventory_keeps_unavailable_memory_telemetry_unknown() {
+        let device = GpuDeviceSnapshot {
+            id: "gpu-0".into(),
+            name: "Example GPU".into(),
+            vendor: Some("Example Vendor".into()),
+            backends: vec![GpuBackend::Vulkan],
+            memory_total_bytes: None,
+            memory_available_bytes: None,
+            driver_version: None,
+        };
+        assert_eq!(device.memory_total_bytes, None);
+        assert_eq!(device.memory_available_bytes, None);
+    }
+
+    #[test]
+    fn gpu_backend_serialization_is_stable_snake_case() {
+        assert_eq!(
+            serde_json::to_string(&GpuBackend::DirectMl).unwrap(),
+            "\"direct_ml\""
+        );
+        assert_eq!(
+            serde_json::to_string(&GpuBackend::Cuda).unwrap(),
+            "\"cuda\""
+        );
     }
 }

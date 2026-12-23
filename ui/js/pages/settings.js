@@ -55,6 +55,156 @@ async function loadBackups() {
   }
 }
 
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function actionButton(label, handler) {
+  const button = el("button", "secondary-button", label);
+  button.type = "button";
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try { await handler(); } finally { button.disabled = false; }
+  });
+  return button;
+}
+
+async function loadUsers() {
+  const root = $("user-list");
+  const users = await (await api("/v1/users")).json();
+  root.replaceChildren();
+  for (const user of users) {
+    const item = el("div", "backup-item");
+    const details = el("div");
+    details.append(el("strong", "", user.display_name + " (" + user.username + ")"),
+      el("p", "muted", user.role + (user.disabled ? " · disabled" : "")));
+    item.append(details);
+    if (user.role === "member") {
+      const actions = el("div", "actions");
+      actions.append(
+        actionButton(user.disabled ? "Enable" : "Disable", async () => {
+          await api("/v1/users/" + encodeURIComponent(user.username) + "/disabled", {method: "POST", body: JSON.stringify({disabled: !user.disabled})});
+          await loadUsers();
+        }),
+        actionButton("Reset password", async () => {
+          const password = prompt("New password for " + user.username + " (12+ characters):");
+          if (!password) return;
+          try {
+            await api("/v1/users/" + encodeURIComponent(user.username) + "/password", {method: "POST", body: JSON.stringify({password})});
+            $("users-message").textContent = "Password reset; their sessions were signed out.";
+          } catch (error) { $("users-message").textContent = "Could not reset password: " + error.message; }
+        }),
+        actionButton("Delete", async () => {
+          if (!confirm("Delete " + user.username + " and all of their conversations and documents?")) return;
+          try {
+            await api("/v1/users/" + encodeURIComponent(user.username), {method: "DELETE"});
+            await loadUsers();
+          } catch (error) { $("users-message").textContent = "Could not delete: " + error.message; }
+        }));
+      item.append(actions);
+    }
+    root.append(item);
+  }
+}
+
+async function requestGrant(plugin, permission) {
+  const base = "/v1/plugins/" + encodeURIComponent(plugin.manifest.id) + "/permissions/" + encodeURIComponent(permission);
+  const approval = await (await api(base + "/requests", {method: "POST"})).json();
+  const code = prompt("Approval " + approval.id + " is pending.\nEnter the confirmation code shown in the Qwark terminal to grant '" + permission + "':");
+  if (!code) return;
+  await api("/v1/approvals/" + encodeURIComponent(approval.id) + "/approve", {method: "POST", body: JSON.stringify({confirmation_code: code.trim()})});
+  await api(base + "/execute", {method: "POST", body: JSON.stringify({approval_id: approval.id})});
+}
+
+async function loadPlugins() {
+  const root = $("plugin-list");
+  const plugins = await (await api("/v1/plugins")).json();
+  root.replaceChildren();
+  const report = error => { $("plugins-message").textContent = error.message; };
+  for (const plugin of plugins) {
+    const item = el("div", "backup-item");
+    const details = el("div");
+    const state = plugin.builtin ? "built in" : plugin.enabled ? "enabled" : "disabled";
+    details.append(el("strong", "", plugin.manifest.name + " " + plugin.manifest.version),
+      el("p", "muted", plugin.manifest.id + " · " + state),
+      el("p", "muted", plugin.requested.length
+        ? "Permissions: " + plugin.requested.map(p => p + (plugin.granted.includes(p) ? " ✓" : " (not granted)")).join(", ")
+        : "Requests no permissions"));
+    item.append(details);
+    const actions = el("div", "actions");
+    if (!plugin.builtin) {
+      if (plugin.enabled) {
+        for (const permission of plugin.requested.filter(p => !plugin.granted.includes(p))) {
+          actions.append(actionButton("Grant " + permission, async () => {
+            try { await requestGrant(plugin, permission); await loadPlugins(); } catch (error) { report(error); }
+          }));
+        }
+        for (const permission of plugin.granted) {
+          actions.append(actionButton("Revoke " + permission, async () => {
+            try {
+              await api("/v1/plugins/" + encodeURIComponent(plugin.manifest.id) + "/permissions/" + encodeURIComponent(permission), {method: "DELETE"});
+              await loadPlugins();
+            } catch (error) { report(error); }
+          }));
+        }
+      }
+      actions.append(
+        actionButton(plugin.enabled ? "Disable" : "Enable", async () => {
+          try {
+            await api("/v1/plugins/" + encodeURIComponent(plugin.manifest.id) + "/enabled", {method: "POST", body: JSON.stringify({enabled: !plugin.enabled})});
+            await loadPlugins();
+          } catch (error) { report(error); }
+        }),
+        actionButton("Uninstall", async () => {
+          if (!confirm("Uninstall " + plugin.manifest.id + "?")) return;
+          try {
+            await api("/v1/plugins/" + encodeURIComponent(plugin.manifest.id), {method: "DELETE"});
+            await loadPlugins();
+          } catch (error) { report(error); }
+        }));
+    }
+    item.append(actions);
+    root.append(item);
+  }
+}
+
+async function setupAccountSections() {
+  const me = await (await api("/v1/auth/me")).json();
+  if (me.role === "member") {
+    $("password-section").hidden = false;
+    $("pw-change").addEventListener("click", async () => {
+      try {
+        await api("/v1/auth/password", {method: "POST", body: JSON.stringify({current_password: $("pw-current").value, new_password: $("pw-new").value})});
+        location.replace("/signin");
+      } catch (error) { $("pw-message").textContent = "Could not change password: " + error.message; }
+    });
+    return;
+  }
+  $("users-section").hidden = false;
+  $("plugins-section").hidden = false;
+  $("new-user-create").addEventListener("click", async () => {
+    try {
+      await api("/v1/users", {method: "POST", body: JSON.stringify({username: $("new-user-name").value, display_name: $("new-user-display").value, password: $("new-user-password").value})});
+      for (const id of ["new-user-name", "new-user-display", "new-user-password"]) $(id).value = "";
+      $("users-message").textContent = "Member created.";
+      await loadUsers();
+    } catch (error) { $("users-message").textContent = "Could not create member: " + error.message; }
+  });
+  $("plugin-install").addEventListener("click", async () => {
+    try {
+      await api("/v1/plugins", {method: "POST", body: JSON.stringify({manifest: $("plugin-manifest").value})});
+      $("plugin-manifest").value = "";
+      $("plugins-message").textContent = "Plugin installed. It has no permissions until you grant them.";
+      await loadPlugins();
+    } catch (error) { $("plugins-message").textContent = "Could not install: " + error.message; }
+  });
+  await Promise.all([loadUsers(), loadPlugins()]);
+}
+
 async function loadTwoFactor() {
   const response = await api("/v1/auth/2fa/status");
   const {enabled} = await response.json();
@@ -138,6 +288,7 @@ export async function mount() {
     } catch (error) { $("two-factor-message").textContent = "Could not disable 2FA: " + error.message; }
   });
 
+  setupAccountSections().catch(error => { $("users-message").textContent = error.message; });
   try { await loadTwoFactor(); }
   catch (error) { $("two-factor-message").textContent = "Could not load 2FA status: " + error.message; }
 }

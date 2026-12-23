@@ -51,6 +51,28 @@ pub enum AuthError {
     TwoFactorAlreadyEnabled,
     #[error("authentication state unavailable")]
     Unavailable,
+    #[error("a user with this name already exists")]
+    UserExists,
+    #[error("user not found")]
+    UserNotFound,
+    #[error("this operation is not available for this account")]
+    NotAllowed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Owner,
+    Member,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct UserSummary {
+    pub username: String,
+    pub display_name: String,
+    pub role: Role,
+    pub disabled: bool,
+    pub created_at: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -66,6 +88,7 @@ pub struct AuthCredentials {
 pub struct AuthIdentity {
     pub username: String,
     pub display_name: String,
+    pub role: Role,
     pub csrf_token: String,
 }
 
@@ -92,6 +115,14 @@ impl LocalAuth {
                 password_hash BLOB NOT NULL,
                 created_at INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS local_users (
+                username TEXT PRIMARY KEY NOT NULL,
+                display_name TEXT NOT NULL,
+                salt BLOB NOT NULL,
+                password_hash BLOB NOT NULL,
+                disabled INTEGER NOT NULL DEFAULT 0 CHECK(disabled IN (0, 1)),
+                created_at INTEGER NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS local_sessions (
                 token_hash BLOB PRIMARY KEY,
                 csrf_hash BLOB NOT NULL,
@@ -116,6 +147,16 @@ impl LocalAuth {
              CREATE INDEX IF NOT EXISTS idx_local_login_failures_time
                 ON local_login_failures(failed_at);",
         )?;
+        // Sessions record their user; NULL marks sessions created before
+        // multi-user support, which belong to the owner account.
+        let has_session_user: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('local_sessions') WHERE name='username')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_session_user {
+            connection.execute("ALTER TABLE local_sessions ADD COLUMN username TEXT", [])?;
+        }
         let setup_required: bool = connection.query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM local_account WHERE singleton=1)",
             [],
@@ -221,19 +262,8 @@ impl LocalAuth {
         display_name: &str,
         password: &str,
     ) -> Result<AuthCredentials, AuthError> {
-        let username = username.trim().to_ascii_lowercase();
-        let display_name = display_name.trim();
-        if !(3..=32).contains(&username.len())
-            || !username.bytes().all(|b| {
-                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
-            })
-            || display_name.is_empty()
-            || display_name.chars().count() > 64
-            || password.chars().count() < 12
-            || password.len() > 1024
-        {
-            return Err(AuthError::InvalidInput);
-        }
+        let (username, display_name) = validate_account_input(username, display_name, password)?;
+        let display_name = display_name.as_str();
         {
             let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
             let exists: bool = connection.query_row(
@@ -298,8 +328,12 @@ impl LocalAuth {
             return Err(AuthError::InvalidCredentials);
         }
 
+        if account.0 != username {
+            return self.login_member(&username, password, &mut failures);
+        }
+
         let candidate = hash_password(password, &account.2);
-        if account.0 != username || !constant_time_eq(&candidate, &account.3) {
+        if !constant_time_eq(&candidate, &account.3) {
             self.record_auth_failure(&mut failures)?;
             return Err(AuthError::InvalidCredentials);
         }
@@ -627,8 +661,8 @@ impl LocalAuth {
         let expires_at = now_unix() + SESSION_SECONDS;
         let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
         connection.execute(
-            "INSERT INTO local_sessions(token_hash,csrf_hash,expires_at,created_at) VALUES(?1,?2,?3,?4)",
-            params![token_hash.as_slice(), csrf_hash.as_slice(), expires_at, now_unix()],
+            "INSERT INTO local_sessions(token_hash,csrf_hash,expires_at,created_at,username) VALUES(?1,?2,?3,?4,?5)",
+            params![token_hash.as_slice(), csrf_hash.as_slice(), expires_at, now_unix(), username],
         )?;
         Ok(AuthCredentials {
             token,
@@ -666,40 +700,308 @@ impl LocalAuth {
         csrf.is_none_or(|value| constant_time_eq(&digest(value.as_bytes()), &csrf_hash))
     }
 
-    pub fn identity(&self, token: &str) -> Result<AuthIdentity, AuthError> {
-        if !self.validate(token, None) {
-            return Err(AuthError::InvalidCredentials);
-        }
-        let csrf_token = csrf_for_token(token);
-        let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
-        connection
-            .query_row(
-                "SELECT a.username,a.display_name FROM local_account a WHERE a.singleton=1",
-                [],
-                |row| {
-                    Ok(AuthIdentity {
-                        username: row.get(0)?,
-                        display_name: row.get(1)?,
-                        csrf_token,
-                    })
-                },
-            )
-            .map_err(AuthError::from)
-    }
-
-    pub fn actor_id(&self, token: &str) -> Option<String> {
+    /// Resolves a valid session to its user and role.
+    pub fn session_user(&self, token: &str) -> Option<(String, String, Role)> {
         if !self.validate(token, None) {
             return None;
         }
         let connection = self.connection.lock().ok()?;
-        connection
+        let session_username: Option<String> = connection
+            .query_row(
+                "SELECT username FROM local_sessions WHERE token_hash=?1",
+                params![digest(token.as_bytes()).as_slice()],
+                |row| row.get(0),
+            )
+            .ok()?;
+        let owner: (String, String) = connection
+            .query_row(
+                "SELECT username,display_name FROM local_account WHERE singleton=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok()?;
+        match session_username {
+            None => Some((owner.0, owner.1, Role::Owner)),
+            Some(name) if name == owner.0 => Some((owner.0, owner.1, Role::Owner)),
+            Some(name) => {
+                let (display_name, disabled): (String, bool) = connection
+                    .query_row(
+                        "SELECT display_name,disabled FROM local_users WHERE username=?1",
+                        params![name],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .ok()?;
+                (!disabled).then_some((name, display_name, Role::Member))
+            }
+        }
+    }
+
+    pub fn identity(&self, token: &str) -> Result<AuthIdentity, AuthError> {
+        let (username, display_name, role) = self
+            .session_user(token)
+            .ok_or(AuthError::InvalidCredentials)?;
+        Ok(AuthIdentity {
+            username,
+            display_name,
+            role,
+            csrf_token: csrf_for_token(token),
+        })
+    }
+
+    pub fn actor_id(&self, token: &str) -> Option<String> {
+        self.session_user(token)
+            .map(|(username, _, role)| match role {
+                Role::Owner => format!("operator:{username}"),
+                Role::Member => format!("member:{username}"),
+            })
+    }
+
+    fn login_member(
+        &self,
+        username: &str,
+        password: &str,
+        failures: &mut VecDeque<i64>,
+    ) -> Result<AuthCredentials, AuthError> {
+        let member = {
+            let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+            connection
+                .query_row(
+                    "SELECT display_name,salt,password_hash,disabled FROM local_users WHERE username=?1",
+                    params![username],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, Vec<u8>>(1)?,
+                            row.get::<_, Vec<u8>>(2)?,
+                            row.get::<_, bool>(3)?,
+                        ))
+                    },
+                )
+                .optional()?
+        };
+        // Always hash, even for unknown users, so timing does not reveal
+        // which usernames exist.
+        let (salt, expected) = member
+            .as_ref()
+            .map(|member| (member.1.clone(), member.2.clone()))
+            .unwrap_or_else(|| (vec![0u8; PASSWORD_SALT_BYTES], vec![0u8; 32]));
+        let candidate = hash_password(password, &salt);
+        let valid = constant_time_eq(&candidate, &expected);
+        match member {
+            Some((display_name, _, _, false)) if valid => {
+                self.clear_auth_failures(failures)?;
+                self.create_session(username.to_owned(), display_name)
+            }
+            _ => {
+                self.record_auth_failure(failures)?;
+                Err(AuthError::InvalidCredentials)
+            }
+        }
+    }
+
+    /// Lists the owner followed by every member account.
+    pub fn list_users(&self) -> Result<Vec<UserSummary>, AuthError> {
+        let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+        let mut users = Vec::new();
+        if let Some(owner) = connection
+            .query_row(
+                "SELECT username,display_name,created_at FROM local_account WHERE singleton=1",
+                [],
+                |row| {
+                    Ok(UserSummary {
+                        username: row.get(0)?,
+                        display_name: row.get(1)?,
+                        role: Role::Owner,
+                        disabled: false,
+                        created_at: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?
+        {
+            users.push(owner);
+        }
+        let mut statement = connection.prepare(
+            "SELECT username,display_name,disabled,created_at FROM local_users ORDER BY username",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(UserSummary {
+                username: row.get(0)?,
+                display_name: row.get(1)?,
+                role: Role::Member,
+                disabled: row.get(2)?,
+                created_at: row.get(3)?,
+            })
+        })?;
+        for row in rows {
+            users.push(row?);
+        }
+        Ok(users)
+    }
+
+    /// Creates a member account. Callers must have authorized the owner.
+    pub fn create_member(
+        &self,
+        username: &str,
+        display_name: &str,
+        password: &str,
+    ) -> Result<UserSummary, AuthError> {
+        let (username, display_name) = validate_account_input(username, display_name, password)?;
+        let mut salt = [0u8; PASSWORD_SALT_BYTES];
+        SystemRandom::new()
+            .fill(&mut salt)
+            .map_err(|_| AuthError::Random)?;
+        let password_hash = hash_password(password, &salt);
+        let created_at = now_unix();
+        let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let owner_name: Option<String> = transaction
             .query_row(
                 "SELECT username FROM local_account WHERE singleton=1",
                 [],
-                |row| row.get::<_, String>(0),
+                |row| row.get(0),
             )
-            .ok()
-            .map(|username| format!("operator:{username}"))
+            .optional()?;
+        let Some(owner_name) = owner_name else {
+            return Err(AuthError::NotConfigured);
+        };
+        let exists: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_users WHERE username=?1)",
+            params![username],
+            |row| row.get(0),
+        )?;
+        if exists || owner_name == username {
+            return Err(AuthError::UserExists);
+        }
+        transaction.execute(
+            "INSERT INTO local_users(username,display_name,salt,password_hash,disabled,created_at) VALUES(?1,?2,?3,?4,0,?5)",
+            params![username, display_name, salt.as_slice(), password_hash.as_slice(), created_at],
+        )?;
+        transaction.commit()?;
+        Ok(UserSummary {
+            username,
+            display_name,
+            role: Role::Member,
+            disabled: false,
+            created_at,
+        })
+    }
+
+    fn member_exists(connection: &Connection, username: &str) -> Result<bool, AuthError> {
+        Ok(connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_users WHERE username=?1)",
+            params![username.trim().to_ascii_lowercase()],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Deletes a member and revokes their sessions.
+    pub fn delete_member(&self, username: &str) -> Result<(), AuthError> {
+        let username = username.trim().to_ascii_lowercase();
+        let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !Self::member_exists(&transaction, &username)? {
+            return Err(AuthError::UserNotFound);
+        }
+        transaction.execute(
+            "DELETE FROM local_sessions WHERE username=?1",
+            params![username],
+        )?;
+        transaction.execute(
+            "DELETE FROM local_users WHERE username=?1",
+            params![username],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Enables or disables a member. Disabling revokes their sessions.
+    pub fn set_member_disabled(&self, username: &str, disabled: bool) -> Result<(), AuthError> {
+        let username = username.trim().to_ascii_lowercase();
+        let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !Self::member_exists(&transaction, &username)? {
+            return Err(AuthError::UserNotFound);
+        }
+        transaction.execute(
+            "UPDATE local_users SET disabled=?2 WHERE username=?1",
+            params![username, disabled],
+        )?;
+        if disabled {
+            transaction.execute(
+                "DELETE FROM local_sessions WHERE username=?1",
+                params![username],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Replaces a member's password and revokes their existing sessions.
+    pub fn set_member_password(&self, username: &str, new_password: &str) -> Result<(), AuthError> {
+        let username = username.trim().to_ascii_lowercase();
+        if new_password.chars().count() < 12 || new_password.len() > 1024 {
+            return Err(AuthError::InvalidInput);
+        }
+        let mut salt = [0u8; PASSWORD_SALT_BYTES];
+        SystemRandom::new()
+            .fill(&mut salt)
+            .map_err(|_| AuthError::Random)?;
+        let password_hash = hash_password(new_password, &salt);
+        let mut connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = transaction.execute(
+            "UPDATE local_users SET salt=?2,password_hash=?3 WHERE username=?1",
+            params![username, salt.as_slice(), password_hash.as_slice()],
+        )?;
+        if changed == 0 {
+            return Err(AuthError::UserNotFound);
+        }
+        transaction.execute(
+            "DELETE FROM local_sessions WHERE username=?1",
+            params![username],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Lets a member change their own password after proving the current one.
+    /// The owner's password also protects the two-factor secret, so the owner
+    /// account is excluded.
+    pub fn change_own_password(
+        &self,
+        token: &str,
+        current_password: &str,
+        new_password: &str,
+    ) -> Result<(), AuthError> {
+        let (username, _, role) = self
+            .session_user(token)
+            .ok_or(AuthError::InvalidCredentials)?;
+        if role != Role::Member {
+            return Err(AuthError::NotAllowed);
+        }
+        let mut failures = self.begin_auth_attempt()?;
+        let (salt, expected): (Vec<u8>, Vec<u8>) = {
+            let connection = self.connection.lock().map_err(|_| AuthError::Unavailable)?;
+            connection
+                .query_row(
+                    "SELECT salt,password_hash FROM local_users WHERE username=?1",
+                    params![username],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?
+                .ok_or(AuthError::UserNotFound)?
+        };
+        if current_password.is_empty()
+            || current_password.len() > 1024
+            || !constant_time_eq(&hash_password(current_password, &salt), &expected)
+        {
+            self.record_auth_failure(&mut failures)?;
+            return Err(AuthError::InvalidCredentials);
+        }
+        self.clear_auth_failures(&mut failures)?;
+        drop(failures);
+        self.set_member_password(&username, new_password)
     }
 
     pub fn revoke(&self, token: &str) -> bool {
@@ -716,6 +1018,27 @@ impl LocalAuth {
             })
             .is_some_and(|changed| changed > 0)
     }
+}
+
+fn validate_account_input(
+    username: &str,
+    display_name: &str,
+    password: &str,
+) -> Result<(String, String), AuthError> {
+    let username = username.trim().to_ascii_lowercase();
+    let display_name = display_name.trim();
+    if !(3..=32).contains(&username.len())
+        || !username.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+        || display_name.is_empty()
+        || display_name.chars().count() > 64
+        || password.chars().count() < 12
+        || password.len() > 1024
+    {
+        return Err(AuthError::InvalidInput);
+    }
+    Ok((username, display_name.to_owned()))
 }
 
 fn encrypt_totp_secret(secret: &[u8], password: &str, salt: &[u8]) -> Result<Vec<u8>, AuthError> {
@@ -1117,5 +1440,154 @@ mod tests {
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
         let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
+    }
+
+    #[test]
+    fn members_are_created_by_the_owner_and_can_log_in() {
+        let (auth, _guard) = test_auth("members-login");
+        auth.register("owner", "Owner", "correct-horse-battery-staple")
+            .unwrap();
+        let member = auth
+            .create_member("Alice", "Alice A.", "another-long-password")
+            .unwrap();
+        assert_eq!(member.username, "alice");
+        assert_eq!(member.role, Role::Member);
+        assert!(matches!(
+            auth.create_member("alice", "Dup", "another-long-password"),
+            Err(AuthError::UserExists)
+        ));
+        assert!(matches!(
+            auth.create_member("owner", "Dup", "another-long-password"),
+            Err(AuthError::UserExists)
+        ));
+        assert!(matches!(
+            auth.create_member("bob", "Bob", "short"),
+            Err(AuthError::InvalidInput)
+        ));
+        assert!(matches!(
+            auth.login("alice", "wrong-password-here", None),
+            Err(AuthError::InvalidCredentials)
+        ));
+        assert!(matches!(
+            auth.login("ghost", "another-long-password", None),
+            Err(AuthError::InvalidCredentials)
+        ));
+        let credentials = auth.login("alice", "another-long-password", None).unwrap();
+        let identity = auth.identity(&credentials.token).unwrap();
+        assert_eq!(identity.username, "alice");
+        assert_eq!(identity.role, Role::Member);
+        assert_eq!(
+            auth.actor_id(&credentials.token).as_deref(),
+            Some("member:alice")
+        );
+        let users = auth.list_users().unwrap();
+        assert_eq!(users.len(), 2);
+        assert_eq!(users[0].role, Role::Owner);
+    }
+
+    #[test]
+    fn owner_sessions_keep_the_owner_role() {
+        let (auth, _guard) = test_auth("owner-role");
+        let owner = auth
+            .register("owner", "Owner", "correct-horse-battery-staple")
+            .unwrap();
+        let identity = auth.identity(&owner.token).unwrap();
+        assert_eq!(identity.role, Role::Owner);
+        assert_eq!(
+            auth.actor_id(&owner.token).as_deref(),
+            Some("operator:owner")
+        );
+    }
+
+    #[test]
+    fn disabling_deleting_and_resetting_revoke_member_sessions() {
+        let (auth, _guard) = test_auth("members-revoke");
+        auth.register("owner", "Owner", "correct-horse-battery-staple")
+            .unwrap();
+        auth.create_member("alice", "Alice", "another-long-password")
+            .unwrap();
+
+        let session = auth.login("alice", "another-long-password", None).unwrap();
+        auth.set_member_disabled("alice", true).unwrap();
+        assert!(auth.session_user(&session.token).is_none());
+        assert!(auth.login("alice", "another-long-password", None).is_err());
+        auth.set_member_disabled("alice", false).unwrap();
+
+        let session = auth.login("alice", "another-long-password", None).unwrap();
+        auth.set_member_password("alice", "a-brand-new-password")
+            .unwrap();
+        assert!(auth.session_user(&session.token).is_none());
+        assert!(auth.login("alice", "another-long-password", None).is_err());
+        let session = auth.login("alice", "a-brand-new-password", None).unwrap();
+
+        auth.delete_member("alice").unwrap();
+        assert!(auth.session_user(&session.token).is_none());
+        assert!(matches!(
+            auth.delete_member("alice"),
+            Err(AuthError::UserNotFound)
+        ));
+    }
+
+    #[test]
+    fn members_change_their_own_password_but_the_owner_cannot_use_that_path() {
+        let (auth, _guard) = test_auth("members-password");
+        let owner = auth
+            .register("owner", "Owner", "correct-horse-battery-staple")
+            .unwrap();
+        auth.create_member("alice", "Alice", "another-long-password")
+            .unwrap();
+        let session = auth.login("alice", "another-long-password", None).unwrap();
+        assert!(matches!(
+            auth.change_own_password(&session.token, "not-the-password", "a-brand-new-password"),
+            Err(AuthError::InvalidCredentials)
+        ));
+        auth.change_own_password(
+            &session.token,
+            "another-long-password",
+            "a-brand-new-password",
+        )
+        .unwrap();
+        assert!(auth.login("alice", "a-brand-new-password", None).is_ok());
+        assert!(matches!(
+            auth.change_own_password(
+                &owner.token,
+                "correct-horse-battery-staple",
+                "a-brand-new-password"
+            ),
+            Err(AuthError::NotAllowed)
+        ));
+    }
+
+    #[test]
+    fn pre_multi_user_sessions_without_a_username_belong_to_the_owner() {
+        let (auth, _guard) = test_auth("legacy-session");
+        let owner = auth
+            .register("owner", "Owner", "correct-horse-battery-staple")
+            .unwrap();
+        auth.connection
+            .lock()
+            .unwrap()
+            .execute("UPDATE local_sessions SET username=NULL", [])
+            .unwrap();
+        let (name, _, role) = auth.session_user(&owner.token).unwrap();
+        assert_eq!((name.as_str(), role), ("owner", Role::Owner));
+    }
+
+    struct TestAuthDir(std::path::PathBuf);
+    impl Drop for TestAuthDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn test_auth(label: &str) -> (LocalAuth, TestAuthDir) {
+        let dir = std::env::temp_dir().join(format!(
+            "qwark-auth-{label}-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let auth = LocalAuth::open(&dir.join("auth.sqlite3")).unwrap();
+        (auth, TestAuthDir(dir))
     }
 }
